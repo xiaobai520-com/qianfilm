@@ -172,8 +172,12 @@ func bonnieError(status int, code string) error {
 		status, message = http.StatusUnauthorized, "验证码错误或已过期，请重新获取"
 	case "INVALID_PHONE_NUMBER_OR_PASSWORD":
 		status, message = http.StatusUnauthorized, "手机号或密码不正确"
-	case "INVALID_CLIENT", "SMS_LOGIN_FORBIDDEN", "DIRECT_LOGIN_FORBIDDEN":
-		status, message = http.StatusServiceUnavailable, "Bonnie 登录暂不可用，请联系管理员"
+	case "SMS_LOGIN_FORBIDDEN":
+		status, message = http.StatusServiceUnavailable, "Bonnie 短信登录未开通，请改用密码登录或联系管理员"
+	case "DIRECT_LOGIN_FORBIDDEN":
+		status, message = http.StatusServiceUnavailable, "Bonnie 密码登录未开通，请改用验证码登录或联系管理员"
+	case "INVALID_CLIENT":
+		status, message = http.StatusServiceUnavailable, "Bonnie 登录应用凭据无效，请联系管理员"
 	case "SMS_RATE_LIMITED", "LOGIN_RATE_LIMITED", "TOO_MANY_ATTEMPTS":
 		status, message = http.StatusTooManyRequests, "请求过于频繁，请稍后重试"
 	case "INVALID_ORIGIN":

@@ -514,7 +514,9 @@ export function parseSession(o : UTSJSONObject | null) : SessionInfo {
 		token: strOf(o, 'token'),
 		guestEnabled: boolOf(o, 'guestEnabled'),
 		registrationEnabled: boolOf(o, 'registrationEnabled', true),
-		bonnieApiEnabled: boolOf(o, 'bonnieApiEnabled')
+		// Older backends did not return this flag. Do not block login on a
+		// missing field: the login request itself is the authoritative check.
+		bonnieApiEnabled: boolOf(o, 'bonnieApiEnabled', true)
 	} as SessionInfo
 }
 

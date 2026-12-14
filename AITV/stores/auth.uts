@@ -281,7 +281,15 @@ export function initAuth() : Promise<void> {
 	}).catch((err : ApiError) => {
 		if (getToken() !== saved) {
 			authState.ready = true
-			return
+			// 401 时 unauthorized handler 已清掉旧 token；再匿名拉一次 session，
+			// 把 bonnieApiEnabled / registrationEnabled 等站点开关补回来，
+			// 否则登录页会误显示「Bonnie 登录暂不可用」。
+			return authApi.fetchSession().then((session) => {
+				updateSessionFlags(session)
+				return
+			}).catch((_e : ApiError) => {
+				return
+			})
 		}
 		// 网络问题不算「未登录」：保持 ready=true 但 user=null，
 		// 页面会显示登录页 —— 这是可接受降级（总比卡在启动动画强）。

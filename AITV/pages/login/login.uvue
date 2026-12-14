@@ -67,10 +67,6 @@
 				</button>
 
 				<text v-if="error.length > 0" class="lg-error">{{ error }}</text>
-				<view v-else-if="authStore.authState.ready && !bonnieReady" class="lg-service">
-					<text class="lg-error">{{ english ? 'Bonnie login is currently unavailable' : 'Bonnie 登录暂不可用' }}</text>
-					<text class="lg-legal" @click="retrySession">{{ english ? 'Retry' : '重试' }}</text>
-				</view>
 
 				
 			</view>
@@ -149,7 +145,7 @@
 		if (sending.value) { return english.value ? 'Sending…' : '正在发送…' }
 		return codeSent.value ? (english.value ? 'Resend' : '重新获取') : (english.value ? 'Get code' : '获取验证码')
 	})
-	const submitDisabled = computed(() : boolean => busy.value || sending.value || verifying.value || !bonnieReady.value || !validPhone.value ||
+	const submitDisabled = computed(() : boolean => busy.value || sending.value || verifying.value || !validPhone.value ||
 		(mode.value === 'password' ? password.value.length === 0 : !validCode.value))
 	const submitLabel = computed(() : string => {
 		if (busy.value) { return english.value ? 'Please wait…' : '正在处理…' }
@@ -184,7 +180,6 @@
 	}
 
 	function readyToVerify() : boolean {
-		if (!bonnieReady.value) { return false }
 		if (!validPhone.value) {
 			error.value = english.value ? 'Enter a valid 11-digit phone number' : '请输入正确的 11 位手机号'
 			return false
@@ -265,14 +260,6 @@
 			if (!unloaded) { error.value = errorMessage(err) }
 		}).finally(() => { busy.value = false })
 	}
-
-	function retrySession() : void {
-		if (busy.value) { return }
-		busy.value = true
-		authStore.refreshUser().finally(() => { busy.value = false })
-	}
-
-	
 
 	function finishSignIn(request : Promise<boolean>) : void {
 		busy.value = true
@@ -544,9 +531,9 @@
 		border-color: #2A2A2A;
 		background-color: #141414;
 	}
-	.lg-tab { flex: 1; height: 40px; margin: 0; padding: 0; border-radius: 9px; background-color: transparent; align-items: center; justify-content: center; }
+	.lg-tab { display: flex; flex: 1; height: 40px; margin: 0; padding: 0; border-radius: 9px; background-color: transparent; flex-direction: row; align-items: center; justify-content: center; text-align: center; }
 	.lg-tab-on { background-color: #F5F5F5; }
-	.lg-tab-t { color: #8A8A8A; font-size: 13px; line-height: 17px; }
+	.lg-tab-t { color: #8A8A8A; font-size: 13px; line-height: 17px; text-align: center; }
 	.lg-tab-t-on { color: #0A0A0A; font-weight: 600; }
 
 	.lg-field {
@@ -587,17 +574,20 @@
 	.lg-legal { color: #6F6F6F; font-size: 11px; line-height: 16px; }
 
 	.lg-submit {
+		display: flex;
 		margin-top: 18px;
 		height: 52px;
 		border-width: 0;
 		border-radius: 26px;
 		background-image: linear-gradient(90deg, #E7C777 0%, #D9B25C 55%, #C9A24E 100%);
 		background-color: #D9B25C;
+		flex-direction: row;
 		align-items: center;
 		justify-content: center;
+		text-align: center;
 	}
 	.lg-submit-wait { opacity: 0.6; }
-	.lg-submit-t { color: #0A0A0A; font-size: 15px; line-height: 19px; font-weight: 600; }
+	.lg-submit-t { color: #0A0A0A; font-size: 15px; line-height: 19px; font-weight: 600; text-align: center; }
 
 	.lg-error { display: block; margin-top: 10px; color: #D89AA6; font-size: 12px; line-height: 18px; }
 	.lg-service { flex-direction: row; align-items: center; justify-content: space-between; }

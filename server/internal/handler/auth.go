@@ -94,6 +94,7 @@ type credentials struct {
 // 前端刷新页面后内存里的 token 会丢，不在这里补发就无法再发写请求。
 // 未登录也要带 flags：登录页要据此决定是否展示 guest 入口/注册切换。
 func (h *AuthHandler) Session(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	resp := gin.H{"enabled": true, "user": nil, "csrf": ""}
 	for k, v := range h.flags() {
 		resp[k] = v
