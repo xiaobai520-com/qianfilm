@@ -250,7 +250,6 @@ func (h *BonnieDramaHandler) EstimateQuote(ctx context.Context, user *model.User
 	production := int(math.Ceil(float64(productionBase) * 1.10))
 	buffer := production - productionBase
 	estimated := planning + production
-	upper := planning + int(math.Ceil(float64(production)*1.25))
 
 	assetPlan := dramaAssetPlan(req, episodes)
 	quoteID := newID()
@@ -260,13 +259,16 @@ func (h *BonnieDramaHandler) EstimateQuote(ctx context.Context, user *model.User
 		req.Source.Type, req.Source.Prompt, req.Source.Script,
 		req.Episode.DurationSeconds, episodes, req.Style.Ratio,
 		req.Style.VisualStyle, req.Style.Language, req.References,
-		req.Options, req.Output, planning, production, upper,
+		req.Options, req.Output, planning, production,
 	)
 	row := &dramaQuoteRow{
 		ID: quoteID, OwnerID: user.ID, ClientRunID: req.ClientRunID,
 		RequestJSON: mustDramaJSON(req), PlanJSON: mustDramaJSON(assetPlan),
-		QuoteHash: hash, EstimatedCredits: estimated, UpperCredits: upper,
-		ExpiresAt: expires,
+		QuoteHash: hash, EstimatedCredits: estimated,
+		// The legacy upper_credits column is kept for schema/rollback
+		// compatibility and mirrors the only quoted amount.
+		UpperCredits: estimated,
+		ExpiresAt:    expires,
 	}
 	if err := saveDramaQuote(h.db, row); err != nil {
 		return nil, err
@@ -282,7 +284,7 @@ func (h *BonnieDramaHandler) EstimateQuote(ctx context.Context, user *model.User
 		} else {
 			wallet.AvailableCredits = balance.Available
 			wallet.HeldCredits = balance.Frozen
-			wallet.CanStart = balance.Available >= upper
+			wallet.CanStart = balance.Available >= estimated
 		}
 	}
 	return &DramaQuoteResponse{
@@ -291,7 +293,6 @@ func (h *BonnieDramaHandler) EstimateQuote(ctx context.Context, user *model.User
 		PlannedEpisodeCount: episodes, EpisodeCountSource: countSource,
 		AssetPlan: assetPlan, PlanningCredits: planning,
 		ProductionCredits: production, EstimatedCredits: estimated,
-		UpperCredits: upper,
 		Breakdown: DramaQuoteBreakdown{
 			Text: planning, Image: imageCredits, Video: videoCredits,
 			Speech: speechCredits, Buffer: buffer,

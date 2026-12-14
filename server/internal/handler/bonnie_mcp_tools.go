@@ -244,7 +244,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
 		Name: "drama_quote",
 		Description: "为千影一键短剧报价。传入故事或剧本、整剧/逐集模式、集数、画幅和参考角色；" +
-			"返回 quoteId、quoteHash、预计积分、积分拆分（text/image/video/speech/buffer）和本次自动执行上限。" +
+			"返回 quoteId、quoteHash、预计积分和积分拆分（text/image/video/speech/buffer）。" +
 			"报价不扣积分，创建运行前必须让用户确认费用；breakdown 各项相加等于 estimatedCredits。",
 		Annotations: writeOpen,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaQuoteInput) (*mcpsdk.CallToolResult, any, error) {
@@ -304,7 +304,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
 		Name: "drama_run_action",
 		Description: "控制短剧运行：cancel 取消；retry_stage/retry_episode 重试失败运行；" +
-			"approve_quote 确认实际费用超过初始上限后的二次报价（必须带 quote.updated 的 quoteHash）。",
+			"approve_quote 确认实际费用超过初始预估后的二次报价（必须带 quote.updated 的 quoteHash）。",
 		Annotations: &mcpsdk.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(false)},
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaRunActionInput) (*mcpsdk.CallToolResult, any, error) {
 		view, accepted, err := h.actionRunForUser(ctx, principal.User, in.RunID, DramaActionRequest{

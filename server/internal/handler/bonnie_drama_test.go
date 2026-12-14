@@ -144,7 +144,7 @@ func TestDramaQuoteAndRunIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("quote failed: %v", err)
 	}
-	if quote.PlannedEpisodeCount != 2 || quote.EstimatedCredits <= 0 || quote.UpperCredits < quote.EstimatedCredits {
+	if quote.PlannedEpisodeCount != 2 || quote.EstimatedCredits <= 0 {
 		t.Fatalf("unexpected quote: %+v", quote)
 	}
 	if quote.AssetPlan.Mode != "mixed" || len(quote.AssetPlan.Provided) != 1 {
@@ -234,7 +234,7 @@ func TestDramaArtifactsAndActions(t *testing.T) {
 		Stage: dramaStageQuotingProduction, RequestJSON: "{}", PlanJSON: "{}",
 		PlannedEpisodes: 1, EpisodeCountSource: "user",
 		ApprovalRequired: true, FinalQuoteHash: "final-hash", FinalCredits: 900,
-		UpperCredits: 500, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		EstimatedCredits: 500, UpperCredits: 500, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := createDramaRun(gdb, approvalRun); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestDramaArtifactsAndActions(t *testing.T) {
 	if err := gdb.Where("id = ?", approvalRun.ID).Take(&approved).Error; err != nil {
 		t.Fatal(err)
 	}
-	if approved.Status != dramaStatusQueued || approved.UpperCredits != 900 || approved.ApprovalRequired {
+	if approved.Status != dramaStatusQueued || approved.EstimatedCredits != 900 || approved.ApprovalRequired {
 		t.Fatalf("approval did not update the run: %+v", approved)
 	}
 
@@ -351,8 +351,8 @@ func TestDramaExecuteCreatesProjectAndFailsCleanly(t *testing.T) {
 		ContractVersion: "2", Mode: "episodic", Status: dramaStatusQueued,
 		Stage: dramaStageValidating, RequestJSON: mustDramaJSON(req), PlanJSON: "{}",
 		PlannedEpisodes: 2, EpisodeCountSource: "user",
-		EstimatedCredits: 100, UpperCredits: 200,
-		CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		EstimatedCredits: 100,
+		CreatedAt:        time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := createDramaRun(gdb, run); err != nil {
 		t.Fatal(err)
@@ -396,7 +396,7 @@ func TestDramaQuoteExpiry(t *testing.T) {
 	row := &dramaQuoteRow{
 		ID: "expired-quote", OwnerID: user.ID, ClientRunID: req.ClientRunID,
 		RequestJSON: mustDramaJSON(req), PlanJSON: "{}", QuoteHash: "hash",
-		EstimatedCredits: 10, UpperCredits: 20, ExpiresAt: time.Now().Add(-time.Minute),
+		EstimatedCredits: 10, UpperCredits: 10, ExpiresAt: time.Now().Add(-time.Minute),
 	}
 	if err := saveDramaQuote(gdb, row); err != nil {
 		t.Fatal(err)

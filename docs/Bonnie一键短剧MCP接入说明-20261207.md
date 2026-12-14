@@ -124,23 +124,22 @@ JWT 缺失、签名错误、过期、`aud`/`product` 不匹配返回 `401`。
   "planningCredits": 320,
   "productionCredits": 4800,
   "estimatedCredits": 5120,
-  "upperCredits": 6320,
   "breakdown": {"text": 320, "image": 1600, "video": 2800, "speech": 200, "buffer": 200},
   "wallet": {"availableCredits": 10000, "heldCredits": 0, "canStart": true},
   "requiresFinalApproval": true
 }
 ```
 
-`estimatedCredits` 是估算值，`upperCredits` 是本次运行允许自动执行的最高值。
+`estimatedCredits` 是对外唯一的报价，也是创建运行前需要用户确认的金额。
 `breakdown` 是给用户看的积分拆分：`text` 为大纲/资产/分镜等文本任务，`image` 为资产图和分镜图，
 `video` 为分段视频，`speech` 为配音，`buffer` 为 10% 保守浮动；各项相加等于 `estimatedCredits`。
 用户通过 `options.models` 选择模型时，报价会按所选模型重新计算。
 
 规划阶段结束后千影会用真实资产、镜头和分段重新报价：
 
-- 实际生产费用 ≤ `upperCredits`：自动继续；
-- 实际生产费用 > `upperCredits`：进入 `awaiting_approval`，事件流出现 `quote.updated`，
-  需要用户确认后调用 `drama_run_action` 的 `approve_quote`。
+- 实际生产费用 ≤ `estimatedCredits`：自动继续；
+- 实际生产费用 > `estimatedCredits`：进入 `awaiting_approval`，事件流出现 `quote.updated`，
+  需要用户确认新的实际预估后调用 `drama_run_action` 的 `approve_quote`。
 
 ### `drama_create_run`
 

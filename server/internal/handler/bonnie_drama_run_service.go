@@ -73,7 +73,7 @@ func (h *BonnieDramaHandler) createRunForUser(ctx context.Context, user *model.U
 	// Best-effort balance re-check. The job billing path remains authoritative;
 	// a transient wallet outage must not make the run impossible to create.
 	if h.billing != nil && h.billing.enabled && h.billing.points != nil && h.billing.points.Enabled() {
-		if balance, err := h.billing.sharedBalance(ctx, user); err == nil && balance.Available < quote.UpperCredits {
+		if balance, err := h.billing.sharedBalance(ctx, user); err == nil && balance.Available < quote.EstimatedCredits {
 			return nil, false, dramaConflict("DRAMA_WALLET_INSUFFICIENT", "wallet",
 				"Bonnie 共享积分不足，请充值后重试")
 		}
@@ -103,7 +103,7 @@ func (h *BonnieDramaHandler) createRunForUser(ctx context.Context, user *model.U
 		QuoteID: quote.ID, QuoteHash: quote.QuoteHash,
 		RequestJSON: quote.RequestJSON, PlanJSON: quote.PlanJSON,
 		PlannedEpisodes: episodes, EpisodeCountSource: countSource,
-		EstimatedCredits: quote.EstimatedCredits, UpperCredits: quote.UpperCredits,
+		EstimatedCredits: quote.EstimatedCredits, UpperCredits: quote.EstimatedCredits,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if run.PlannedEpisodes < 1 {
@@ -223,7 +223,7 @@ func (h *BonnieDramaHandler) actionRunForUser(ctx context.Context, user *model.U
 			return nil, false, err
 		}
 		h.emit(run.ID, "quote.approved", dramaStageQuotingProduction, 0, run.PlannedEpisodes, 35,
-			"", map[string]any{"upperCredits": run.UpperCredits})
+			"", map[string]any{"estimatedCredits": run.EstimatedCredits})
 		h.startRun(run.ID)
 		return dramaRunToView(run), true, nil
 	default:

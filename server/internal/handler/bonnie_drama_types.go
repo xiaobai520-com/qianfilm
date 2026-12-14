@@ -227,7 +227,6 @@ type DramaQuoteResponse struct {
 	PlanningCredits       int                 `json:"planningCredits"`
 	ProductionCredits     int                 `json:"productionCredits"`
 	EstimatedCredits      int                 `json:"estimatedCredits"`
-	UpperCredits          int                 `json:"upperCredits"`
 	Breakdown             DramaQuoteBreakdown `json:"breakdown"`
 	Wallet                DramaWalletView     `json:"wallet"`
 	RequiresFinalApproval bool                `json:"requiresFinalApproval"`
@@ -244,7 +243,6 @@ type DramaRunView struct {
 	EpisodeCountSource  string    `json:"episodeCountSource"`
 	Progress            int       `json:"progress"`
 	EstimatedCredits    int       `json:"estimatedCredits,omitempty"`
-	UpperCredits        int       `json:"upperCredits,omitempty"`
 	ErrorCode           string    `json:"errorCode,omitempty"`
 	ErrorMessage        string    `json:"errorMessage,omitempty"`
 	CreatedAt           time.Time `json:"createdAt"`

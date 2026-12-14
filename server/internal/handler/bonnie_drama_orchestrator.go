@@ -212,8 +212,9 @@ func (h *BonnieDramaHandler) executeRun(runID string) error {
 			25+10*(i+1)/max(1, len(project.Episodes)), "已生成第 "+fmt.Sprint(i+1)+" 集镜头", nil)
 	}
 
-	// Final production quote. The initial quote is an upper bound; if the real
-	// script needs materially more credits, pause and ask for approval.
+	// Final production quote. The initial quote is the only customer-facing
+	// estimate; if the real script needs more credits, pause and ask for
+	// approval instead of silently exceeding it.
 	if err := h.setStage(run, dramaStageQuotingProduction, 35); err != nil {
 		return err
 	}
@@ -222,33 +223,33 @@ func (h *BonnieDramaHandler) executeRun(runID string) error {
 		h.failRun(run, err)
 		return err
 	}
-	if finalCredits > run.UpperCredits && !run.ApprovalRequired {
+	if finalCredits > run.EstimatedCredits && !run.ApprovalRequired {
 		hash := dramaQuoteHash(run.ID, project.Revision, finalCredits, "final")
 		run.Status = dramaStatusApproval
 		run.Stage = dramaStageQuotingProduction
 		run.ApprovalRequired = true
 		run.FinalQuoteHash = hash
 		run.FinalCredits = finalCredits
+		// Keep the legacy upper_credits column aligned for rollback safety.
+		run.UpperCredits = finalCredits
 		run.Progress = 35
 		if err := saveDramaRun(h.db, run); err != nil {
 			return err
 		}
 		h.emit(run.ID, "quote.updated", dramaStageQuotingProduction, 0, run.PlannedEpisodes, 35,
-			"实际生产费用超过初始报价上限，需要确认", map[string]any{
+			"实际生产费用超过初始预估，需要确认", map[string]any{
 				"quoteId": run.ID, "quoteHash": hash,
-				"estimatedCredits": finalCredits, "upperCredits": finalCredits,
+				"estimatedCredits": finalCredits, "previousEstimatedCredits": run.EstimatedCredits,
 			})
 		return nil
 	}
-	if finalCredits > run.UpperCredits {
-		run.UpperCredits = finalCredits
-	}
 	if run.EstimatedCredits < finalCredits {
 		run.EstimatedCredits = finalCredits
+		run.UpperCredits = finalCredits
 	}
 	_ = saveDramaRun(h.db, run)
 	h.emit(run.ID, "quote.final", dramaStageQuotingProduction, 0, run.PlannedEpisodes, 38,
-		"", map[string]any{"productionCredits": finalCredits, "upperCredits": run.UpperCredits})
+		"", map[string]any{"productionCredits": finalCredits, "estimatedCredits": run.EstimatedCredits})
 
 	// Production: first asset images (reference images are already present),
 	// then shot images, then video, then episode renders.

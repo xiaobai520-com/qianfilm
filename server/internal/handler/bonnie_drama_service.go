@@ -400,7 +400,7 @@ func dramaRunToView(run *dramaRunRow) *DramaRunView {
 		Status: run.Status, Stage: run.Stage, ProjectID: run.ProjectID,
 		PlannedEpisodeCount: run.PlannedEpisodes, EpisodeCountSource: run.EpisodeCountSource,
 		Progress: run.Progress, EstimatedCredits: run.EstimatedCredits,
-		UpperCredits: run.UpperCredits, ErrorCode: run.ErrorCode,
+		ErrorCode:    run.ErrorCode,
 		ErrorMessage: run.ErrorMessage, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
 	}
 }

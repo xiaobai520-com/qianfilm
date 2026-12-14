@@ -230,6 +230,9 @@ func TestBonnieMCPListsAndCallsQuoteTool(t *testing.T) {
 	if hash, _ := structured["quoteHash"].(string); hash == "" {
 		t.Fatalf("quote tool returned no quoteHash: %+v", structured)
 	}
+	if _, ok := structured["upperCredits"]; ok {
+		t.Fatalf("quote must expose only estimatedCredits: %+v", structured)
+	}
 }
 
 func TestBonnieMCPDoesNotAdvertiseToolListChanges(t *testing.T) {
