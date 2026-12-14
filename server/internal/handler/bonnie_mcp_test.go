@@ -232,6 +232,61 @@ func TestBonnieMCPListsAndCallsQuoteTool(t *testing.T) {
 	}
 }
 
+func TestBonnieMCPDoesNotAdvertiseToolListChanges(t *testing.T) {
+	h, _, user := dramaFixtureHandler(t)
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ConfigureMCP(publicKey, "fixture-app", "qianfilm"); err != nil {
+		t.Fatal(err)
+	}
+	app := mcpTestRouter(h)
+	now := time.Now().Unix()
+	token := mcpTestToken(t, privateKey, *user.BonnieSub, "fixture-app", "qianfilm", now, now+300)
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 21, "method": "server/discover",
+		"params": map[string]any{"_meta": map[string]any{
+			"io.modelcontextprotocol/protocolVersion":    "2026-07-28",
+			"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "bonnie-test", "version": "1.0.0"},
+			"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/qianapi/integrations/bonnie/v1/mcp", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	request.Header.Set("Mcp-Method", "server/discover")
+	request.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, request)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("server/discover HTTP %d: %s", rec.Code, rec.Body)
+	}
+	var envelope struct {
+		Result struct {
+			Capabilities map[string]json.RawMessage `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := envelope.Result.Capabilities["tools"]
+	if !ok {
+		t.Fatalf("tools capability missing: %s", rec.Body)
+	}
+	var tools map[string]any
+	if err := json.Unmarshal(raw, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if _, advertised := tools["listChanged"]; advertised {
+		t.Fatalf("tools.listChanged must stay off: %s", raw)
+	}
+}
+
 func TestDramaUploadIsContentAddressed(t *testing.T) {
 	h, gdb, user := dramaFixtureHandler(t)
 	encoded := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfixture"))

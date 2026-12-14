@@ -202,6 +202,7 @@ func (h *BonnieDramaHandler) MCPAuth() gin.HandlerFunc {
 			return
 		}
 		if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" && !h.mcp.originAllowed(origin) {
+			log.Printf("[bonnie-mcp] 来源被拒绝 origin=%q", origin)
 			c.AbortWithStatusJSON(http.StatusForbidden, map[string]any{
 				"code": "MCP_ORIGIN_NOT_ALLOWED", "message": "MCP 请求来源不被允许",
 			})
@@ -233,6 +234,7 @@ func (h *BonnieDramaHandler) MCPAuth() gin.HandlerFunc {
 		if err != nil {
 			var linked *mcpUserError
 			if errors.As(err, &linked) {
+				log.Printf("[bonnie-mcp] 关联账号校验失败 sub=%s code=%s", principal.Sub, linked.code)
 				c.AbortWithStatusJSON(linked.status, map[string]any{
 					"code": linked.code, "message": linked.message,
 				})
@@ -281,7 +283,19 @@ func (h *BonnieDramaHandler) MCPHandler() http.Handler {
 					// session. Tool handlers close over the verified user.
 					return h.newMCPServer(principal)
 				},
-				&mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+				&mcpsdk.StreamableHTTPOptions{
+					Stateless: true, JSONResponse: true,
+					OnRequestSummary: func(_ context.Context, summary mcpsdk.StreamableHTTPRequestSummary) {
+						if summary.Method == "" {
+							return
+						}
+						id := ""
+						if summary.RequestID.IsValid() {
+							id = fmt.Sprintf("%v", summary.RequestID.Raw())
+						}
+						log.Printf("[bonnie-mcp] rpc method=%q id=%s", summary.Method, id)
+					},
+				},
 			)
 		})
 		h.mcp.http.ServeHTTP(w, r)

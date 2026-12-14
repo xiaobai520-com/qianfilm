@@ -19,21 +19,21 @@ import (
 //   - 因此：库内仍存规范键 /media/xxx，只在「响应出网关」这一层做一次映射。
 //
 // 只在启用远端存储时挂载；本地模式零开销（不缓冲、不改写）。
-// SSE 走 /api/jobs/events，由 handler 内部改写，不经过这里（缓冲会破坏流式）。
+// 同一 MCP 路径既返回 JSON，也返回订阅事件，写入时还要按响应类型区分。
 type bodyBuffer struct {
 	gin.ResponseWriter
 	buf bytes.Buffer
 }
 
 func (w *bodyBuffer) Write(b []byte) (int, error) {
-	if !isTextual(w.Header().Get("Content-Type")) {
+	if !bufferMediaResponse(w.Header().Get("Content-Type")) {
 		return w.ResponseWriter.Write(b)
 	}
 	return w.buf.Write(b)
 }
 
 func (w *bodyBuffer) WriteString(s string) (int, error) {
-	if !isTextual(w.Header().Get("Content-Type")) {
+	if !bufferMediaResponse(w.Header().Get("Content-Type")) {
 		return w.ResponseWriter.WriteString(s)
 	}
 	return w.buf.WriteString(s)
@@ -81,9 +81,14 @@ func isMediaExport(r *http.Request) bool {
 	return false
 }
 
-func isTextual(contentType string) bool {
-	ct := strings.ToLower(contentType)
-	return strings.Contains(ct, "json") || strings.Contains(ct, "text/") || ct == ""
+func bufferMediaResponse(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	ct := strings.ToLower(strings.TrimSpace(mediaType))
+	// Flush 只能发送已写给底层的内容。MCP 客户端在订阅仍打开时就需要收到确认。
+	if ct == "text/event-stream" {
+		return false
+	}
+	return strings.Contains(ct, "json") || strings.HasPrefix(ct, "text/") || ct == ""
 }
 
 // isStreamingPath 判断这条路径是否属于「必须字节级实时到达客户端」的流。

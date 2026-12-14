@@ -18,6 +18,35 @@ func (mediaURLTestDriver) Remote() bool                                         
 func (mediaURLTestDriver) URL(key string) string                                       { return "https://cdn.example.test/media/" + key }
 func (mediaURLTestDriver) Put(context.Context, string, io.Reader, int64, string) error { return nil }
 
+func TestMediaURLStreamsMCPAcknowledgementBeforeHandlerReturns(t *testing.T) {
+	previous := storage.Default()
+	storage.SetDefault(mediaURLTestDriver{})
+	t.Cleanup(func() { storage.SetDefault(previous) })
+	const path = "/qianapi/integrations/bonnie/v1/mcp"
+	const ack = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\"}\n\n"
+	const heartbeat = ":\n\n"
+	recorder := httptest.NewRecorder()
+	app := gin.New()
+	app.Use(MediaPublicURL())
+	app.POST(path, func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = c.Writer.Write([]byte(ack))
+		c.Writer.Flush()
+		if !recorder.Flushed || recorder.Body.String() != ack {
+			t.Errorf("subscription open but no acknowledgement delivered: %q", recorder.Body.String())
+		}
+		_, _ = c.Writer.WriteString(heartbeat)
+		c.Writer.Flush()
+		if recorder.Body.String() != ack+heartbeat {
+			t.Errorf("heartbeat delayed: %q", recorder.Body.String())
+		}
+	})
+	app.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, nil))
+	if recorder.Body.String() != ack+heartbeat {
+		t.Fatalf("event stream changed on close: %q", recorder.Body.String())
+	}
+}
+
 func TestMediaURLRewriteDoesNotBufferDownloads(t *testing.T) {
 	previous := storage.Default()
 	storage.SetDefault(mediaURLTestDriver{})

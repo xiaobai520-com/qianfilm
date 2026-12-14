@@ -193,7 +193,12 @@ type mcpDramaModelsInput struct {
 func boolPtr(value bool) *bool { return &value }
 
 func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk.Server {
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "qianfilm", Version: "1.0.0"}, nil)
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "qianfilm", Version: "1.0.0"}, &mcpsdk.ServerOptions{
+		// The tool list is fixed for a deployment. Advertising listChanged makes
+		// clients such as Bonnie open a long-lived subscriptions/listen stream,
+		// which adds a failure mode without any benefit.
+		Capabilities: &mcpsdk.ServerCapabilities{Tools: &mcpsdk.ToolCapabilities{}},
+	})
 
 	readOnly := &mcpsdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
 	writeOpen := &mcpsdk.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
