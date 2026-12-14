@@ -1,0 +1,558 @@
+<template>
+	<view v-if="authorized" class="screen set-root" :class="isDark ? '' : 'theme-light'">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="set-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="set-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="set-back-t">‹</text>
+			</view>
+			<text class="set-nav-t">{{ tx.title }}</text>
+			<view class="set-back-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false">
+			<view class="set-wrap" :style="{ paddingBottom: (tabGap + 28) + 'px' }">
+
+				<text class="set-sec set-sec-first">{{ isEn ? 'Account' : '账号' }}</text>
+				<view class="set-card">
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="goProfile">
+						<image class="set-ico" :src="ico('user')" />
+						<text class="set-row-l">{{ tx.profile }}</text>
+						<text class="set-row-v">{{ profileValue }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="goJobs">
+						<image class="set-ico" :src="ico('history')" />
+						<text class="set-row-l">{{ tx.jobs }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="goRecycle">
+						<image class="set-ico" :src="ico('history')" />
+						<text class="set-row-l">{{ tx.recycle }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="goBilling">
+						<image class="set-ico" :src="ico('crown')" />
+						<text class="set-row-l">{{ tx.billing }}</text>
+						<text class="set-row-v">{{ creditsText }}</text>
+						<text class="set-chev">›</text>
+					</view>
+				</view>
+
+				<view v-if="canManageBonnie" class="set-card set-bonnie">
+					<text class="set-bonnie-t">{{ isEn ? 'Manage Bonnie account' : '管理 Bonnie 账号' }}</text>
+					<text class="set-bonnie-s">{{ bonnieStatus }}</text>
+					<text v-if="bonniePhone.length > 0" class="set-bonnie-phone">{{ bonniePhone }}</text>
+					<button v-if="!bonnieLinked" class="set-bonnie-btn" :disabled="!authStore.authState.bonnieApiEnabled" @click="goBonnieLink">
+						<text class="set-bonnie-btn-t">{{ isEn ? 'Link Bonnie account' : '关联 Bonnie 账号' }}</text>
+					</button>
+					<button v-else-if="!usesBonnieWallet" class="set-bonnie-btn set-bonnie-btn-ghost" :disabled="bonnieBusy" @click="confirmUnlinkBonnie">
+						<text class="set-bonnie-btn-t">{{ isEn ? 'Unlink Bonnie' : '解绑 Bonnie' }}</text>
+					</button>
+				</view>
+
+				<text class="set-sec">{{ tx.prefs }}</text>
+				<view class="set-card">
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="toggleTheme">
+						<image class="set-ico set-ico-gold" :src="ico('spark')" />
+						<text class="set-row-l">{{ tx.theme }}</text>
+						<text class="set-row-v">{{ isDark ? tx.on : tx.off }}</text>
+						<view class="set-sw" :class="isDark ? 'set-sw-on' : ''">
+							<view class="set-knob"></view>
+						</view>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row" hover-class="hv-row" :hover-stay-time="80" @click="toggleLang">
+						<image class="set-ico" :src="ico('globe')" />
+						<text class="set-row-l">{{ tx.lang }}</text>
+						<text class="set-row-v">{{ langName }}</text>
+						<text class="set-chev">›</text>
+					</view>
+				</view>
+
+				<text class="set-sec">{{ tx.usage }}</text>
+				<view class="set-card">
+					<view class="set-row set-row-plain set-credit-row">
+						<text class="set-row-l">{{ tx.credits }}</text>
+						<text class="set-credit-v">{{ creditsText }}</text>
+					</view>
+				</view>
+
+				<text class="set-sec">{{ tx.about }}</text>
+				<view class="set-card">
+					<view class="set-row set-row-plain" hover-class="hv-row" :hover-stay-time="80" @click="showVersionInfo">
+						<text class="set-row-l">{{ tx.version }}</text>
+						<text class="set-row-v">v{{ appVersion }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row set-row-plain" hover-class="hv-row" :hover-stay-time="80" @click="goLegal('user-agreement')">
+						<text class="set-row-l">{{ isEn ? 'User agreement' : '用户协议' }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<view class="set-line"></view>
+					<view class="set-row set-row-plain" hover-class="hv-row" :hover-stay-time="80" @click="goLegal('privacy-agreement')">
+						<text class="set-row-l">{{ isEn ? 'Privacy agreement' : '隐私协议' }}</text>
+						<text class="set-chev">›</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { appState, setSystemBar, toggleDark, setLang } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { icoOf } from '@/common/data.uts'
+	import { langLabelOf, LANG_EN, LANG_ZH } from '@/common/i18n.uts'
+	import * as authStore from '@/stores/auth.uts'
+	import * as billingApi from '@/api/billing.uts'
+	import { API_BASE, APP_VERSION } from '@/common/env.uts'
+	import { errorMessage } from '@/common/http.uts'
+
+	const appVersion : string = APP_VERSION
+
+	const isDark = computed(() : boolean => appState.dark)
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	const langName = computed(() : string => langLabelOf(appState.lang))
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+
+	// 设置页图标跟随主题：白底用墨色稿，黑金底用白色稿。
+	function ico(name : string) : string { return icoOf(name, appState.dark) }
+
+	type Tx = {
+		title : string
+		profile : string
+		jobs : string
+		recycle : string
+		billing : string
+		prefs : string
+		theme : string
+		on : string
+		off : string
+		lang : string
+		usage : string
+		credits : string
+		about : string
+		version : string
+		server : string
+		logout : string
+		aLoading : string
+		aUnlimited : string
+	}
+
+	const ZH : Tx = {
+		title: '设置',
+		profile: '个人信息', jobs: '任务中心', recycle: '回收站', billing: '积分与订单',
+		prefs: '偏好', theme: '暗色主题', on: '已开启', off: '已关闭', lang: '语言',
+		usage: '额度', credits: '积分',
+		about: '关于', version: '版本', server: '服务地址', logout: '退出登录',
+		aLoading: '加载中…', aUnlimited: '不限'
+	}
+	const EN : Tx = {
+		title: 'Settings',
+		profile: 'Profile', jobs: 'Tasks', recycle: 'Recycle bin', billing: 'Credits & orders',
+		prefs: 'Preferences', theme: 'Dark theme', on: 'On', off: 'Off', lang: 'Language',
+		usage: 'Usage', credits: 'Credits',
+		about: 'About', version: 'Version', server: 'Server', logout: 'Sign out',
+		aLoading: 'Loading…', aUnlimited: 'Unlimited'
+	}
+
+	const tx = computed(() : Tx => isEn.value ? EN : ZH)
+
+	const displayName = computed(() : string => {
+		const u = authStore.authState.user
+		if (u == null) { return '' }
+		return u!.displayName.length > 0 ? u!.displayName : u!.username
+	})
+	function maskPhone(value : string) : string {
+		const v : string = value.trim()
+		if (v.length === 11) { return v.substring(0, 3) + '****' + v.substring(7) }
+		return v
+	}
+
+	/** 个人信息行显示手机号（与参考稿一致），没有手机号时退回昵称/账号。 */
+	const profileValue = computed(() : string => {
+		const phone : string = authStore.authState.user?.phone ?? ''
+		return phone.length > 0 ? maskPhone(phone) : displayName.value
+	})
+
+	const bonnieBusy = ref(false)
+	const canManageBonnie = computed(() : boolean => authStore.authState.user?.isGuest === false)
+	const bonnieLinked = computed(() : boolean => authStore.authState.user?.bonnieBound === true)
+	const usesBonnieWallet = computed(() : boolean => authStore.authState.user?.bonnieWallet === true)
+	const bonniePhone = computed(() : string => bonnieLinked.value ? authStore.authState.user?.phone ?? '' : '')
+	const bonnieStatus = computed(() : string => {
+		if (usesBonnieWallet.value) { return isEn.value ? 'Bonnie linked. Shared credits are enabled.' : '已关联 Bonnie，使用共享积分。' }
+		if (bonnieLinked.value) { return isEn.value ? 'Bonnie account linked' : 'Bonnie 账号已关联' }
+		if (!authStore.authState.bonnieApiEnabled) { return isEn.value ? 'Bonnie sign-in is currently unavailable' : 'Bonnie 登录暂不可用' }
+		return isEn.value ? 'Link Bonnie to sign in to this QianFilm account.' : '关联后可用 Bonnie 登录当前千影账号。'
+	})
+
+	// 服务地址只显示 host，不显示完整路径 —— 设置页不该把长 URL 撑出屏。
+	const serverHost : string = API_BASE.replace('https://', '').replace('/qianapi', '')
+
+	// ---------------- 积分 ----------------
+	// 用户明确要求「额度就保留积分就行了」：存储 / 项目数那两个上限整块删了，
+	// 对应的 fetchConfig 调用、四个 ref、两个 computed 一并清掉
+	// —— 留着不用的 workspaceApi 请求只是白耗一次网络。
+	const wallet : Ref<billingApi.BillingOverview | null> = ref(null)
+	/** billing 还没回来时显示「…」，别显示成 0（0 积分会被读成「没额度了」）。 */
+	const walletLoaded : Ref<boolean> = ref(false)
+
+	const creditsText = computed(() : string => {
+		if (!walletLoaded.value) { return '—' }
+		const w = wallet.value
+		if (w == null) { return '—' }
+		if (w!.administratorUnlimited) { return tx.value.aUnlimited }
+		return w!.walletError.length > 0 ? '—' : '' + w!.walletAvailable
+	})
+
+	function loadAll() : void {
+		billingApi.fetchBillingOverview().then((w) => {
+			wallet.value = w
+			walletLoaded.value = true
+			return
+		}).catch((_e : any) => {
+			walletLoaded.value = true
+			return
+		})
+	}
+
+	// ---------------- 动作 ----------------
+	function back() : void { uni.navigateBack({ delta: 1 }) }
+	function goProfile() : void { uni.navigateTo({ url: '/pages/profile/profile' }) }
+	function goJobs() : void { uni.navigateTo({ url: '/pages/jobs/jobs' }) }
+	function goRecycle() : void { uni.navigateTo({ url: '/pages/recycle/recycle' }) }
+	function goBilling() : void { uni.navigateTo({ url: '/pages/billing/billing' }) }
+	function goLegal(slug : string) : void { uni.navigateTo({ url: '/pages/legal/legal?slug=' + slug }) }
+	function goBonnieLink() : void { uni.navigateTo({ url: '/pages/login/login?link=bonnie' }) }
+
+	function showVersionInfo() : void {
+		uni.showModal({
+			title: tx.value.version,
+			content: 'v' + appVersion + '\n' + serverHost,
+			showCancel: false,
+			confirmText: isEn.value ? 'OK' : '知道了'
+		})
+	}
+
+	function confirmUnlinkBonnie() : void {
+		if (bonnieBusy.value || !bonnieLinked.value || usesBonnieWallet.value) { return }
+		uni.showModal({
+			title: isEn.value ? 'Unlink Bonnie' : '解绑 Bonnie',
+			content: isEn.value ? 'Unlink Bonnie from this QianFilm account?' : '确定解绑当前千影账号的 Bonnie 关联吗？',
+			success: (result) => {
+				if (!result.confirm || bonnieBusy.value) { return }
+				bonnieBusy.value = true
+				authStore.unlinkBonnie().then(() => {
+					uni.showToast({ title: isEn.value ? 'Bonnie unlinked' : '已解绑 Bonnie 账号', icon: 'none' })
+					loadAll()
+				}).catch((err : any) => {
+					uni.showToast({ title: errorMessage(err), icon: 'none' })
+				}).finally(() => { bonnieBusy.value = false })
+			}
+		})
+	}
+
+	function toggleTheme() : void {
+		toggleDark()
+		setSystemBar(appState.dark)
+	}
+
+	function toggleLang() : void {
+		setLang(appState.lang === LANG_EN ? LANG_ZH : LANG_EN)
+	}
+
+	const authorized = authStore.usePageSession(() => {
+		setSystemBar(appState.dark)
+		loadAll()
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+	.sb { width: 100%; }
+
+	.nav {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+
+	.nbtn {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.nbtn-ph { border-width: 0px; }
+	.nbtn-i { width: 16px; height: 16px; }
+	.nt { font-size: 16px; font-weight: bold; }
+
+	.pane { flex: 1; height: 0; }
+
+	.wrap {
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 8px;
+	}
+
+	.menu {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding-left: 14px;
+		padding-right: 14px;
+	}
+
+	.bonnie-card { margin-top: 14px; padding: 14px; border-width: 1px; border-style: solid; border-radius: 18px; }
+	.bonnie-status { font-size: 12px; line-height: 18px; margin-top: 5px; }
+	.bonnie-action { min-height: 36px; margin: 10px 0 0; padding: 0 13px; border-width: 1px; border-style: solid; border-radius: 18px; align-self: flex-start; }
+	.bonnie-action-label { font-size: 13px; color: #FFFFFF; }
+	.bonnie-unlink-label { font-size: 13px; }
+
+	.mrow {
+		height: 52px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.mico { width: 17px; height: 17px; }
+
+	.mlab {
+		flex: 1;
+		font-size: 13px;
+		margin-left: 11px;
+	}
+
+	.mval {
+		font-size: 11px;
+		margin-right: 6px;
+		max-lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		max-width: 42%;
+	}
+
+	.mchev { width: 14px; height: 14px; }
+	.mdiv { height: 1px; }
+
+	.sw {
+		width: 38px;
+		height: 22px;
+		border-radius: 11px;
+		justify-content: center;
+		padding-left: 2px;
+		padding-right: 2px;
+	}
+
+	.sw-on { background-color: #55798E; }
+
+	.sw-k {
+		width: 18px;
+		height: 18px;
+		border-radius: 9px;
+	}
+
+	.sw-k-on { align-self: flex-end; }
+
+	.sec-h { margin-top: 24px; margin-bottom: 10px; }
+	.sec-t { font-size: 12.5px; font-weight: bold; }
+
+	.panel {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding-left: 14px;
+		padding-right: 14px;
+	}
+
+	.urow {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.uk { font-size: 11.5px; }
+
+	.uv {
+		font-size: 12px;
+		max-width: 62%;
+		max-lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.uv-small { font-size: 10.5px; }
+
+	/* 积分是这一块唯一的数值，放大一号 + 品牌蓝，一眼就能读到。 */
+	.uv-credit {
+		font-size: 16px;
+		font-weight: bold;
+	}
+
+	.screen { background-color: #D7DFEB; }
+	.screen.th-d-screen { background-color: #101923; }
+	.nav { height: 58px; padding-left: 20px; }
+	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.nt { font-size: 18px; }
+	.wrap { padding: 12px 20px 24px; }
+	.menu, .panel, .bonnie-card { border-radius: 17px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.menu { padding-left: 15px; padding-right: 15px; }
+	.mrow { min-height: 56px; height: auto; }
+	.mico { width: 19px; height: 19px; }
+	.mlab { font-size: 14px; margin-left: 12px; }
+	.mval { font-size: 12px; }
+	.mchev { width: 15px; height: 15px; }
+	.bonnie-card { margin-top: 16px; padding: 16px; }
+	.bonnie-status { font-size: 13px; line-height: 19px; margin-top: 7px; }
+	.bonnie-action { min-height: 42px; border-radius: 13px; background-color: #B9DAD9; background-image: linear-gradient(110deg, #D8E8E8 0%, #B9DAD9 60%, #A9CFCD 100%); box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.bonnie-action-label { color: #102127; font-weight: 700; }
+	.sec-h { margin-top: 26px; margin-bottom: 12px; }
+	.sec-t { font-size: 17px; }
+	.panel { padding-left: 16px; padding-right: 16px; }
+	.urow { min-height: 52px; height: auto; }
+	.uk { font-size: 13px; }
+	.uv { font-size: 13px; }
+	.uv-small { font-size: 11px; }
+	.uv-credit { font-size: 18px; }
+
+	/* ==================== 设置（参考稿版式） ==================== */
+	.set-root { background-color: #0A0A0A !important; background-image: none !important; }
+
+	.set-nav {
+		height: 56px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+		background-color: #0A0A0A;
+	}
+	.set-back {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.set-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.set-back-ph { width: 34px; height: 34px; }
+	.set-nav-t { color: #F5F5F5; font-size: 15px; line-height: 20px; font-weight: 600; }
+
+	.set-wrap { padding-left: 16px; padding-right: 16px; padding-top: 2px; }
+	.set-sec {
+		display: block;
+		margin-top: 20px;
+		margin-bottom: 8px;
+		color: #7A7A7A;
+		font-size: 10px;
+		line-height: 14px;
+	}
+	.set-sec-first { margin-top: 4px; }
+
+	.set-card {
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		overflow: hidden;
+	}
+	.set-row { height: 53px; padding-left: 14px; padding-right: 14px; flex-direction: row; align-items: center; }
+	.set-ico { width: 16px; height: 16px; opacity: 0.9; }
+	.set-ico-gold { opacity: 1; }
+	.set-row-l { flex: 1; min-width: 0; margin-left: 12px; color: #F5F5F5; font-size: 13.5px; line-height: 18px; }
+	.set-row-plain .set-row-l { margin-left: 0; }
+	.set-row-v {
+		margin-left: 8px;
+		max-width: 42%;
+		color: #7A7A7A;
+		font-size: 10px;
+		line-height: 14px;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.set-chev { margin-left: 6px; color: #6F6F6F; font-size: 17px; line-height: 17px; }
+	.set-line { height: 1px; margin-left: 14px; background-color: #232323; }
+
+	.set-bonnie { margin-top: 10px; padding: 14px; }
+	.set-bonnie-t { display: block; color: #F5F5F5; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+	.set-bonnie-s { display: block; margin-top: 7px; color: #8A8A8A; font-size: 10.5px; line-height: 16px; }
+	.set-bonnie-phone { display: block; margin-top: 6px; color: #6F6F6F; font-size: 9.5px; line-height: 13px; }
+	.set-bonnie-btn {
+		height: 32px;
+		margin-top: 12px;
+		padding-left: 14px;
+		padding-right: 14px;
+		align-self: flex-start;
+		align-items: center;
+		justify-content: center;
+		border-radius: 16px;
+		background-color: #F3C84B;
+	}
+	.set-bonnie-btn-ghost { background-color: #1A1A1A; border-width: 1px; border-style: solid; border-color: #2A2A2A; }
+	.set-bonnie-btn-t { color: #0A0A0A; font-size: 11px; line-height: 15px; font-weight: 600; }
+	.set-bonnie-btn-ghost .set-bonnie-btn-t { color: #E8E8E8; }
+
+	.set-sw {
+		width: 44px;
+		height: 24px;
+		padding: 2px;
+		border-radius: 12px;
+		background-color: #2A2A2A;
+		flex-direction: row;
+		align-items: center;
+	}
+	.set-sw-on { background-color: #F3C84B; }
+	.set-knob { width: 20px; height: 20px; border-radius: 10px; background-color: #FFFFFF; }
+	.set-sw-on .set-knob { margin-left: 20px; }
+
+	.set-credit-row { height: 62px; }
+	.set-credit-v { margin-left: 8px; color: #F3C84B; font-size: 18px; line-height: 24px; font-weight: 700; }
+
+	/* ==================== 亮色主题：白底 ==================== */
+	.theme-light.set-root { background-color: #FFFFFF !important; }
+	.theme-light .set-nav { background-color: #FFFFFF; }
+	.theme-light .set-back { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .set-back-t { color: #111111; }
+	.theme-light .set-nav-t { color: #111111; }
+	.theme-light .set-sec { color: #999999; }
+
+	.theme-light .set-card { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .set-row-l { color: #222222; }
+	.theme-light .set-row-v { color: #666666; }
+	.theme-light .set-chev { color: #BBBBBB; }
+	.theme-light .set-line { background-color: #F0F0F0; }
+
+	.theme-light .set-bonnie-t { color: #111111; }
+	.theme-light .set-bonnie-s { color: #666666; }
+	.theme-light .set-bonnie-phone { color: #999999; }
+	.theme-light .set-bonnie-btn-ghost { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .set-bonnie-btn-ghost .set-bonnie-btn-t { color: #222222; }
+
+	.theme-light .set-sw { background-color: #DDDDDD; }
+	.theme-light .set-sw-on { background-color: #F3C84B; }
+	.theme-light .set-knob { background-color: #FFFFFF; }
+	.theme-light .set-credit-v { color: #A8791F; }
+
+</style>

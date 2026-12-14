@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#0d0d0d" />
+    <meta
+      name="description"
+      content="QianFilm · 千影 AI 影视创作：故事、剧本、资产、镜头与视频制作工作台。"
+    />
+    <title>QianFilm · 千影 · 云端工作区</title>
+    <!-- 标签页图标用客户品牌 customer-icon.svg（64×64 深底白色字形，与原项目 index.html 一致）。
+         ?v=20261108 是 cache-bust：浏览器对 favicon 缓存极顽固，
+         换图必须带新查询参数才会刷新，否则标签页一直显示旧缓存里的图标。 -->
+    <link rel="icon" href="./customer-icon.svg?v=20261108" type="image/svg+xml" />
+    <!-- 首帧主题：必须在样式表之前同步执行，否则会先按暗色渲染再跳亮色（白闪/黑闪）。
+         逻辑与 src/composables/theme.ts 保持一致：
+           localStorage['qianfilm-theme'] ∈ {light,dark,auto}，缺省 dark。
+         只有用户主动选过 auto 才跟随系统。 -->
+    <script>
+      ;(function () {
+        try {
+          var m = localStorage.getItem('qianfilm-theme')
+          if (m === 'auto') {
+            m = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+          } else if (m !== 'light' && m !== 'dark') {
+            m = 'dark'
+          }
+          document.documentElement.setAttribute('data-theme', m)
+          document.documentElement.style.colorScheme = m
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) meta.setAttribute('content', m === 'light' ? '#f4f4f4' : '#0d0d0d')
+        } catch (e) {
+          /* localStorage 被禁用时保持默认暗色 */
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- 对应原项目 index.html 结尾的 <small class="app-version">，原来由服务端注入版本号 -->
+    <small class="app-version" aria-label="QianFilm version">v0.32.7</small>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

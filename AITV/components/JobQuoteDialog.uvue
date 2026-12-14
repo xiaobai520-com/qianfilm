@@ -1,0 +1,92 @@
+<template>
+	<view class="quote-mask" :class="appState.dark ? 'quote-dark' : ''">
+		<view class="quote-card" :style="{ width: cardWidth + 'px' }">
+			<text class="quote-title">{{ english ? 'Confirm generation cost' : '确认生成费用' }}</text>
+			<scroll-view v-if="lines.length > 0" class="quote-items" :style="{ height: itemsHeight + 'px' }"
+				:scroll-y="true" :show-scrollbar="false">
+				<view v-for="(line, i) in lines" :key="i" class="quote-line">
+					<text class="quote-label">{{ line.label.length > 0 ? line.label : (line.kind + ' ' + line.model).trim() }}</text>
+					<text class="quote-price">{{ line.credits }} {{ english ? 'credits' : '积分' }}</text>
+				</view>
+				<text v-if="quotePrompt.items.length > lines.length" class="quote-count">
+					{{ english ? '… ' + quotePrompt.items.length + ' items total' : '… 共 ' + quotePrompt.items.length + ' 项' }}
+				</text>
+			</scroll-view>
+			<view class="quote-total">
+				<text class="quote-label">{{ english ? 'Total' : '合计' }}</text>
+				<text class="quote-total-value">{{ quotePrompt.total }} {{ english ? 'credits' : '积分' }}</text>
+			</view>
+			<view class="quote-actions">
+				<button class="quote-button quote-cancel" @click="resolveQuote(false)">{{ english ? 'Cancel' : '取消' }}</button>
+				<button class="quote-button quote-confirm" @click="resolveQuote(true)">{{ english ? 'Generate' : '确认生成' }}</button>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed } from 'vue'
+	import { appState } from '@/common/store.uts'
+	import { WIN_W, WIN_H } from '@/common/layout.uts'
+	import { quotePrompt, resolveQuote } from '@/stores/job.uts'
+
+	const english = computed(() : boolean => appState.lang === 'en')
+	const cardWidth : number = Math.min(360, WIN_W - 40)
+	const lines = computed(() => quotePrompt.items.slice(0, 5))
+	const itemsHeight = computed(() : number => {
+		const summary : number = quotePrompt.items.length > lines.value.length ? 28 : 0
+		return Math.min(lines.value.length * 38 + summary, Math.max(50, WIN_H * 0.36))
+	})
+</script>
+
+<style>
+	.quote-mask {
+		position: fixed;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 120;
+		align-items: center;
+		justify-content: center;
+		background-color: rgba(0, 0, 0, 0.40);
+	}
+	.quote-card {
+		padding: 18px;
+		border-radius: 16px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E8E8E8;
+		background-color: #FFFFFF;
+	}
+	.quote-title { color: #141414; font-size: 17px; line-height: 23px; font-weight: 600; }
+	.quote-items { margin-top: 12px; }
+	.quote-line, .quote-total { flex-direction: row; align-items: center; justify-content: space-between; }
+	.quote-line { min-height: 38px; padding-top: 6px; padding-bottom: 6px; }
+	.quote-label { flex: 1; min-width: 0; color: #4B4B4B; font-size: 12px; line-height: 17px; }
+	.quote-price { margin-left: 12px; color: #333333; font-size: 12px; }
+	.quote-count { display: block; min-height: 28px; color: #666666; font-size: 11px; line-height: 20px; }
+	.quote-total { margin-top: 10px; padding-top: 12px; border-top-width: 1px; border-top-style: solid; border-top-color: #EBEBEB; }
+	.quote-total-value { color: #79550E; font-size: 15px; font-weight: 600; }
+	.quote-actions { flex-direction: row; margin-top: 16px; }
+	.quote-button {
+		flex: 1;
+		height: 42px;
+		margin: 0;
+		padding: 0 8px;
+		border-radius: 10px;
+		align-items: center;
+		justify-content: center;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.quote-cancel { margin-right: 10px; background-color: #F3F3F3; color: #333333; }
+	.quote-confirm { background-color: #F3C84B; color: #16130C; }
+	.quote-dark { background-color: rgba(0, 0, 0, 0.65); }
+	.quote-dark .quote-card { background-color: #171717; border-color: #303030; }
+	.quote-dark .quote-title, .quote-dark .quote-price { color: #F5F5F5; }
+	.quote-dark .quote-label, .quote-dark .quote-count { color: #B5B5B5; }
+	.quote-dark .quote-total { border-top-color: #303030; }
+	.quote-dark .quote-total-value { color: #F3C84B; }
+	.quote-dark .quote-cancel { background-color: #262626; color: #EEEEEE; }
+</style>

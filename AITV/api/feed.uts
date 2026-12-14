@@ -1,0 +1,478 @@
+/**
+ * 广场 / 小说库 接口。
+ *
+ * 这两个都是**首页用来「看点东西」**的内容流，不参与创作链路，
+ * 所以单独一个文件，别塞进 project.uts —— 那边每个函数都要 revision，语义完全不同。
+ *
+ * 字段全部按后端结构体逐字对齐，少一个就静默变空：
+ *   广场   → server/internal/handler/gallery.go::galleryWorkView
+ *   小说库 → server/internal/model/novelcatalog.go::NovelCatalog
+ *
+ * 两个接口都**要求登录**（小说库尤其明确：没登录直接 401）。
+ * 未登录时首页不调它们，走空态，不弹错误 —— 见 index.uvue 的 loadFeeds。
+ */
+import { get, post } from '@/common/http.uts'
+import { API_BASE, MEDIA_ORIGIN } from '@/common/env.uts'
+import { download } from '@/api/export.uts'
+
+// ==================== 广场 ====================
+
+/**
+ * 广场一件公开作品 → 首页卡片。
+ *
+ * 只留卡片要用的字段：
+ *   cover  —— 卡面（后端存的是 /media/xxx 相对路径，这里已经补成绝对地址）
+ *   video  —— 点开播它
+ *   title  —— 标题
+ *   owner / ownerAvatar —— 作者名和头像
+ *   meta   —— 「竖屏 · 1:30」这类一句话
+ * 点赞/评论数首页不显示，不进视图模型 —— 少一个字段模板就少一处判断。
+ */
+export type FeedWork = {
+	id : string
+	title : string
+	description : string
+	cover : string
+	video : string
+	owner : string
+	ownerAvatar : string
+	ratio : string
+	duration : number
+	meta : string
+	/** 列表接口若返回点赞数就带上；没有则 0，仅用于首页卡片右下角的展示。 */
+	likeCount : number
+	/** 作品若挂在某个项目/分集下，带 id，用于「选集」拉整部剧的分集。 */
+	projectId : string
+	episodeId : string
+	liked : boolean
+	commentCount : number
+	/** 作者 id / 是否已关注作者（关注按钮需要）。 */
+	ownerId : string
+	authorFollowed : boolean
+	/** 作者是否公开了本集剧本；只有 true 才显示「一键同款」。 */
+	scriptPublished : boolean
+}
+
+/** 点赞接口返回：切换后的状态 + 最新点赞数。 */
+export type FeedLikeResult = {
+	liked : boolean
+	count : number
+}
+
+/** 关注接口返回：切换后的状态 + 粉丝数。 */
+export type FeedFollowResult = {
+	following : boolean
+	followers : number
+}
+
+/** 一条广场评论。 */
+export type FeedComment = {
+	id : string
+	owner : string
+	content : string
+	createdAt : string
+	mine : boolean
+}
+
+/**
+ * 点赞 / 取消点赞（后端是幂等切换）。返回切换后的状态和最新点赞数。
+ */
+export function toggleLike(id : string) : Promise<FeedLikeResult | null> {
+	if (id.length === 0) { return Promise.resolve(null) }
+	return post('/gallery/works/' + encodeURIComponent(id) + '/like', new UTSJSONObject()).then((body) => {
+		return {
+			liked: body.getBoolean('liked') ?? false,
+			count: body.getNumber('likeCount') ?? 0
+		} as FeedLikeResult
+	})
+}
+
+/** 关注 / 取消关注作者（按用户 id，后端幂等切换）。 */
+export function toggleFollow(userId : string) : Promise<FeedFollowResult | null> {
+	if (userId.length === 0) { return Promise.resolve(null) }
+	return post('/users/' + encodeURIComponent(userId) + '/follow', new UTSJSONObject()).then((body) => {
+		return {
+			following: body.getBoolean('following') ?? false,
+			followers: body.getNumber('followers') ?? 0
+		} as FeedFollowResult
+	})
+}
+
+/** 拉一条作品的全部评论（后端最多 300 条，按时间正序）。 */
+export function fetchComments(id : string) : Promise<FeedComment[]> {
+	if (id.length === 0) { return Promise.resolve([] as FeedComment[]) }
+	return get('/gallery/works/' + encodeURIComponent(id) + '/comments', null).then((body) => {
+		const out : FeedComment[] = []
+		const arr = body.getArray<UTSJSONObject>('items')
+		if (arr == null) { return out }
+		for (let i = 0; i < arr!.length; i++) {
+			const o = arr![i]
+			out.push({
+				id: o.getString('id') ?? '',
+				owner: o.getString('ownerName') ?? '',
+				content: o.getString('content') ?? '',
+				createdAt: o.getString('createdAt') ?? '',
+				mine: o.getBoolean('mine') ?? false
+			} as FeedComment)
+		}
+		return out
+	})
+}
+
+/** 发一条评论。返回新评论；失败返回 null。 */
+export function addComment(id : string, content : string) : Promise<FeedComment | null> {
+	if (id.length === 0) { return Promise.resolve(null) }
+	const body = new UTSJSONObject()
+	body['content'] = content
+	return post('/gallery/works/' + encodeURIComponent(id) + '/comments', body).then((res) => {
+		const c = res.getJSON('comment')
+		if (c == null) { return null }
+		return {
+			id: c!.getString('id') ?? '',
+			owner: c!.getString('ownerName') ?? '',
+			content: c!.getString('content') ?? '',
+			createdAt: c!.getString('createdAt') ?? '',
+			mine: true
+		} as FeedComment
+	})
+}
+
+/**
+ * 广场一件作品的**详情**（播放页用）。
+ *
+ * 为什么不把 description 塞进上面的 FeedWork、让首页顺手带过去：
+ *   ① 后端 `description` 上限 500 字，encodeURIComponent 之后能到 1500+ 字符，
+ *      塞进 navigateTo 的 query 有被截断的风险（超了不报错，静默丢尾部）；
+ *   ② 播放页除了简介还要用 `ratio` / `duration` 算舞台比例和同款时长，
+ *      这些在列表卡片上根本用不到，放进 FeedWork 会让列表白白多背四个字段。
+ * 所以播放页拿着 workId 自己拉一次 `GET /gallery/works/:id`（详情接口已存在）。
+ */
+export type FeedWorkEpisode = {
+	id : string
+	title : string
+	index : number
+	duration : number
+	/** 这一集若已公开成片，这里是它的广场作品 id，可直接切过去播。 */
+	workId : string
+}
+
+export type FeedWorkAsset = {
+	id : string
+	kind : string
+	name : string
+	image : string
+}
+
+export type FeedWorkDetail = {
+	id : string
+	title : string
+	description : string
+	script : string
+	cover : string
+	video : string
+	owner : string
+	ownerAvatar : string
+	ownerId : string
+	authorFollowed : boolean
+	/** 成片时长（秒），做同款时用来定新项目的单集时长 */
+	duration : number
+	/** "9:16" / "16:9"，做同款时继承，保证观感一致 */
+	ratio : string
+	likeCount : number
+	commentCount : number
+	projectId : string
+	episodeId : string
+	authorFollowers : number
+	episodes : FeedWorkEpisode[]
+	assets : FeedWorkAsset[]
+}
+
+/**
+ * 小说库一本书 → 首页卡片。
+ *
+ * 和后端 novel_catalog 表一一对应，但只取卡片 + 简介弹层用得上的：
+ *   intro     —— 简介弹层正文
+ *   wordCount —— 「128.6 万字」，中文按万为单位已经算好
+ *   status    —— 连载中 / 已完结
+ *   category  —— 分类（玄幻 / 都市…）
+ */
+export type FeedBook = {
+	id : string
+	title : string
+	author : string
+	category : string
+	/** 字数，单位「万字」，后端 decimal(10,2) */
+	wordCount : number
+	status : string
+	intro : string
+	cover : string
+	meta : string
+}
+
+/** 把 /media/xxx 补成可直接给 <image> 的绝对地址（后端也可能直接给 http 绝对地址）。 */
+const OSS_MEDIA : string = MEDIA_ORIGIN + '/'
+
+function abs(u : string) : string {
+	if (u.length === 0) { return '' }
+	if (u.startsWith('http://') || u.startsWith('https://')) { return u }
+	if (u.startsWith('/media/')) { return OSS_MEDIA + u.substring(7) }
+	return u
+}
+
+/** 秒 → 「1:30」。广场卡片角标用。 */
+function clock(sec : number) : string {
+	if (!(sec > 0)) { return '' }
+	const total : number = Math.round(sec)
+	const m : number = Math.floor(total / 60)
+	const s : number = total % 60
+	return '' + m + ':' + (s < 10 ? ('0' + s) : ('' + s))
+}
+
+/**
+ * 小说封面地址。
+ *
+ * 后端 `novel_catalog.cover` 存的是**第三方站点（ixdzs 系列）的原图地址**。
+ * 试过的两条路：
+ *   ① 走后端封面代理 `/novels/catalog/cover?u=…` —— 那个接口要求登录，
+ *      而 `<image src>` 带不上 Authorization 头（http.uts 的 Bearer 只作用于 wx.request），
+ *      匿名请求必然 401，图一张都出不来；
+ *   ② 直连源站 —— `<image>` 组件的远程图片**不受小程序域名白名单限制**
+ *      （白名单管的是 wx.request / downloadFile 那些 API），所以直连是可行的。
+ *      风险只有源站防盗链或空响应，用 @error 兜一层占位渐变就够。
+ *
+ * 因此这里放行 http(s)，交给页面用 @error 兜底 —— 不做静默清空，
+ * 那样一张真能加载的图也会被我们自己的判断挡掉。
+ */
+function bookCover(raw : string) : string {
+	if (raw.length === 0) { return '' }
+	return abs(raw)
+}
+
+/**
+ * 取广场 feed。
+ *
+ * limit 上限 60（后端 clampInt 卡死的），首页只要 2 条，
+ * 但这里给 6：横滑时多出来的几张能垫出「还有更多」的手感，
+ * 也不至于为一张卡片多拉一屏数据。
+ */
+export function fetchFeed(limit : number = 6, page : number = 1, scope : string = '') : Promise<FeedWork[]> {
+	const q = new Map<string, string>()
+	q.set('limit', '' + limit)
+	q.set('page', '' + page)
+	if (scope.length > 0) { q.set('scope', scope) }
+	return get('/gallery', q).then((body) => {
+		const out : FeedWork[] = []
+		const arr = body.getArray<UTSJSONObject>('items')
+		if (arr == null) { return out }
+		for (let i = 0; i < arr!.length; i++) {
+			const o = arr![i]
+			const ratio : string = o.getString('ratio') ?? ''
+			const dur : string = clock(o.getNumber('duration') ?? 0)
+			const bits : string[] = []
+			if (ratio.length > 0) { bits.push(ratio) }
+			if (dur.length > 0) { bits.push(dur) }
+			out.push({
+				id: o.getString('id') ?? '',
+				title: o.getString('title') ?? '',
+				description: o.getString('description') ?? '',
+				cover: abs(o.getString('cover') ?? ''),
+				video: abs(o.getString('video') ?? ''),
+				owner: o.getString('ownerName') ?? '',
+				ownerAvatar: abs(o.getString('ownerAvatar') ?? ''),
+				ratio: ratio,
+				duration: o.getNumber('duration') ?? 0,
+				meta: bits.join(' · '),
+				likeCount: o.getNumber('likeCount') ?? 0,
+				projectId: o.getString('projectId') ?? '',
+				episodeId: o.getString('episodeId') ?? '',
+				liked: o.getBoolean('liked') ?? false,
+				commentCount: o.getNumber('commentCount') ?? 0,
+				ownerId: o.getString('ownerId') ?? '',
+				authorFollowed: o.getBoolean('authorFollowed') ?? false,
+				scriptPublished: o.getBoolean('scriptPublished') ?? false
+			} as FeedWork)
+		}
+		return out
+	})
+}
+
+export function fetchWorkCover(id : string) : Promise<string> {
+	return download(API_BASE + '/gallery/works/' + encodeURIComponent(id) + '/cover', 25000).then((image) => image.tempFilePath)
+}
+
+/** 公开作品视频的同源下载地址：小程序 downloadFile 只依赖 API 域名。 */
+export function workVideoDownloadUrl(id : string) : string {
+	return API_BASE + '/gallery/works/' + encodeURIComponent(id) + '/video'
+}
+
+/** Older API deployments can use a first frame stored beside the original video. */
+export function videoFirstFrameUrl(video : string) : string {
+	const path = video.replace(new RegExp('[?#].*$'), '')
+	if (!new RegExp('^https?://[^/]+/media/(?:[a-f0-9]{32}|[a-f0-9-]{36})\\.mp4$', 'i').test(path)) { return '' }
+	return path.substring(0, path.length - 4) + '-first-frame.jpg'
+}
+
+/**
+ * 广场单件作品详情：`GET /gallery/works/:id`。
+ *
+ * 返回体是 `{ work: {...} }`（不是顶层数组，也不需要 `{__rawArr}` 那套兼容）。
+ * 播放页拿它补三样列表里没有的东西：**剧情简介**、成片比例、成片时长。
+ *
+ * 保留请求错误，播放页区分未公开剧本和加载失败。
+ */
+export function fetchWork(id : string) : Promise<FeedWorkDetail | null> {
+	if (id.length === 0) { return Promise.resolve(null) }
+	return get('/gallery/works/' + encodeURIComponent(id), null).then((body) => {
+		const w = body.getJSON('work')
+		if (w == null) { return null }
+		const o : UTSJSONObject = w!
+		return {
+			id: o.getString('id') ?? '',
+			title: o.getString('title') ?? '',
+			description: o.getString('description') ?? '',
+			script: o.getString('script') ?? '',
+			cover: abs(o.getString('cover') ?? ''),
+			video: abs(o.getString('video') ?? ''),
+			owner: o.getString('ownerName') ?? '',
+			ownerAvatar: abs(o.getString('ownerAvatar') ?? ''),
+			ownerId: o.getString('ownerId') ?? '',
+			authorFollowed: o.getBoolean('authorFollowed') ?? false,
+			duration: o.getNumber('duration') ?? 0,
+			ratio: o.getString('ratio') ?? '',
+			likeCount: o.getNumber('likeCount') ?? 0,
+			commentCount: o.getNumber('commentCount') ?? 0,
+			projectId: o.getString('projectId') ?? '',
+			episodeId: o.getString('episodeId') ?? '',
+			authorFollowers: o.getNumber('authorFollowers') ?? 0,
+			episodes: parseDetailEpisodes(o),
+			assets: parseDetailAssets(o)
+		} as FeedWorkDetail
+	})
+}
+
+function parseDetailEpisodes(o : UTSJSONObject) : FeedWorkEpisode[] {
+	const out : FeedWorkEpisode[] = []
+	const arr = o.getArray<UTSJSONObject>('episodes')
+	if (arr == null) { return out }
+	for (let i = 0; i < arr!.length; i++) {
+		const e = arr![i]
+		out.push({
+			id: e.getString('id') ?? '',
+			title: e.getString('title') ?? '',
+			index: e.getNumber('index') ?? (i + 1),
+			duration: e.getNumber('duration') ?? 0,
+			workId: e.getString('workId') ?? ''
+		} as FeedWorkEpisode)
+	}
+	return out
+}
+
+function parseDetailAssets(o : UTSJSONObject) : FeedWorkAsset[] {
+	const out : FeedWorkAsset[] = []
+	const arr = o.getArray<UTSJSONObject>('assets')
+	if (arr == null) { return out }
+	for (let i = 0; i < arr!.length; i++) {
+		const a = arr![i]
+		out.push({
+			id: a.getString('id') ?? '',
+			kind: a.getString('kind') ?? '',
+			name: a.getString('name') ?? '',
+			image: abs(a.getString('image') ?? '')
+		} as FeedWorkAsset)
+	}
+	return out
+}
+
+// ==================== 发布到广场 ====================
+
+/** 导出面板用：一条广场作品的最小状态。 */
+export type GalleryShareWork = {
+	id : string
+	title : string
+	description : string
+	video : string
+	cover : string
+	visibility : string
+	scriptPublished : boolean
+}
+
+function shareWorkOf(o : UTSJSONObject | null) : GalleryShareWork | null {
+	if (o == null) { return null }
+	return {
+		id: o!.getString('id') ?? '',
+		title: o!.getString('title') ?? '',
+		description: o!.getString('description') ?? '',
+		video: o!.getString('video') ?? '',
+		cover: o!.getString('cover') ?? '',
+		visibility: o!.getString('visibility') ?? 'private',
+		scriptPublished: o!.getBoolean('scriptPublished') ?? false
+	} as GalleryShareWork
+}
+
+/** 查这一集有没有公开过；没有返回 null（不是错误）。 */
+export function lookupWork(projectId : string, episodeId : string) : Promise<GalleryShareWork | null> {
+	if (projectId.length === 0 || episodeId.length === 0) { return Promise.resolve(null) }
+	const q = new Map<string, string>()
+	q.set('projectId', projectId)
+	q.set('episodeId', episodeId)
+	return get('/gallery/lookup', q).then((body) => {
+		return shareWorkOf(body.getJSON('work'))
+	})
+}
+
+/** 公开 / 更新广场作品（同一 project+episode 后端做 upsert）。 */
+export function publishWork(input : UTSJSONObject) : Promise<GalleryShareWork | null> {
+	return post('/gallery/works', input).then((body) => {
+		return shareWorkOf(body.getJSON('work'))
+	})
+}
+
+/** 从广场撤下，但保留评论与作品数据。 */
+export function setWorkVisibility(id : string, visibility : string) : Promise<GalleryShareWork | null> {
+	if (id.length === 0) { return Promise.resolve(null) }
+	const body = new UTSJSONObject()
+	body['visibility'] = visibility
+	return post('/gallery/works/' + encodeURIComponent(id) + '/visibility', body).then((res) => {
+		return shareWorkOf(res.getJSON('work'))
+	})
+}
+
+/**
+ * 取小说库首页语。
+ *
+ * sort=hot：后端 orderClause 里没有 'hot' 这个白名单值，
+ * 落到 default 分支（updated_at_src DESC，即最近更新在前）——
+ * 首页展示「最近更新的书」比随机排序合理，所以不传 sort，用默认。
+ */
+export function fetchBooks(limit : number = 6) : Promise<FeedBook[]> {
+	const q = new Map<string, string>()
+	q.set('limit', '' + limit)
+	q.set('page', '1')
+	return get('/novels/catalog', q).then((body) => {
+		const out : FeedBook[] = []
+		const arr = body.getArray<UTSJSONObject>('books')
+		if (arr == null) { return out }
+		for (let i = 0; i < arr!.length; i++) {
+			const o = arr![i]
+			const wc : number = o.getNumber('wordCountWan') ?? 0
+			const cat : string = o.getString('category') ?? ''
+			const st : string = o.getString('status') ?? ''
+			const bits : string[] = []
+			if (cat.length > 0) { bits.push(cat) }
+			if (wc > 0) { bits.push('' + wc + ' 万字') }
+			if (st.length > 0) { bits.push(st) }
+			out.push({
+				id: o.getString('id') ?? '',
+				title: o.getString('title') ?? '',
+				author: o.getString('author') ?? '',
+				category: cat,
+				wordCount: wc,
+				status: st,
+				intro: o.getString('intro') ?? '',
+				cover: bookCover(o.getString('cover') ?? ''),
+				meta: bits.join(' · ')
+			} as FeedBook)
+		}
+		return out
+	})
+}

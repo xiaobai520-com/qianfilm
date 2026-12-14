@@ -1,0 +1,573 @@
+/**
+ * 后端领域模型（对齐 server/internal/domain/project.go 的 JSON 字段）。
+ *
+ * 为什么必须逐字段声明、不能用 UTSJSONObject 硬扛：
+ *   后端用 Go 结构体反序列化，**未声明的字段会被静默丢掉**（这是项目里踩过的坑）。
+ *   反过来，前端如果用宽松对象读字段，字段改名/缺失不会报错，只会「界面上一片空白」，
+ *   比编译错误难查得多。所以这里按 domain 包逐字对齐，改后端必须同步改这里。
+ *
+ * 命名规则：结构体字段用驼峰（UTS 习惯），与 JSON 字段一一对应，
+ * 解析层（api/*.uts）负责 JSON → 结构体的搬运，页面只吃结构体。
+ */
+
+// ---------------- 媒体 ----------------
+
+/** 一份媒体引用。url 必填，其余是元信息。 */
+export type MediaRef = {
+	url : string
+	name : string
+	label : string
+	source : string
+	model : string
+	createdAt : string
+}
+
+/** 字幕条。 */
+export type Cue = {
+	text : string
+	start : number
+	end : number
+	hidden : boolean
+}
+
+// ---------------- 出场安排 ----------------
+
+/** 镜头内的一个出场角色。start/end 是相对本镜头 0 秒的时间。 */
+export type StagingEntry = {
+	assetId : string
+	start : number
+	end : number
+	position : string
+	action : string
+}
+
+/** 镜头内的一句台词。mode: onscreen 画内 / offscreen 画外 / narration 旁白。 */
+export type StagingCue = {
+	speakerId : string
+	speaker : string
+	mode : string
+	start : number
+	end : number
+	text : string
+}
+
+export type Staging = {
+	timeOfDay : string
+	lighting : string
+	duration : number
+	source : string
+	entries : StagingEntry[]
+	speech : StagingCue[]
+}
+
+// ---------------- 配音 ----------------
+
+/** 台词的一条配音版本。 */
+export type DubVersion = {
+	id : string
+	url : string
+	duration : number
+	voiceId : string
+	speed : number
+	speakerId : string
+	text : string
+	createdAt : string
+	/** speechFingerprint：与当前台词+音色不一致即为过期版本 */
+	fingerprint : string
+}
+
+/** 一句台词（配音工作台的一条）。 */
+export type DubLine = {
+	id : string
+	text : string
+	/** 说话人，指向 asset.id；空表示旁白 */
+	speakerId : string
+	start : number
+	duration : number
+	playbackRate : number
+	enabled : boolean
+	audio : string
+	audioName : string
+	volume : number
+	autoStart : boolean
+	/** 该句由视频模型配音（说话人没绑音色），默认不进配音轨 */
+	modelVoiced : boolean
+	voiceOverride : { voiceId : string, speed : number } | null
+	activeVersion : string
+	versions : DubVersion[]
+}
+
+/** 分集配音设置。 */
+export type Dubbing = {
+	enabled : boolean
+	voiceId : string
+	speed : number
+	language : string
+	originalVolume : number
+	/** 镜头被裁剪或拆分后置位，配音工作台会提示需要复核 */
+	needsReview : boolean
+	lines : DubLine[]
+}
+
+// ---------------- 镜头 ----------------
+
+/**
+ * 一个镜头。
+ *
+ * 字段比 web/src/types 少一部分（staging 之外的那些 direction / continuity /
+ * assetAssociations 等纯 AI 内部状态），小程序目前不编辑它们：
+ * 读了也用不上，还会让结构体膨胀。需要时按 domain 再补。
+ */
+export type Shot = {
+	id : string
+	index : number
+	description : string
+	dialogue : string
+	camera : string
+	duration : number
+	segment : string
+	/** 视频地址（裸 URL；后端可能给 {url} 对象，解析层已归一） */
+	video : string
+	/**
+	 * 带配音的预览副本（后端 autoDubbing 产出）。
+	 * 播放一律优先它 —— 否则用户听到的是没有那句台词的原始片。
+	 */
+	previewVideo : string
+	videoSource : string
+	/** 分段视频里本镜头的起点秒数：预览必须 seek 到这里 */
+	sourceStart : number
+	lastFrame : string
+	/**
+	 * 生成视频时模型返回的尾帧图（worker 写回 generatedLastFrame）。
+	 *
+	 * 【为什么要单独声明】真实项目里绝大多数镜头 **只有视频、没有分镜图**
+	 * （shot.image 为空），列表要显示封面就只剩这条路。
+	 * 后端 domain.Shot 有声明、媒体文件也真实存在于 OSS（实测 200），
+	 * 但小程序这边没解析 → 缩略图永远走占位渐变，用户看到的就是「封面图不显示」。
+	 */
+	generatedLastFrame : string
+	image : string
+	versions : MediaRef[]
+	imageVersions : MediaRef[]
+	videoVersions : MediaRef[]
+	status : string
+	segmentStatus : string
+	staging : Staging | null
+	dubbing : Dubbing | null
+	/** 本镜头的生成参数（模型/清晰度），工作台模型下拉取它 */
+	generationModel : string
+	generationResolution : string
+	/**
+	 * 旁白音色。
+	 *
+	 * 语义是**音色参考**，不是旁白稿：生成视频时把这段音频连同台词一起发给模型，
+	 * 模型按这个音色说话。所以 url 是 mp3/wav，不是文案。
+	 * null / enabled=false = 不启用。
+	 */
+	narration : ShotNarration | null
+	/**
+	 * 本镜头的字幕条（可多条）。
+	 *
+	 * 后端 domain.Shot 里 `subtitles` 是 []Cue、`subtitle` 是单条老字段，
+	 * 两者互斥：editor 的 `subtitles` 操作会写成数组并把单条清空。
+	 * 存档层已经把两者归一成这个字段（哪边有就用哪边）。
+	 */
+	subtitles : Cue[]
+}
+
+/** 镜头旁白音色。字段与后端 handler/narration.go::normalizeNarration 对齐。 */
+export type ShotNarration = {
+	enabled : boolean
+	/** 音色 id（来自 /config 的 speechVoices） */
+	voiceId : string
+	/** 语速，1 = 原速（后端在 1 时会直接删掉这个键） */
+	speed : number
+	/** 旁白稿：网页端是这个字段，小程序只读不写（音色才是关键） */
+	text : string
+	/** 音色样音地址（/media/xxx.mp3），生成视频时发给模型的就是它 */
+	url : string
+	/** 显示名，如「旁白音色 · 上传音频」 */
+	name : string
+	/** 生成时用的模型 */
+	model : string
+}
+
+/** 自动编排分段的时长区间。 */
+export type ShotTiming = {
+	mode : string
+	minSeconds : number
+	maxSeconds : number
+	model : string
+}
+
+// ---------------- 分集 ----------------
+
+/** 成片导出结果。 */
+export type ExportResult = {
+	url : string
+	video : string
+	subtitle : string
+	duration : number
+	format : string
+	createdAt : string
+	versions : MediaRef[]
+}
+
+export type Episode = {
+	id : string
+	title : string
+	script : string
+	scriptConfirmed : boolean
+	assetsConfirmed : boolean
+	assetsRecognized : boolean
+	assetIds : string[]
+	usedAssetIds : string[]
+	shots : Shot[]
+	/** 分段起点划分：每个元素是一段里连续镜头的 id 列表；缺省则一镜一段 */
+	videoSegments : string[][]
+	shotTiming : ShotTiming | null
+	export : ExportResult | null
+	dubbing : Dubbing | null
+	/** 旁白音色 */
+	narrationVoiceId : string
+	narrationVoiceSpeed : number
+	summary : string
+	/** 本集生成参数（如 model / resolution） */
+	generationModel : string
+	generationResolution : string
+	deliveryResolution : number
+	deliverySubtitles : boolean
+}
+
+// ---------------- 资产 ----------------
+
+/** 角色结构化资料：五格都是直接进提示词的短标签，不是备注。 */
+export type AssetProfile = {
+	gender : string
+	age : string
+	era : string
+	class : string
+	occupation : string
+}
+
+/** 角色造型。非角色资产为空；角色至少有一档「初始造型」。 */
+export type Appearance = {
+	id : string
+	name : string
+	description : string
+	image : string
+	versions : MediaRef[]
+	imageLayout : string
+	imagePrompt : string
+	source : string
+}
+
+/** 角色音色。voiceId 为空 = 不绑定，由视频模型自动配音。 */
+export type SpeechVoice = {
+	voiceId : string
+	speed : number
+	pitch : number
+	style : string
+	reason : string
+	/** AI 按人物简介写出的「声音设定」原文 */
+	voice : string
+}
+
+export type VoiceHistoryEntry = {
+	id : string
+	voice : SpeechVoice | null
+	savedAt : string
+	source : string
+}
+
+export type Asset = {
+	id : string
+	/** character | scene | prop | voice */
+	kind : string
+	name : string
+	description : string
+	visualDescription : string
+	usageContext : string
+	profile : AssetProfile | null
+	personality : string[]
+	traits : string[]
+	image : string
+	imageLayout : string
+	versions : MediaRef[]
+	audio : string
+	audioName : string
+	createdAt : string
+	source : string
+	archived : boolean
+	/** 全局资产库列表才带：所属项目名 */
+	projectTitle : string
+	appearances : Appearance[]
+	activeAppearanceId : string
+	imageStyle : string
+	imagePrompt : string
+	speechVoice : SpeechVoice | null
+	accent : string
+	voiceSampleUrl : string
+	voiceSampleName : string
+	/** 试听样音（speech 任务 preview 产出），和 voiceSample 是两回事 */
+	speechPreviewUrl : string
+	speechPreviewText : string
+	voiceHistory : VoiceHistoryEntry[]
+}
+
+// ---------------- 画布 ----------------
+
+/** 画布节点运行态与产出，全部落在节点自身，不进项目资产/镜头。 */
+export type CanvasNodeData = {
+	prompt : string
+	text : string
+	imageUrl : string
+	videoUrl : string
+	audioUrl : string
+	lastFrame : string
+	model : string
+	resolution : string
+	aspect : string
+	duration : number
+	voiceId : string
+	speed : number
+	label : string
+	/** queued | running | completed | failed */
+	status : string
+	error : string
+	taskId : string
+}
+
+export type CanvasNode = {
+	id : string
+	/** text | image | imageEdit | video | audio | storyboard | cover | merge | group */
+	kind : string
+	x : number
+	y : number
+	title : string
+	width : number
+	height : number
+	groupId : string
+	data : CanvasNodeData | null
+}
+
+export type CanvasEdge = {
+	id : string
+	from : string
+	to : string
+	label : string
+	/** out-text / out-image / out-video / out-audio */
+	fromPort : string
+	toPort : string
+}
+
+export type CanvasViewport = {
+	x : number
+	y : number
+	zoom : number
+}
+
+export type Canvas = {
+	nodes : CanvasNode[]
+	edges : CanvasEdge[]
+	viewport : CanvasViewport
+}
+
+// ---------------- 项目 ----------------
+
+export type Project = {
+	id : string
+	title : string
+	prompt : string
+	/** idea | novel | adapt | script */
+	inputMode : string
+	style : string
+	/** whole | episodic | canvas */
+	creationMode : string
+	/** 本剧默认图片模型；空串 = 跟随服务端默认 */
+	imageModel : string
+	language : string
+	ratio : string
+	duration : number
+	episodeCount : number
+	outline : string
+	outlineConfirmed : boolean
+	coverImage : string
+	episodes : Episode[]
+	canvas : Canvas | null
+	assets : Asset[]
+	/**
+	 * AI 剧本建议草稿（rewrite 任务产出）。
+	 * 服务端只维护最近 5 条，**不会**自动写进 episode.script ——
+	 * 「采用建议」是前端自己把 text 写回正文。
+	 */
+	textDrafts : TextDraft[]
+	/**
+	 * 乐观锁版本号。所有写接口都要带上当前 revision，
+	 * 服务端比对不上就拒（409），避免两端并发把对方改动覆盖掉。
+	 */
+	revision : number
+	archived : boolean
+	createdAt : string
+	updatedAt : string
+}
+
+/** 一条剧本建议草稿。字段与后端 worker 里写 textDrafts 的结构逐字对齐。 */
+export type TextDraft = {
+	id : string
+	episodeId : string
+	/** polish | expand | shorten | adapt */
+	mode : string
+	original : string
+	text : string
+	source : string
+	createdAt : string
+}
+
+/** 列表页的轻量结构（repo.Summary）。不含 episodes / assets，列表页只用它。 */
+export type ProjectSummary = {
+	id : string
+	title : string
+	style : string
+	ratio : string
+	duration : number
+	creationMode : string
+	episodeTotal : number
+	archived : boolean
+	published : boolean
+	cover : string
+	updatedAt : string
+	createdAt : string
+}
+
+// ---------------- 任务 ----------------
+
+/** 一条视频计价行：某模型某清晰度每秒多少积分。 */
+export type JobGenResult = {
+	kind : string
+	model : string
+}
+
+export type JobInfo = {
+	id : string
+	projectId : string
+	kind : string
+	/** queued | running | completed | failed | cancelled */
+	status : string
+	progress : number
+	error : string
+	createdAt : string
+	updatedAt : string
+	retryOf : string
+	canvas : boolean
+	library : boolean
+	completedTargets : number
+	totalTargets : number
+	targetName : string
+	phase : string
+	generationResults : JobGenResult[]
+}
+
+/** 任务是否已经是终态。 */
+export function isTerminal(status : string) : boolean {
+	return status === 'completed' || status === 'failed' || status === 'cancelled'
+}
+
+// ---------------- 会话 ----------------
+
+export type CurrentUser = {
+	id : string
+	username : string
+	displayName : string
+	avatar : string
+	bio : string
+	isAdmin : boolean
+	/** 公共体验账号 */
+	isGuest : boolean
+	/** 已绑定手机号（后端脱敏成 138****8000） */
+	phone : string
+	phoneBound : boolean
+	bonnieBound : boolean
+	bonnieWallet : boolean
+}
+
+export type SessionInfo = {
+	enabled : boolean
+	user : CurrentUser | null
+	/** Bearer 通道下由响应体下发 */
+	token : string
+	guestEnabled : boolean
+	registrationEnabled : boolean
+	bonnieApiEnabled : boolean
+}
+
+// ---------------- 配置 ----------------
+
+/** 一条视频计价行。 */
+export type VideoCatalogRow = {
+	model : string
+	resolution : string
+	workspace : string
+	creditsPerCall : number
+	creditsPerSecond : number
+}
+
+/** 视频模型单次请求（一个分段）可生成的时长区间，单位秒。 */
+export type VideoDurationRow = {
+	model : string
+	minSeconds : number
+	maxSeconds : number
+}
+
+/** 文本/图片/配音的计价行。 */
+export type GenerationCatalogRow = {
+	kind : string
+	model : string
+	resolution : string
+	creditsPerCall : number
+	creditsPerSecond : number
+	inputPerThousand : number
+	outputPerThousand : number
+}
+
+/** GET /config：运行模式、模型就绪状态、计价表、配额。 */
+export type StudioConfig = {
+	version : string
+	/** live | demo */
+	mode : string
+	styles : string[]
+	ratios : string[]
+	videoModels : string[]
+	/** 每个视频模型的分段时长区间，来自 /config 的 videoQualityOptions */
+	videoDurations : VideoDurationRow[]
+	videoModel : string
+	videoResolution : string
+	videoApiStyle : string
+	textProvider : string
+	textModel : string
+	textMaxTokens : number
+	imageModel : string
+	speechModel : string
+	textModels : string[]
+	/** 新建短剧页专用的剧本模型清单 */
+	storyTextModels : string[]
+	imageModels : string[]
+	textReady : boolean
+	imageReady : boolean
+	videoReady : boolean
+	speechReady : boolean
+	asrReady : boolean
+	imageReferenceReady : boolean
+	voiceReady : boolean
+	speechVoices : string[]
+	videoCatalog : VideoCatalogRow[]
+	generationCatalog : GenerationCatalogRow[]
+	maxResolution : string
+	/** 短剧模块是否接入；false 时导航不显示入口 */
+	dramaReady : boolean
+	novelCatalogReady : boolean
+	/** 是否云端模式（本地模式为 false） */
+	cloud : boolean
+	creditsBalance : number
+	creditsUnlimited : boolean
+}

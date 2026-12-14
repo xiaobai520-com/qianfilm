@@ -1,0 +1,370 @@
+/**
+ * 计价与账务接口。
+ *
+ * 只封装小程序用得到的部分：套餐/钱包概览、生成前计价。
+ * 下单、退款、推广、团队、后台这些入口是 web 后台才用的，小程序不做 ——
+ * 硬塞进来只会让包变大、还得维护一堆用不到的类型。
+ */
+import { get, post } from '@/common/http.uts'
+import { strOf, numOf, boolOf, objOf, arrOf } from '@/common/http.uts'
+
+// ---------------- 计价 ----------------
+
+/**
+ * 一条计价明细。
+ *
+ * `credits` 是这一项要扣的积分。视频按 (model, resolution, seconds) 算，
+ * 图片/配音按次算（creditsPerCall）。
+ */
+export type QuoteItem = {
+	index : number
+	kind : string
+	model : string
+	resolution : string
+	seconds : number
+	credits : number
+	label : string
+}
+
+export type QuoteResult = {
+	/** false = 不用确认（管理员 / 免费额度 / 未开通收款） */
+	required : boolean
+	/** 提交任务时要带上的哈希，服务端据此核对费用没变 */
+	hash : string
+	total : number
+	items : QuoteItem[]
+	currency : string
+	/** 恢复已有任务时不重复扣费 */
+	resume : boolean
+	walletAvailable : number
+	walletHeld : number
+	walletTotal : number
+}
+
+/**
+ * POST /billing/quote
+ *
+ * body = { projectId, kind, revision, ...input }
+ * 也就是把入队那套 input 原样再带一遍 —— 服务端要按同样的参数算钱。
+ *
+ * 409 的含义是「这个模型没配计价」，必须拦下来（否则用户以为是免费的）；
+ * 调用方拿到 ApiError 后看 message 里有没有「积分/计价/收费」字样。
+ */
+export function quoteJob(projectId : string, kind : string, revision : number, input : UTSJSONObject) : Promise<QuoteResult> {
+	const body = new UTSJSONObject()
+	body['projectId'] = projectId
+	body['kind'] = kind
+	body['revision'] = revision
+	// ⚠️ 不要遍历 input。
+	// UTSJSONObject 实例上**没有** keys()（keys 是静态的 `UTSJSONObject.keys(obj)`），
+	// 之前写 `input.keys()` 直接 `TypeError: input.keys is not a function`；
+	// forEach 在部分端也不保证可用。所以这里改成**逐字段显式拷贝** ——
+	// 报价要用的字段就是 stores/job.uts 里 baseInput() / runBatch() 拼的那几个，全部已知。
+	// 不用循环 + 动态下标：`input[k]` 在个别端上拿不到值，逐字段最稳。
+	const vEpisodeId = input['episodeId']
+	if (vEpisodeId != null) { body['episodeId'] = vEpisodeId }
+	const vShotId = input['shotId']
+	if (vShotId != null) { body['shotId'] = vShotId }
+	const vSegmentId = input['segmentId']
+	if (vSegmentId != null) { body['segmentId'] = vSegmentId }
+	const vAssetId = input['assetId']
+	if (vAssetId != null) { body['assetId'] = vAssetId }
+	const vAppearanceId = input['appearanceId']
+	if (vAppearanceId != null) { body['appearanceId'] = vAppearanceId }
+	const vTargets = input['targets']
+	if (vTargets != null) { body['targets'] = vTargets }
+	const vParallel = input['parallel']
+	if (vParallel != null) { body['parallel'] = vParallel }
+	const vModel = input['model']
+	if (vModel != null) { body['model'] = vModel }
+	const vResolution = input['resolution']
+	if (vResolution != null) { body['resolution'] = vResolution }
+	return post('/billing/quote', body).then((res) => parseQuote(res))
+}
+
+export function quoteRetry(jobId : string) : Promise<QuoteResult> {
+	return get('/jobs/' + jobId + '/retry/quote').then((res) => parseQuote(res))
+}
+
+function parseQuote(res : UTSJSONObject) : QuoteResult {
+		const items : QuoteItem[] = []
+		const arr = arrOf(res, 'items')
+		for (let i = 0; i < arr.length; i++) {
+			const it = arr[i]
+			items.push({
+				index: numOf(it, 'index'), kind: strOf(it, 'kind'),
+				model: strOf(it, 'model'), resolution: strOf(it, 'resolution'),
+				seconds: numOf(it, 'seconds'), credits: numOf(it, 'credits'),
+				label: strOf(it, 'label')
+			} as QuoteItem)
+		}
+		const w = objOf(res, 'wallet')
+		return {
+			required: boolOf(res, 'required'),
+			hash: strOf(res, 'hash'),
+			total: numOf(res, 'total'),
+			items: items,
+			currency: strOf(res, 'currency', '积分'),
+			resume: boolOf(res, 'resume'),
+			walletAvailable: numOf(w, 'available'),
+			walletHeld: numOf(w, 'held'),
+			walletTotal: numOf(w, 'total')
+		} as QuoteResult
+}
+
+// ---------------- 订单与账务概览 ----------------
+
+/** 一条订单（GET /billing 的 orders 数组）。 */
+export type BillingOrder = {
+	id : string
+	/** 商品名；拿不到就退回商品 id */
+	title : string
+	/** 实付金额，单位元（后端存的是分，这里已除 100） */
+	amount : number
+	currency : string
+	status : string
+	createdAt : string
+	paidAt : string
+	/** 未支付订单的关闭时间（RFC3339，UTC）。 */
+	expiresAt : string
+	/** 服务端算好的实际付款截止时间（已取订单/钱包/收银台中最早的）。 */
+	paymentExpiresAt : string
+	/** 服务端返回响应时的剩余秒数，避免设备时钟偏差导致倒计时乱跳。 */
+	paymentRemainingSeconds : number
+}
+
+/** 钱包与会员状态。小程序「我的」页用它显示积分余额。 */
+export type BillingOverview = {
+	billingEnabled : boolean
+	isAdmin : boolean
+	isGuest : boolean
+	administratorUnlimited : boolean
+	/** 当前生效中等级最高、到期最晚的那条会员 */
+	membershipActive : boolean
+	membershipAnnual : boolean
+	membershipName : string
+	membershipEndsAt : string
+	walletAvailable : number
+	walletHeld : number
+	walletTotal : number
+	walletCurrency : string
+	bonnieWallet : boolean
+	bonnieWalletAvailable : boolean
+	walletError : string
+	/** 小程序虚拟支付是否已配置 OfferID / AppKey / AppSecret */
+	xpayReady : boolean
+	orderCount : number
+	orders : BillingOrder[]
+}
+
+/**
+ * 订单条目解析。
+ *
+ * 后端 billing_orders 表是扁平列 + 一个 data JSON：
+ *   { id, channel, status, total_fen, created_at, paid_at, data:{ product:{name}, productId } }
+ * 金额存的是**分**，展示要除以 100 —— 之前小程序直接打印 total_fen，
+ * 19 元的包会显示成「¥1900」。
+ */
+function parseOrder(o : UTSJSONObject) : BillingOrder {
+	const data = objOf(o, 'data')
+	const product = objOf(data, 'product')
+	let title : string = strOf(product, 'name')
+	if (title.length === 0) { title = strOf(data, 'productId') }
+	if (title.length === 0) { title = strOf(o, 'channel', '订单') }
+	const fen : number = numOf(o, 'total_fen')
+	return {
+		id: strOf(o, 'id'),
+		title: title,
+		amount: Math.round(fen) / 100,
+		currency: 'CNY',
+		status: strOf(o, 'status'),
+		createdAt: strOf(o, 'created_at'),
+		paidAt: strOf(o, 'paid_at'),
+		expiresAt: strOf(o, 'expires_at'),
+		paymentExpiresAt: strOf(o, 'paymentExpiresAt'),
+		paymentRemainingSeconds: numOf(o, 'paymentRemainingSeconds', -1)
+	} as BillingOrder
+}
+
+export function orderDeadlineOnDevice(order : BillingOrder, sampledAt : number) : number {
+	if (order.paymentRemainingSeconds >= 0) {
+		return sampledAt + order.paymentRemainingSeconds * 1000
+	}
+	const expiry = Date.parse(order.paymentExpiresAt.length > 0 ? order.paymentExpiresAt : order.expiresAt)
+	return expiry === expiry ? expiry : 0
+}
+
+export type OrderPage = {
+	orders : BillingOrder[]
+	nextCursor : string
+	total : number
+	pending : number
+	paid : number
+}
+
+function parseOrders(res : UTSJSONObject | null) : BillingOrder[] {
+	const rows = arrOf(res, 'orders')
+	const orders : BillingOrder[] = []
+	for (let i = 0; i < rows.length; i++) { orders.push(parseOrder(rows[i])) }
+	return orders
+}
+
+export function listOrders(status : string, cursor : string) : Promise<OrderPage> {
+	const query = new Map<string, string>()
+	query.set('status', status)
+	if (cursor.length > 0) { query.set('cursor', cursor) }
+	return get('/billing/orders', query).then((res) => {
+		const counts = objOf(res, 'orderCounts')
+		return {
+			orders: parseOrders(res), nextCursor: strOf(res, 'nextOrderCursor'),
+			total: numOf(counts, 'total'), pending: numOf(counts, 'pending'), paid: numOf(counts, 'paid')
+		} as OrderPage
+	})
+}
+
+export function fetchBillingOverview() : Promise<BillingOverview> {
+	const query = new Map<string, string>()
+	query.set('client', 'mini')
+	query.set('_t', '' + Date.now())
+	return get('/billing', query).then((res) => {
+		const mem = objOf(res, 'membership')
+		const w = objOf(res, 'wallet')
+		const orders = parseOrders(res)
+		return {
+			billingEnabled: boolOf(res, 'billingEnabled'),
+			isAdmin: boolOf(res, 'isAdmin'),
+			isGuest: boolOf(res, 'isGuest'),
+			administratorUnlimited: boolOf(res, 'administratorUnlimited'),
+			membershipActive: boolOf(mem, 'active'),
+			membershipAnnual: boolOf(mem, 'annual'),
+			membershipName: strOf(mem, 'name'),
+			membershipEndsAt: strOf(mem, 'endsAt'),
+			walletAvailable: numOf(w, 'available'),
+			walletHeld: numOf(w, 'held'),
+			walletTotal: numOf(w, 'total'),
+			walletCurrency: strOf(w, 'currency', '积分'),
+			bonnieWallet: strOf(res, 'walletSource') === 'bonnie',
+			bonnieWalletAvailable: boolOf(res, 'bonnieWalletAvailable'),
+			walletError: strOf(res, 'walletError'),
+			xpayReady: boolOf(res, 'xpayReady'),
+			orderCount: numOf(objOf(res, 'orderCounts'), 'total', orders.length),
+			orders: orders
+		} as BillingOverview
+	})
+}
+
+/** 充值套餐。小程序「积分」页列出来，点购买走微信虚拟支付。 */
+export type CreditProduct = {
+	id : string
+	name : string
+	credits : number
+	/** 实付金额，**单位元**（后端 amountFen 是分，这里已除 100） */
+	price : number
+	/** 原价（划线价），0 = 没有对比价 */
+	comparePrice : number
+	currency : string
+	bonus : number
+	sortOrder : number
+	/** membership / credits，会员包和纯积分包价格语义不同 */
+	kind : string
+}
+
+export function listProducts() : Promise<CreditProduct[]> {
+	const query = new Map<string, string>()
+	query.set('client', 'mini')
+	query.set('_t', '' + Date.now())
+	return get('/billing', query).then((res) => {
+		const out : CreditProduct[] = []
+		const arr = arrOf(res, 'products')
+		for (let i = 0; i < arr.length; i++) {
+			const p = arr[i]
+			// 套餐正文在 data 里（后台可改），purchase 是用户侧的实付信息。
+			//
+			// ⚠️ 金额字段名是 **amountFen**，单位**分**。
+			// 之前写 numOf(buy,'amount') 拿不到 → 所有套餐都显示 ¥0；
+			// 就算拿到了也不能直接展示，4900 分是 49 元不是 4900 元。
+			// compareAmountFen 是划线原价，同样要除 100。
+			const data = objOf(p, 'data')
+			const buy = objOf(p, 'purchase')
+			const fen : number = numOf(buy, 'amountFen', numOf(data, 'amountFen'))
+			const cmpFen : number = numOf(buy, 'compareAmountFen', numOf(data, 'compareAmountFen'))
+			out.push({
+				id: strOf(p, 'id'),
+				name: strOf(data, 'name', strOf(p, 'id')),
+				credits: numOf(data, 'credits', numOf(buy, 'credits')),
+				price: Math.round(fen) / 100,
+				comparePrice: Math.round(cmpFen) / 100,
+				currency: strOf(buy, 'currency', strOf(data, 'currency', 'CNY')),
+				bonus: numOf(buy, 'bonusCredits', numOf(data, 'bonus')),
+				sortOrder: numOf(data, 'sortOrder'),
+				kind: strOf(data, 'kind')
+			} as CreditProduct)
+		}
+		return out
+	})
+}
+
+export type PaymentResult = {
+	type : string
+	parameters : UTSJSONObject | null
+	expiresAt : string
+}
+
+/** 创建订单。小程序走微信 JSAPI，网页端仍使用自己的下单流程。 */
+export function createWechatOrder(productId : string) : Promise<UTSJSONObject> {
+	const body = new UTSJSONObject()
+	body['productId'] = productId
+	body['channel'] = 'wechat'
+	body['key'] = 'mp_' + productId + '_' + Date.now()
+	return post('/billing/orders', body)
+}
+
+/** 小程序虚拟支付（米大师）下单结果，直接喂给 wx.requestVirtualPayment。 */
+export type XpayPayment = {
+	signData : string
+	paySig : string
+	signature : string
+	expiresAt : string
+}
+
+/**
+ * 小程序虚拟支付下单。
+ *
+ * 后端用 wx.login 的 code 换 openid + session_key，再用 MP 虚拟支付后台的
+ * OfferID / AppKey 生成 signData、paySig（支付签名）和 signature（用户态签名）。
+ * 积分、会员都属于虚拟商品，普通 JSAPI 不能用于这类订单。
+ */
+export function xpayCheckout(orderId : string, code : string) : Promise<XpayPayment> {
+	const body = new UTSJSONObject()
+	body['code'] = code
+	return post('/billing/orders/' + orderId + '/xpay', body).then((res) => {
+		const data = objOf(res, 'data')
+		const checkout = objOf(data, 'checkout')
+		return {
+			signData: strOf(checkout, 'signData'),
+			paySig: strOf(checkout, 'paySig'),
+			signature: strOf(checkout, 'signature'),
+			expiresAt: strOf(checkout, 'expiresAt')
+		} as XpayPayment
+	})
+}
+
+/** 用 wx.login 的 code 换取微信支付参数。 */
+export function checkoutWechat(orderId : string, code : string) : Promise<PaymentResult> {
+	const body = new UTSJSONObject()
+	body['mode'] = 'jsapi'
+	body['code'] = code
+	return post('/billing/orders/' + orderId + '/checkout', body).then((res) => {
+		const data = objOf(res, 'data')
+		const checkout = objOf(data, 'checkout')
+		return {
+			type: strOf(checkout, 'type'),
+			parameters: objOf(checkout, 'parameters'),
+			expiresAt: strOf(checkout, 'expiresAt')
+		} as PaymentResult
+	})
+}
+
+export function queryOrder(orderId : string) : Promise<UTSJSONObject> {
+	return post('/billing/orders/' + orderId + '/query', new UTSJSONObject())
+}

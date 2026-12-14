@@ -1,0 +1,63 @@
+/* 挂载点。原项目 #app 是原生 DOM 容器，本身不参与布局；
+ * Vue 会在里面再插一层组件根节点，给 #app 设为 contents 让它不产生盒子。
+ */
+#app {
+  display: contents;
+}
+
+/* ---------------------------------------------------------------------------
+ * 列表「加载更多」条。
+ *
+ * 原项目没有分页（一次渲染全部卡片），所以这里没有可对齐的既有样式；
+ * 用与 .btn 一致的视觉语言，且只在还有下一页时才出现，
+ * 保证小数据量下列表结构与原版完全一致（快照比对不受影响）。
+ * ------------------------------------------------------------------------- */
+.list-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 0 6px;
+  width: 100%;
+}
+
+.list-more-hint {
+  font-size: 13px;
+  color: var(--muted, #8b95a5);
+}
+
+/* ---------------------------------------------------------------------------
+ * 统一弹窗的正文与按钮。
+ *
+ * 原项目的 dialog 只定义了 .dialog-head / .dialog-body / .dialog-footer 的骨架，
+ * 这里补的是「确认/输入/提示」三类通用内容所需的少量排版；
+ * 颜色全部沿用原项目的 CSS 变量，避免出现第二套视觉语言。
+ * ------------------------------------------------------------------------- */
+.dialog-message {
+  margin: 0 0 4px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text, #e8ecf3);
+  white-space: normal;
+}
+
+/* alert 类提示常带换行（多行提示词、修订历史），必须保留原始换行 */
+.dialog-message-pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.btn.danger,
+.btn.primary.danger {
+  background: #e5484d;
+  border-color: #e5484d;
+  color: #fff;
+}
+
+.btn.danger:hover,
+.btn.primary.danger:hover {
+  background: #d33b40;
+  border-color: #d33b40;
+}

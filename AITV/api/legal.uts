@@ -1,0 +1,25 @@
+/**
+ * 站内法律文本（用户协议 / 隐私协议）。
+ *
+ * 这两个接口公开可读：登录页在未登录时也要能打开协议。
+ * 内容由运营后台「协议管理」维护，小程序只负责展示。
+ */
+import { get, strOf } from '@/common/http.uts'
+
+export type LegalDoc = {
+	slug : string
+	title : string
+	content : string
+	updatedAt : string
+}
+
+export function getLegalDoc(slug : string) : Promise<LegalDoc> {
+	return get('/legal/' + slug, null, 15000).then((res) => {
+		return {
+			slug: strOf(res, 'slug'),
+			title: strOf(res, 'title'),
+			content: strOf(res, 'content'),
+			updatedAt: strOf(res, 'updatedAt')
+		} as LegalDoc
+	})
+}

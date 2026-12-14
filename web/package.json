@@ -1,0 +1,53 @@
+{
+  "name": "qianfilm-web",
+  "private": true,
+  "version": "2.1.7",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check:sfc": "node scripts/check-sfc-blocks.mjs",
+    "build:engine": "node scripts/engine/build-engine.mjs",
+    "build": "node scripts/check-sfc-blocks.mjs && vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.5",
+    "@earendil-works/pi-agent-core": "^0.85.1",
+    "@earendil-works/pi-ai": "^0.85.1",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@tabler/icons-vue": "^3.46.0",
+    "@types/three": "^0.184.1",
+    "@vue-flow/background": "^1.3.2",
+    "@vue-flow/core": "^1.48.2",
+    "@vue-flow/minimap": "^1.5.4",
+    "axios": "^1.7.9",
+    "dompurify": "^3.4.16",
+    "element-plus": "^2.14.5",
+    "eventsource-parser": "^4.1.3",
+    "fzstd": "^0.1.1",
+    "intl-messageformat": "^12.2.1",
+    "lucide-vue-next": "^0.469.0",
+    "marked": "^18.0.13",
+    "navcat": "^0.4.1",
+    "pinia": "^2.3.0",
+    "sass": "^1.108.2",
+    "suncalc": "^2.1.1",
+    "three": "^0.184.0",
+    "vue": "^3.5.13",
+    "vue-draggable-plus": "^0.6.1",
+    "vue-router": "^4.5.0",
+    "x-sender": "^1.4.6",
+    "yuka": "^0.7.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.5",
+    "vue-tsc": "^2.2.0"
+  }
+}

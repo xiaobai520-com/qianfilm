@@ -1,0 +1,13 @@
+/* Customer brand：字标统一用 customer-wordmark.png（1886×834，黑底白字，四周留白很大）。
+   ★ 不能用 object-fit:contain —— contain 会把整张图（含大片留白）缩进 150×34 的框，
+   实际字高只剩几像素，看起来就是「logo 特别小」。
+   原项目的做法是 cover + object-position 50% 54%，把中间那条字带裁出来，
+   再用 filter/blend 让黑底融进深色导航栏。这里与原版保持一致。
+   favicon.png 是方形图，只做浏览器标签图标；导航栏和登录页都不要用它。 */
+.tago-nav .tago-brand > strong,.guest-header .tago-brand > strong{display:none}
+.tago-nav .tago-brand,.guest-header .tago-brand{gap:0}
+.tago-nav .tago-brand > img,.guest-header .tago-brand > img,.guest-logo{object-fit:cover;object-position:50% 54%;border-radius:0;background:transparent;filter:grayscale(1) brightness(.6) contrast(5);mix-blend-mode:screen}
+.tago-nav .tago-brand > img{width:150px;height:34px;max-width:none}
+.guest-header .tago-brand > img{width:192px;height:44px;max-width:none}
+.guest-logo{width:260px;height:66px}
+@media(max-width:760px){.tago-nav .tago-brand > img{width:112px;height:28px}.guest-header .tago-brand > img{width:154px;height:38px}}

@@ -1,0 +1,44 @@
+/**
+ * 设备与布局常量 —— 每个页面都要算的那几个数，集中在这里。
+ *
+ * 注意 uvue 的三条硬约束，下面的写法都是被它们逼出来的：
+ *   ① 长度必须带 px，裸数字静默失效
+ *   ② 只有 class 选择器，不能 :first-child / [attr]
+ *   ③ 不用 left+right 双约束 absolute（小程序端收不到宽度）
+ */
+const winInfo = uni.getWindowInfo()
+
+/** 状态栏高度 */
+export const SBH : number = winInfo.statusBarHeight
+/** 屏幕宽 */
+export const WIN_W : number = winInfo.windowWidth
+/** 屏幕高 */
+export const WIN_H : number = winInfo.windowHeight
+
+/**
+ * 微信小程序右上角胶囊按实际左边界算让位宽度；App / Web 恒 0。
+ * 不这么做的话胶囊会盖住我们自己的右上角按钮。
+ */
+let pad : number = 0
+// #ifdef MP-WEIXIN
+pad = WIN_W - uni.getMenuButtonBoundingClientRect().left - 12
+if (pad < 0) {
+	pad = 0
+}
+// #endif
+export const CAP_PAD : number = pad
+
+/** 底部安全区（iPhone home 指示条）。默认给 12，避免贴死边。 */
+let gap : number = 12
+if (winInfo.safeAreaInsets.bottom > 24) {
+	gap = winInfo.safeAreaInsets.bottom
+}
+export const TAB_GAP : number = gap
+
+/** 窄屏（320 / SE 一代）：项目卡只有 136 宽，副标题要收掉 */
+export const IS_NARROW : boolean = WIN_W < 360
+
+/** 裁掉小数尾，避免 164.4999999 这种值掉进渲染器 */
+export function n2px(v : number) : string {
+	return v.toFixed(2) + 'px'
+}

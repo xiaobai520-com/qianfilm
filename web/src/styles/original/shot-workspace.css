@@ -1,0 +1,294 @@
+/* Stage 3: episode assets / editable storyboard / monitor / clip strip. */
+.work-content.stage-3:has(.sv-workspace){padding:12px 14px 24px;max-width:none!important}
+.sv-workspace{height:auto;min-height:max(560px,calc(100dvh - var(--qf-chrome-height,106px) - 112px));display:grid;grid-template-rows:auto auto max(420px,calc(100dvh - var(--qf-chrome-height,106px) - 320px)) auto;gap:12px;color:#e6e7e9;font-size:13px}
+.sv-toolbar{display:flex;justify-content:space-between;align-items:center;gap:16px;min-width:0;padding:0 3px 3px}.sv-toolbar h2{font-size:15px;margin:0 0 8px;font-weight:650}.sv-counts,.sv-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sv-counts{gap:0;font-size:10px;color:#92969e}.sv-counts>span{padding:3px 8px;border:1px solid #2a2d32;border-right:0}.sv-counts>span:first-child{border-radius:5px 0 0 5px}.sv-counts>span:last-child{border-right:1px solid #2a2d32;border-radius:0 5px 5px 0}.sv-counts b{font-weight:500;color:#ccc}.sv-counts .is-ready b{color:#76c6ad}.sv-workspace .btn{font-size:11px;padding:7px 10px;min-height:30px;border-radius:6px}.sv-tools .btn{background:#141517;border-color:#303236;color:#c8cbd1}.sv-more{position:relative}.sv-more summary{list-style:none;cursor:pointer}.sv-more>div{position:absolute;right:0;top:38px;z-index:15;background:#1a1b1e;border:1px solid #35373c;border-radius:9px;padding:8px;display:grid;gap:6px;min-width:145px;box-shadow:0 15px 40px #0008}.sv-more>div .btn{text-align:left;white-space:nowrap}
+.sv-columns{display:grid;grid-template-columns:200px minmax(280px,1fr) minmax(250px,29%);gap:12px;min-height:0;min-width:0}.sv-assets,.sv-editor,.sv-preview{min-width:0;min-height:0;border:1px solid #282b30;border-radius:10px;background:#111214;overflow:hidden;display:flex;flex-direction:column}.sv-panel-heading{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 13px;border-bottom:1px solid #26282e;min-height:50px}.sv-panel-heading strong{font-weight:600;font-size:13px}.sv-panel-heading>div{display:flex;align-items:center;gap:10px;min-width:0}.sv-panel-heading span,.sv-panel-heading a{color:#858b97;font-size:10px}.sv-panel-heading a:hover{color:#91baff}
+.sv-asset-scroll{padding:15px 12px;overflow-y:auto;min-height:0}.sv-asset-group{margin-bottom:25px}.sv-asset-group h3{font-size:12px;display:flex;justify-content:space-between;margin:0 0 14px;font-weight:550}.sv-asset-group h3>span{color:#6e7682;font-size:10px}.sv-asset-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 10px}.sv-asset{min-width:0;border:0;background:none;text-align:left;color:#d4d8df;padding:0;cursor:pointer}.sv-asset>div{height:88px;background:#202226;border-radius:7px;overflow:hidden;border:1px solid #2b2d32;display:grid;place-items:center}.sv-asset img{width:100%;height:100%;object-fit:cover}.sv-asset>span{font-size:11px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.6;margin-top:7px}.sv-asset:hover>div{border-color:#6ca7f8}.sv-asset-placeholder{font-size:28px;color:#616c7f}.sv-empty{font-size:11px;color:#737c8d;grid-column:1/-1}
+.sv-editor{background:#101113}.sv-script-list{overflow:auto;min-height:0;flex:1;padding:12px;scrollbar-gutter:stable}.sv-shot-card{background:#141518;border:1px solid #292c31;border-radius:9px;margin-bottom:12px;overflow:hidden}.sv-shot-card.is-active{border-color:#577fae;box-shadow:inset 3px 0 #73aeff}.sv-shot-card>header{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid #25282d;min-width:0}.sv-shot-select{display:flex;align-items:center;gap:9px;min-width:0;background:none;border:0;color:#e7eaf0;padding:0;cursor:pointer;flex-wrap:wrap;text-align:left}.sv-shot-select strong{font-size:12px}.sv-shot-select>span{font-size:10px;color:#9aa3b2;border:1px solid #35383e;padding:2px 5px;border-radius:4px}.sv-state{font-size:9px;color:#8a92a0;white-space:nowrap}.sv-state.is-ready{color:#80c1ab}.sv-shot-card .sv-delete{font-size:10px;color:#a17f7f;background:transparent;padding:4px 6px;margin-left:auto;min-height:24px;border-color:transparent}.sv-shot-card .sv-delete:hover{border-color:#654444}
+.sv-shot-form{padding:14px 15px}.sv-shot-form>label,.sv-inline-fields label{display:grid;gap:7px;font-size:11px;color:#9ba4b3;margin:0 0 14px}.sv-inline-fields{display:grid;grid-template-columns:105px minmax(0,1fr);gap:10px}.sv-inline-fields label{margin-bottom:10px}.sv-shot-form input,.sv-shot-form textarea{background:#0f1012;border:1px solid #353940;border-radius:6px;padding:9px 10px;color:#e4e8ee;width:100%;min-width:0;box-sizing:border-box;font:inherit;line-height:1.7}.sv-shot-form textarea{font-size:12px;resize:vertical;min-height:60px}.sv-shot-form textarea[name=description]{min-height:100px}.sv-shot-form input:focus,.sv-shot-form textarea:focus{outline:1px solid #6da5ee;border-color:#6da5ee}.sv-reference-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 14px;font-size:10px;color:#7e8796}.sv-reference-row>.btn{padding:3px 7px;min-height:24px;background:#1c2430;border-color:#33445b;color:#a5c5ef;font-size:10px;margin-left:auto}.sv-reference{display:inline-flex;align-items:center;gap:5px;border:1px solid #353940;border-radius:20px;padding:3px 7px;color:#bac9dc;background:#22272e;font-size:10px}.sv-reference img{width:18px;height:18px;border-radius:50%;object-fit:cover}.sv-card-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.sv-card-footer details{min-width:0;font-size:10px;color:#9099a8;flex:1}.sv-card-footer summary{padding:8px 0;cursor:pointer}.sv-card-footer details label{display:grid;gap:5px;margin:7px 0}.sv-card-footer details .actions{flex-wrap:wrap}.sv-card-footer>.btn{background:#dbe5f4;color:#172132;border-color:#dbe5f4;white-space:nowrap}.sv-shot-summary{padding:12px 15px;line-height:1.9;font-size:12px;color:#c5cbd5}.sv-shot-summary>p{margin:0 0 9px;white-space:pre-wrap}.sv-shot-summary>.sv-camera{color:#9ba7b9;font-size:11px}.sv-camera span{color:#475165;margin:0 5px}.sv-shot-summary>.btn{padding:3px 9px;min-height:25px;background:#1b2028;color:#a1b9dc}.sv-dialogue{color:#a7b7d0}.sv-dialogue>span{color:#747f90;margin-right:7px}.sv-editor-footer{display:flex;gap:10px;align-items:center;justify-content:space-between;border-top:1px solid #2a2d33;padding:10px 12px;background:#181a1e;flex-shrink:0}.sv-editor-footer>span{font-size:10px;color:#808a9b}.sv-editor-footer .sv-generate{color:#142036;background:#dbe7fc;border-color:#dbe7fc;white-space:nowrap}
+.sv-preview{background:#0d0e10;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#343943 transparent}.sv-preview .sv-panel-heading .sv-staging-open{flex:none;align-self:flex-start;padding:5px 8px;border:1px solid #2f4a73;border-radius:6px;background:#182233;color:#a8c7ff;font-size:10px;white-space:nowrap;cursor:pointer}.sv-preview .sv-panel-heading .sv-staging-open:hover:not(:disabled){background:#21314a;color:#d6e6ff}.sv-preview .sv-panel-heading .sv-staging-open:disabled{opacity:.45;cursor:not-allowed}.sv-preview .sv-panel-heading{align-items:flex-start}.sv-preview .sv-panel-heading>div{align-items:flex-start;flex-direction:column;gap:5px}.sv-preview .tm-monitor{border-radius:0;flex:1;min-height:180px;display:grid;place-items:center;background:#050607}.sv-preview .tm-screen{width:100%;max-height:none;min-height:0}.sv-preview .tm-no-media{padding:16px}.sv-preview .tm-no-media p{font-size:10px;line-height:1.7}.sv-preview .tm-no-media span{font-size:26px}.sv-preview .tm-caption{font-size:12px;bottom:35px}.sv-preview-actions{padding:12px;display:flex;flex-wrap:wrap;gap:7px;border-top:1px solid #272a30}.sv-preview-actions .btn{font-size:10px;padding:6px 8px;background:#171a20}.sv-preview-info{display:flex;gap:15px;padding:0 13px 12px}.sv-preview-info>span{font-size:10px;color:#687487;display:grid;gap:5px}.sv-preview-info strong{font-size:11px;color:#b3bdcc;font-weight:500}.sv-secondary-actions{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-top:1px solid #262930}.sv-secondary-actions .btn{font-size:10px;padding:4px 7px;min-height:26px;background:transparent;color:#8e99aa}
+.sv-timeline{background:#111315;border:1px solid #292d33;border-radius:10px;padding:10px 12px 7px;min-width:0}.sv-track-header{display:flex;gap:12px;align-items:center;font-size:10px;color:#8c97a9;margin-bottom:10px}.sv-track-header strong{font-weight:600;font-size:12px;color:#dfe3e8}.sv-track-header #tm-clock{margin-left:auto;font-variant-numeric:tabular-nums;color:#bfd0e8}.sv-clips{display:flex;gap:10px;overflow-x:auto;padding:0 1px 7px;scrollbar-width:thin;min-height:104px}.sv-clip{flex:0 0 132px;min-width:0;text-align:left;background:none;border:1px solid #2a313c;border-radius:7px;padding:0;overflow:hidden;color:#adb6c4;cursor:pointer}.sv-clip>div{height:69px;position:relative;background:#202631;overflow:hidden}.sv-clip img,.sv-clip video{width:100%;height:100%;object-fit:cover}.sv-clip.is-active{border-color:#75acff;box-shadow:0 0 0 1px #75acff55}.sv-clip-number,.sv-clip-duration{position:absolute;top:5px;color:#fff;text-shadow:0 1px 5px #000;background:#0006;border-radius:4px;padding:1px 4px;font-size:9px}.sv-clip-number{left:5px}.sv-clip-duration{right:5px}.sv-clip-status{position:absolute;bottom:6px;right:6px;width:6px;height:6px;border-radius:50%;background:#b29c70}.sv-clip-status.is-ready{background:#7fd4b1}.sv-clip>p{font-size:9px;line-height:1.5;padding:5px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;max-width:130px}.sv-clip-placeholder{display:grid;place-items:center;height:100%;font-size:24px;font-weight:700;color:#55667e}.sv-scrub{width:100%;accent-color:#79aeff;height:10px;margin:2px 0 0;cursor:pointer;min-width:0}.sv-mobile-tabs{display:none}.sv-workspace button:focus-visible,.sv-workspace a:focus-visible{outline:2px solid #8db9f5;outline-offset:2px}.stage-3:has(.sv-workspace)>.dub-workbench{margin-top:12px}.sv-empty-monitor{display:grid;place-items:center;flex:1;color:#758198}
+/* 完整提示词：镜头卡片内可折叠，正文按原文换行（提示词本身就是分行结构，
+   压成一行会让人看不出「场景/灯光/逐秒出场」的层次）。 */
+.sv-prompt-fold{margin:0 12px 12px;border:1px solid #2c3a46;border-radius:7px;background:#0f1419;overflow:hidden}
+.sv-prompt-fold>summary{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;list-style:none;font-size:11px;color:#9fb6cc}
+.sv-prompt-fold>summary::-webkit-details-marker{display:none}
+.sv-prompt-fold>summary::before{content:'▸';color:#6d8ba6;font-size:10px;flex-shrink:0}
+.sv-prompt-fold[open]>summary::before{content:'▾'}
+.sv-prompt-fold>summary:hover{background:#141c24}
+.sv-prompt-title{font-weight:600;color:#bcd2e8}
+.sv-prompt-fold>summary small{color:#76899e;font-size:10px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sv-prompt-body{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.85 ui-monospace,SFMono-Regular,Consolas,monospace;color:#cfd8e3;background:#0b0f13;border-top:1px solid #232e38;padding:11px 12px;max-height:52dvh;overflow:auto}
+.sv-prompt-empty{color:#7b8a9b;font-size:11px;padding:10px 12px;border-top:1px solid #232e38}
+.sv-prompt-error{color:#e6a3a3;font-size:11px;line-height:1.7;padding:10px 12px;border-top:1px solid #232e38;background:#2a1618}
+.sv-prompt-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 12px 10px}
+.sv-prompt-actions .btn{font-size:10px;padding:4px 8px;min-height:24px;background:#1a222b;border-color:#31414f;color:#a8c1d8}
+.sv-prompt-note{font-size:10px;color:#6d7f92}
+/* 分镜脚本里每个分段一份提示词（同一段所有镜头共用一条视频、一份文本）。
+   只调段级容器的边距，正文/操作按钮沿用卡片里的 .sv-prompt-* 样式。 */
+.sv-segment>.sv-prompt-fold{margin:0 0 10px}
+.sv-segment-prompt{border-color:#2a3b4a}
+.sv-segment-prompt .sv-prompt-body{max-height:36dvh}
+@media(max-width:600px){.sv-prompt-body{max-height:none;font-size:11px}.sv-prompt-actions .btn{min-height:34px}}
+@media(min-width:1600px){.sv-columns{grid-template-columns:228px minmax(400px,1fr) minmax(300px,29%)}.sv-asset>div{height:100px}.sv-shot-form textarea[name=description]{min-height:130px}}
+@media(min-width:901px) and (max-width:1200px){.sv-columns{grid-template-columns:154px minmax(270px,1fr) 245px;gap:8px}.sv-asset-grid{gap:10px 7px}.sv-asset>div{height:63px}.sv-tools{gap:5px}.sv-tools .btn{padding:5px 7px;font-size:10px}.sv-toolbar h2{font-size:13px}.sv-shot-card>header{flex-wrap:wrap}.sv-state{margin-left:0}.sv-script-list{padding:8px}.sv-shot-form{padding:10px}}
+@media(max-width:900px){.work-content.stage-3:has(.sv-workspace){padding:10px 10px 22px}.sv-workspace{height:auto;min-height:max(620px,calc(100dvh - var(--qf-chrome-height,140px) - 135px));grid-template-rows:auto auto auto max(440px,calc(100dvh - var(--qf-chrome-height,140px) - 400px)) auto;gap:9px}.sv-toolbar{align-items:flex-start;flex-wrap:wrap;gap:10px}.sv-toolbar>div:first-child{width:100%;display:flex;align-items:center;justify-content:space-between}.sv-toolbar h2{margin:0;font-size:14px}.sv-tools{gap:6px;width:100%;flex-wrap:wrap;overflow:visible;padding-bottom:3px}.sv-tools>*{flex-shrink:0}.sv-tools .btn{font-size:10px;padding:6px 8px}.sv-tools .sv-more{display:block}.sv-mobile-tabs{display:flex;gap:4px;border:1px solid #2d333c;padding:3px;border-radius:7px;background:#14181e}.sv-mobile-tabs button{flex:1;border:0;background:none;color:#8591a5;font-size:12px;padding:7px;border-radius:4px;cursor:pointer}.sv-mobile-tabs button[aria-pressed=true]{background:#283447;color:#d6e8ff}.sv-columns{display:block;min-height:0}.sv-columns>*{height:100%;display:none}.sv-workspace[data-pane=script] .sv-editor,.sv-workspace[data-pane=assets] .sv-assets,.sv-workspace[data-pane=preview] .sv-preview{display:flex}.sv-panel-heading{padding:10px 12px;min-height:42px}.sv-editor-footer>span{font-size:9px;max-width:45%}.sv-script-list{padding:9px}.sv-shot-card>header{padding:9px;gap:6px;flex-wrap:wrap}.sv-shot-select{gap:6px}.sv-shot-select strong{font-size:12px}.sv-shot-select>span{font-size:9px}.sv-shot-form{padding:12px}.sv-inline-fields{grid-template-columns:90px minmax(0,1fr);gap:8px}.sv-shot-form input,.sv-shot-form textarea{font-size:16px;padding:7px 8px}.sv-shot-form textarea[name=description]{min-height:115px}.sv-shot-form>label{font-size:11px}.sv-reference-row{gap:4px}.sv-reference-row>.btn{margin-left:0}.sv-asset-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.sv-asset>div{height:95px}.sv-asset-scroll{padding:12px}.sv-preview .tm-monitor{min-height:100px}.sv-preview .tm-screen{max-height:300px}.sv-clip{flex-basis:110px}.sv-clip>div{height:56px}.sv-clip>p{max-width:108px}.sv-clips{min-height:88px;gap:7px}.sv-timeline{padding:9px 9px 6px}.sv-track-header{margin-bottom:7px;gap:8px}.sv-track-header strong{font-size:11px}.sv-track-header>span{font-size:9px}.sv-preview-info{padding-bottom:8px}.sv-preview-actions{padding:9px}.sv-secondary-actions{padding:7px 9px}}
+
+.sv-notes{display:grid;gap:3px;min-width:0}.sv-model-note{margin:0;color:#7e8da2;font-size:10px;line-height:1.6}.sv-model-field{display:flex;align-items:center;gap:5px;margin:0;min-width:0;font-size:10px;color:#7e8da2;border:1px solid #333942;border-radius:6px;padding:0 7px;background:#15181d}.sv-model-field select{max-width:205px;min-width:0;border:0;background:transparent;color:#dae5f5;padding:7px 0;font-size:11px;cursor:pointer}.sv-model-field option{background:#171c24;color:#dae5f5}.sv-model-field select:disabled{opacity:.5}.sv-tools{flex-wrap:wrap;justify-content:flex-end}.sv-more a{display:block;white-space:nowrap}.sv-more>div{z-index:8}
+.sv-model-field>span{white-space:nowrap}
+@media(max-width:900px){.sv-tools{justify-content:flex-start}.sv-model-field{max-width:100%;padding:0 6px}.sv-model-field select{font-size:12px;max-width:210px;min-height:36px}.sv-model-note{font-size:10px}.sv-tools>label{flex-shrink:1}.sv-more>div{right:auto;left:0}}
+
+.sv-segment-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 1px;color:#aec7e9;font-size:11px}.sv-segment-heading>span{color:#8191a8;font-size:10px}.sv-segment-heading>.btn{margin-left:auto;font-size:10px}.segment-choice{display:flex;align-items:flex-start;gap:10px;padding:12px 0;border-bottom:1px solid #2b3441}.segment-choice input{width:18px;flex:0 0 18px}.segment-choice small{color:#8d9db2}.sv-segment{margin-bottom:12px}
+
+.sv-segment-heading>.actions{margin-left:auto;gap:5px}.sv-segment-heading>.actions>.btn{font-size:9px;padding:4px 7px;min-height:25px}
+
+/* 分镜脚本里的参考图 chips：有图的可点开大图预览（走全局 ImageViewer 的 data-preview-image 委托）。
+   只加视觉提示与鼠标指针，不加点击逻辑 —— 全局委托统一处理，避免和表单内的点击/提交冲突。 */
+.sv-reference.is-previewable{cursor:zoom-in}
+.sv-reference.is-previewable img{transition:transform .12s ease}
+.sv-reference.is-previewable:hover{border-color:#6da5ee;color:#dbe7f7}
+.sv-reference.is-previewable:hover img{transform:scale(1.12)}
+
+
+/* ---------- 镜头卡片：结构化摘要（时间 / 场景 / 画面 / 声音） ----------
+   改版原因：旧卡片把「时长｜景别」「画面描述」「对白」三行平铺，一眼扫不出
+   「几点、在哪、谁开口、说什么」。现在按剧本格式分行，行首是固定标签，
+   徽标行只放时长与景别，卡片整体更短也更好核对。 */
+.sv-shot-summary{padding:10px 13px 12px}
+.sv-badges{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 9px!important}
+.sv-badge{font-size:10px;line-height:1.7;color:#b9c6d8;background:#1d2229;border:1px solid #303843;border-radius:4px;padding:1px 7px}
+.sv-badge.is-duration{color:#dbe7f8;background:#243040;border-color:#3a5372;font-variant-numeric:tabular-nums}
+.sv-badge.is-empty{color:#77808f;background:transparent;border-style:dashed}
+.sv-row{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;padding:7px 0;border-top:1px solid #212429}
+.sv-badges+.sv-row{border-top:0}
+.sv-row-label{font-size:11px;color:#7d8899;padding-top:1px;letter-spacing:.4px;white-space:nowrap}
+.sv-row-body{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 8px;min-width:0}
+.sv-row-text{flex:1 1 100%;margin:0;font-size:12px;line-height:1.85;color:#c9d2de;white-space:pre-wrap;overflow-wrap:anywhere}
+.sv-row-text.is-muted{color:#6b7482}
+.sv-row-body>.sv-row-text{flex:1 1 auto;min-width:0}
+.sv-row-edit{flex:0 0 auto;background:transparent;border:0;color:#7f9ec4;font-size:10px;padding:0 2px;cursor:pointer;line-height:1.9}
+.sv-row-edit:hover{color:#a8c8f0;text-decoration:underline}
+.sv-staging-form{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}
+.sv-staging-form input{flex:1 1 150px;min-width:0;background:#0f1012;border:1px solid #353940;border-radius:5px;padding:6px 8px;color:#e4e8ee;font:inherit;font-size:12px}
+.sv-staging-form input:focus{outline:1px solid #6da5ee;border-color:#6da5ee}
+.sv-staging-actions{display:flex;gap:6px}
+.sv-staging-actions .btn{font-size:10px;padding:4px 9px;min-height:25px}
+.sv-row-body .staging-description{margin:0}
+.sv-scene{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;flex:1 1 100%;min-width:0}
+.sv-scene-name{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#dbe4f0;white-space:nowrap}
+.sv-scene-name img{width:22px;height:22px;border-radius:4px;object-fit:cover;border:1px solid #333c47;flex:0 0 auto}
+.sv-scene-glyph{font-style:normal;color:#7f8ea3;font-size:13px}
+.sv-scene small{flex:1 1 200px;min-width:0;color:#93a0b2;font-size:11px;line-height:1.7}
+.sv-sound-amb{color:#9fb0c4}
+.sv-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 100%;margin:0;font-size:12px;line-height:1.85;color:#c9d2de}
+.sv-line>b{color:#e8eef7;font-weight:600}
+.sv-voice{font-style:normal;font-size:10px;line-height:1.6;color:#8fd0b8;background:#182824;border:1px solid #2d4a40;border-radius:3px;padding:0 5px}
+.sv-card-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px}
+.sv-card-actions .sv-reference-row{margin:0;flex:1 1 auto}
+.sv-card-actions>.btn{padding:3px 9px;min-height:25px;background:#1b2028;color:#a1b9dc}
+/* 出场安排折叠块：默认收起，展开后复用 StagingSummary 的原样式 */
+.sv-card-fold{margin:0 12px 12px;border:1px solid #262b32;border-radius:7px;background:#101215;overflow:hidden}
+.sv-card-fold>summary{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;list-style:none;font-size:11px;color:#8d9aab}
+.sv-card-fold>summary::-webkit-details-marker{display:none}
+.sv-card-fold>summary::before{content:'\25B8';font-size:10px;color:#6d84a0;flex:0 0 auto}
+.sv-card-fold[open]>summary::before{content:'\25BE'}
+.sv-card-fold>summary:hover{background:#141a21}
+.sv-card-fold>summary small{margin-left:auto;color:#6f7b8b;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
+.sv-card-fold .staging-summary{margin:0;border:0;border-top:1px solid #22272e;border-radius:0;background:transparent}
+@media(max-width:900px){.sv-row{grid-template-columns:30px minmax(0,1fr);gap:6px}.sv-shot-summary{padding:9px 11px 11px}.sv-card-fold{margin:0 9px 10px}}
+
+
+/* ---------- 镜头卡片 v46：像剧本一样一行一段 ----------
+   用户原话：「我觉得你这个展示出来的好难看懂，我是小白，我是用户都不知道
+   怎么改这个镜头里面的东西」，并给了一张「时间/场景/画面/声音」纯文本分行的截图。
+   所以这里回到剧本写法：一行一个标签 + 正文，不再用胶囊、网格和独立的小「修改」。
+   所有修改入口只有卡片头右上角那个「编辑」。 */
+.sv-shot-summary{padding:11px 14px 13px}
+.sv-lead{margin:0 0 7px;font-size:12px;line-height:1.6;color:#8b95a4;letter-spacing:.3px;font-variant-numeric:tabular-nums}
+.sv-shot-summary .sv-line{display:flex;align-items:flex-start;gap:6px;margin:0;padding:3px 0;font-size:12.5px;line-height:1.9;color:#c9d2de}
+.sv-shot-summary .sv-line>b{flex:0 0 auto;color:#e6ecf5;font-weight:600;white-space:nowrap}
+.sv-shot-summary .sv-line>b::after{content:'：';font-weight:400;color:#6f7a89}
+.sv-line-text{flex:1 1 auto;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.sv-line-text.is-soft{color:#98a4b4}
+.sv-line-text.is-muted,.sv-line-text .is-muted{color:#6c7583}
+/* 画面行里的资产名：点一下原地放大（全局图片查看器），不再跳去资产页 */
+.sv-shot-summary .staging-asset-tag{cursor:zoom-in}
+.sv-shot-summary .staging-asset-tag:hover{background:#26424a;border-color:#4d6f78;color:#d3ecf7}
+/* 场景名现在是 <button>（点一下原地放大场景图，不跳页）：清掉按钮默认外观 */
+.sv-scene-inline{display:inline-flex;align-items:center;gap:6px;margin-right:8px;padding:0;border:0;background:none;font:inherit;color:#dbe4f0;white-space:nowrap;cursor:zoom-in;border-radius:5px}
+.sv-scene-inline:hover{color:#fff;background:#1c232b}
+.sv-scene-inline img{width:24px;height:24px;border-radius:5px;object-fit:cover;border:1px solid #333c47;flex:0 0 auto}
+/* 推断出来的场景（本镜没显式挂，但生成视频时后端会补这张图）：
+   虚线框 + 降饱和度，跟「已关联」区分开，用户一眼知道这不是自己选的资产。 */
+.sv-scene-inline.is-guessed{color:#a9b7c8;border:1px dashed #47515f;padding:0 6px 0 2px}
+.sv-scene-inline.is-guessed:hover{color:#dbe4f0;border-color:#5b6778;background:#1c232b}
+.sv-scene-inline.is-guessed img{opacity:.8}
+.sv-say{display:inline;margin-right:12px}
+.sv-say>b{color:#e8eef7;font-weight:600}
+.sv-say .sv-voice{margin:0 3px}
+/* 卡片头右上角的操作组：上移/下移/编辑/删除 */
+.sv-shot-tools{display:inline-flex;align-items:center;gap:5px;margin-left:auto;flex:0 0 auto}
+.sv-icon-btn{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;background:#171b20;color:#8e9dad;border:1px solid #2c323a;border-radius:5px;font-size:12px;line-height:1;cursor:pointer;padding:0}
+.sv-icon-btn:hover:not(:disabled){background:#1d232b;color:#cfe0f2;border-color:#3b4553}
+.sv-icon-btn:disabled{opacity:.35;cursor:not-allowed}
+.sv-icon-btn.is-danger:hover:not(:disabled){color:#f08a8a;border-color:#5c3232;background:#241a1a}
+.sv-shot-tools .sv-edit{min-height:24px;padding:2px 10px;font-size:11px}
+/* 编辑表单：两列短字段 + 出场安排表 */
+.sv-shot-form .sv-inline-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 12px}
+.sv-shot-form .sv-inline-fields .is-narrow{max-width:200px}
+.sv-entry-edit{border:1px solid #262c34;border-radius:8px;padding:9px 11px 11px;margin:0;background:#101316}
+.sv-entry-edit legend{padding:0 6px;font-size:11px;color:#8fa0b4}
+.sv-entry-empty{margin:2px 0 8px;font-size:11px;color:#7d8896;line-height:1.7}
+.sv-entry-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 0;border-bottom:1px dashed #22272e}
+.sv-entry-row:last-of-type{border-bottom:0}
+.sv-entry-asset{flex:0 0 132px;min-width:0;background:#0f1012;border:1px solid #353940;border-radius:5px;padding:5px 6px;color:#e4e8ee;font:inherit;font-size:12px}
+.sv-entry-time{flex:0 0 62px;background:#0f1012;border:1px solid #353940;border-radius:5px;padding:5px 6px;color:#e4e8ee;font:inherit;font-size:12px;font-variant-numeric:tabular-nums}
+.sv-entry-dash{color:#6f7a89;font-size:11px}
+.sv-entry-text{flex:1 1 130px;min-width:0;background:#0f1012;border:1px solid #353940;border-radius:5px;padding:5px 7px;color:#e4e8ee;font:inherit;font-size:12px}
+.sv-entry-text.is-wide{flex:1 1 200px}
+.sv-entry-asset:focus,.sv-entry-time:focus,.sv-entry-text:focus{outline:1px solid #6da5ee;border-color:#6da5ee}
+.sv-entry-tools{display:inline-flex;gap:4px;flex:0 0 auto}
+.sv-entry-tools button{width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0;background:#171b20;color:#8e9dad;border:1px solid #2c323a;border-radius:4px;font-size:11px;cursor:pointer}
+.sv-entry-tools button:hover:not(:disabled){color:#cfe0f2;border-color:#3b4553}
+.sv-entry-tools button:disabled{opacity:.3;cursor:not-allowed}
+.sv-entry-tools button.is-danger:hover{color:#f08a8a;border-color:#5c3232}
+.sv-save-actions{display:flex;align-items:center;gap:8px}
+/* 段内镜头拖动排序（2026-11-24）：只有同段内的多镜卡片可拖，抓手在卡片本身 */
+.sv-shot-card.is-draggable{cursor:grab}
+.sv-shot-card.is-draggable:active{cursor:grabbing}
+.sv-shot-card.is-dragging{opacity:.4}
+.sv-shot-card.is-drag-over{box-shadow:inset 0 3px 0 #6da5ee;border-color:#577fae}
+.sv-shot-card.is-drag-over>.header,.sv-shot-card.is-drag-over>header{border-top-color:#6da5ee}
+@media(max-width:900px){
+  .sv-shot-summary .sv-line{font-size:12px}
+  .sv-shot-tools{gap:4px}
+  .sv-entry-asset{flex:1 1 110px}
+  .sv-entry-text,.sv-entry-text.is-wide{flex:1 1 100%}
+}
+
+/* ---------- 分段提示词弹窗 ----------
+   点工具栏「分段提示词」打开；Teleport 到 body，避免被工作台三栏的 overflow 裁掉。
+   暗色沿用工作台既有配色（#0f1419 底 / #2c3a46 边 / #cfd8e3 正文），
+   弹窗只在正文区滚动，标题和保存按钮始终可见。 */
+.sv-pd-mask{position:fixed;inset:0;z-index:4800;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(6,8,12,.62);backdrop-filter:blur(3px);overscroll-behavior:contain}
+.sv-pd-dialog{display:flex;flex-direction:column;width:min(1180px,96vw);max-height:90vh;overflow:hidden;border:1px solid #2c3a46;border-radius:12px;background:#0f1419;box-shadow:0 24px 64px #0008;color:#e6e7e9}
+.sv-pd-head{display:flex;flex:none;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #232e38}
+.sv-pd-head>div{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;min-width:0}
+.sv-pd-head strong{font-size:13px;color:#bcd2e8}
+.sv-pd-head span{font-size:10px;color:#7e8da2}
+.sv-pd-x{flex:none;margin-left:auto;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:#7e8da2;font:inherit;font-size:13px;cursor:pointer}
+.sv-pd-x:hover{background:#1a222b;color:#dbe7f7}
+.sv-pd-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px;padding:14px}
+.sv-pd-note{margin:0;font-size:11px;color:#7b8a9b;padding:6px 2px}
+.sv-pd-error{margin:0;font-size:11px;line-height:1.7;color:#e6a3a3;background:#2a1618;border:1px solid #4a2529;border-radius:6px;padding:7px 9px}.sv-pd-stale{margin:0 0 6px;font-size:10.5px;line-height:1.65;color:#e2c27a;background:#2b2415;border:1px solid #4d3f1c;border-radius:6px;padding:7px 9px}
+.sv-pd-item{flex:none;border:1px solid #232e38;border-radius:7px;background:#0b0f13;overflow:hidden}
+.sv-pd-item>header{display:flex;flex-wrap:wrap;align-items:center;gap:9px;padding:7px 10px;background:#141c24;border-bottom:1px solid #232e38}
+.sv-pd-item>header strong{font-size:11px;color:#bcd2e8}
+.sv-pd-item>header span{font-size:10px;color:#76899e}
+.sv-pd-edited{font-size:9px;color:#e0b979;border:1px solid #5a4a2a;background:#2a2316;border-radius:10px;padding:1px 6px}
+.sv-pd-item>header .btn{font-size:10px;padding:3px 8px;min-height:22px;background:#1a222b;border-color:#31414f;color:#a8c1d8}
+.sv-pd-item>header .btn:first-of-type{margin-left:auto}
+.sv-pd-text{display:block;width:100%;box-sizing:border-box;min-height:160px;resize:vertical;border:0;outline:none;background:#0b0f13;color:#cfd8e3;font:12px/1.9 ui-monospace,SFMono-Regular,Consolas,monospace;padding:11px 13px}
+.sv-pd-text:focus{background:#0d1218;box-shadow:inset 0 0 0 1px #3a5170}
+.sv-pd-foot{display:flex;flex:none;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #232e38;background:#0d1218}
+.sv-pd-foot>small{flex:1;min-width:0;font-size:10px;color:#6d7f92}
+.sv-pd-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.sv-pd-regen{border-color:#3f678f;color:#9cc7f5}
+.sv-pd-regen:hover:not(:disabled){border-color:#5f9bd8;background:#13283b;color:#cfe7ff}
+.sv-pd-enter-active,.sv-pd-leave-active{transition:opacity .18s ease}
+.sv-pd-enter-active .sv-pd-dialog,.sv-pd-leave-active .sv-pd-dialog{transition:transform .2s cubic-bezier(.22,.9,.3,1)}
+.sv-pd-enter-from,.sv-pd-leave-to{opacity:0}
+.sv-pd-enter-from .sv-pd-dialog,.sv-pd-leave-to .sv-pd-dialog{transform:translateY(10px) scale(.985)}
+@media(max-width:600px){
+  .sv-pd-mask{padding:10px}
+  .sv-pd-dialog{width:100%;max-height:92dvh}
+  .sv-pd-body{padding:9px}
+  .sv-pd-text{font-size:11px;min-height:110px}
+  .sv-pd-item>header .btn,.sv-pd-x{min-height:32px}
+  .sv-pd-actions{width:100%;justify-content:flex-end}
+}
+
+/* 镜头视频工作台：滚动时工具条吸顶。
+   .work-content 是滚动容器，工具条是 sv-workspace 的第一个网格项；
+   sticky 在网格项上也能正常工作，顶到 .work-content 的 padding 边缘。 */
+.sv-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 24;
+  isolation: isolate;
+  padding: 8px 3px 10px;
+  border-radius: 0 0 10px 10px;
+  background: linear-gradient(180deg, #0f1012 0%, #0f1012 86%, rgba(15, 16, 18, 0.96) 100%);
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+}
+
+/* 工具条两侧和上方留白也一起盖住，避免滚动内容从缝隙里透出来。 */
+.sv-toolbar::before {
+  content: "";
+  position: absolute;
+  top: -12px;
+  right: -14px;
+  bottom: 0;
+  left: -14px;
+  z-index: -1;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: #0f1012;
+  pointer-events: none;
+}
+
+/* 时间轴片段多选合并：只在「选择合并」模式下显示勾选标记，避免影响普通点选 */
+.sv-track-header {
+  flex-wrap: wrap;
+}
+
+.sv-clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.sv-clip-actions > span {
+  color: #ffcf8a;
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-clip.is-picked {
+  border-color: #ffb454;
+  box-shadow: 0 0 0 1px #ffb45499;
+}
+
+.sv-clip-pick {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #dfe3e8;
+  border-radius: 4px;
+  background: #0008;
+  color: #111;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.sv-clip.is-picked .sv-clip-pick {
+  border-color: #ffb454;
+  background: #ffb454;
+}
+
+@media (max-width: 900px) {
+  .sv-toolbar {
+    padding-top: 7px;
+    border-radius: 0 0 8px 8px;
+  }
+
+  .sv-toolbar::before {
+    right: -10px;
+    left: -10px;
+  }
+}

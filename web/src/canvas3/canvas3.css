@@ -1,0 +1,1506 @@
+.cn-shell,
+.cn-glass,
+.cnp-lib {
+  --cn-bg: #141414;
+  --cn-dot: #373738;
+  --cn-dot-glow: #8db8ff;
+  --cn-node-bg: #222223;
+  --cn-node-bg-2: #29292a;
+  --cn-card-border: rgba(255, 255, 255, 0.08);
+  --cn-card-border-hover: rgba(255, 255, 255, 0.12);
+  --cn-text: #e8e8e8;
+  --cn-muted: #b6bac6;
+  --cn-dim: #979dab;
+  --cn-line: rgba(255, 255, 255, 0.22);
+  --cn-line-strong: rgba(255, 255, 255, 0.45);
+  --cn-accent: #4d7cfe;
+  --cn-accent-soft: rgba(77, 124, 254, 0.16);
+  --cn-ok: #4ade80;
+  --cn-warn: #f5a524;
+  --cn-danger: #f2555a;
+
+  /* 浮动层 */
+  --cn-pill: rgba(39, 39, 40, 0.94);
+  --cn-pill-border: rgba(255, 255, 255, 0.14);
+  --cn-shadow: 0 10px 36px rgba(0, 0, 0, 0.62);
+  --cn-shadow-sm: 0 2px 14px rgba(0, 0, 0, 0.46);
+  --cn-radius: 16px;
+  --cn-glass-tone: 22 22 23;
+  --cn-glass-opacity: .62;
+  --cn-glass-blur: 16px;
+  --cn-glass-rim: rgb(255 255 255 / .1);
+  --cn-glass-rim-light: rgb(255 255 255 / .34);
+  --cn-glass-highlight: rgb(255 255 255 / .11);
+  --cn-glass-sheen: rgb(255 255 255 / .04);
+  --cn-glass-edge: rgb(255 255 255 / .065);
+  --cn-glass-shade: rgb(0 0 0 / .27);
+  --cn-glass-shadow: 0 11px 30px rgb(0 0 0 / .43), 0 2px 5px rgb(0 0 0 / .24);
+}
+
+.cn-shell {
+  --cn-side-left: 15px;
+  --cn-side-width: 70px;
+  --cn-side-top: 70px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  /* 显式高度：外层容器的 tago-root 没有定高，写 100% 会塌成 0（实测过）。 */
+  height: calc(100dvh - 100px);
+  min-height: 480px;
+  overflow: hidden;
+  background: var(--cn-bg);
+  color: var(--cn-text);
+  font-size: 13px;
+}
+
+/* The canvas has no scrollbars; menus and panels still scroll with the wheel. */
+.cn-shell,
+.cn-shell *,
+.cn-glass,
+.cn-glass * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.cn-shell::-webkit-scrollbar,
+.cn-shell *::-webkit-scrollbar,
+.cn-glass::-webkit-scrollbar,
+.cn-glass *::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .cn-shell {
+    height: calc(100dvh - 64px);
+  }
+}
+
+/* 浅色主题：项目里 data-theme="light" 时才切 */
+html[data-theme='light'] :is(.cn-shell, .cn-glass, .cnp-lib) {
+  --cn-bg: #eff1f6;
+  --cn-dot: #c1c9d6;
+  --cn-dot-glow: #4d7cfe;
+  --cn-node-bg: #ffffff;
+  --cn-node-bg-2: #f2f2f3;
+  --cn-card-border: rgba(0, 0, 0, 0.1);
+  --cn-card-border-hover: rgba(0, 0, 0, 0.18);
+  --cn-text: #1d1d1f;
+  --cn-muted: #5c5c60;
+  --cn-dim: #626a78;
+  --cn-line: rgba(0, 0, 0, 0.2);
+  --cn-line-strong: rgba(0, 0, 0, 0.42);
+  --cn-accent: #3b6cf6;
+  --cn-accent-soft: rgba(59, 108, 246, 0.1);
+  --cn-ok: #21864e;
+  --cn-warn: #9b650e;
+  --cn-danger: #b72b3f;
+  --cn-pill: rgba(255, 255, 255, 0.95);
+  --cn-pill-border: rgba(0, 0, 0, 0.08);
+  --cn-shadow: 0 10px 32px rgba(15, 23, 42, 0.14);
+  --cn-shadow-sm: 0 2px 12px rgba(15, 23, 42, 0.08);
+  --cn-glass-tone: 242 244 248;
+  --cn-glass-opacity: .77;
+  --cn-glass-rim: rgb(72 85 104 / .18);
+  --cn-glass-rim-light: rgb(255 255 255 / .9);
+  --cn-glass-highlight: rgb(255 255 255 / .57);
+  --cn-glass-sheen: rgb(255 255 255 / .17);
+  --cn-glass-edge: rgb(94 107 125 / .085);
+  --cn-glass-shade: rgb(52 63 83 / .12);
+  --cn-glass-shadow: 0 11px 28px rgb(35 50 73 / .18), 0 2px 5px rgb(35 50 73 / .08);
+}
+
+:where(.cn-glass) {
+  position: relative;
+}
+
+.cn-glass {
+  border: 1px solid var(--cn-glass-rim);
+  border-radius: var(--cn-glass-radius, 20px);
+  background-color: rgb(var(--cn-glass-tone));
+  background-image:
+    radial-gradient(ellipse at 8% 0%, var(--cn-glass-highlight), transparent 55%),
+    radial-gradient(ellipse at 94% 92%, var(--cn-glass-edge), transparent 54%),
+    linear-gradient(150deg, var(--cn-glass-sheen), transparent 37%, var(--cn-glass-shade));
+  color: var(--cn-text);
+  box-shadow:
+    inset 0 1px 1px var(--cn-glass-sheen),
+    inset 0 0 8px var(--cn-glass-edge),
+    var(--cn-glass-shadow);
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .cn-glass {
+    background-color: rgb(var(--cn-glass-tone) / var(--cn-glass-fill, var(--cn-glass-opacity)));
+    -webkit-backdrop-filter: blur(var(--cn-glass-blur)) saturate(135%);
+    backdrop-filter: blur(var(--cn-glass-blur)) saturate(135%);
+  }
+}
+
+/* A narrow highlight catches the top-left and lower-right edges of the glass. */
+@supports (mask-composite: exclude) {
+  .cn-glass::after {
+    position: absolute;
+    inset: -1px;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(146deg, var(--cn-glass-rim-light), transparent 39% 61%, var(--cn-glass-rim-light));
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    content: '';
+  }
+}
+
+.cn-glass:focus-visible,
+.cn-glass :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--cn-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .cn-glass {
+    background-color: rgb(var(--cn-glass-tone));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ---------- vue-flow 基础重置 ---------- */
+
+.cn3-workflow-card,
+.cn3-workflow-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--cn-text);
+  font-size: 13px;
+}
+
+.cn-shell:focus {
+  outline: none;
+}
+
+/*
+ * 鼠标周围点阵高亮：第二层 Background 与底层同一网格，只把光标附近的点
+ * 通过径向遮罩露出来。不是画一个圆圈 —— 高亮的仍然是一个个小点。
+ */
+.cn-flow .cn3-dot-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(
+    circle 150px at var(--cn-pointer-x, -1000px) var(--cn-pointer-y, -1000px),
+    #000 0%,
+    rgba(0, 0, 0, 0.82) 38%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    circle 150px at var(--cn-pointer-x, -1000px) var(--cn-pointer-y, -1000px),
+    #000 0%,
+    rgba(0, 0, 0, 0.82) 38%,
+    transparent 100%
+  );
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+.cn-flow .cn3-dot-glow > .vue-flow__background {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.cn3-workflow-card {
+  height: 100%;
+  min-height: 140px;
+  overflow: auto;
+  padding: 12px;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
+}
+
+:is(.cn3-workflow-card, .cn3-workflow-dialog) label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--cn-muted);
+}
+
+.cn3-workflow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 7px;
+}
+
+.cn3-workflow-row label { flex: 1 1 120px; }
+
+:is(.cn3-workflow-card, .cn3-workflow-dialog) :is(input:not([hidden]), select, textarea, button, a) {
+  box-sizing: border-box;
+  padding: 5px 8px;
+  min-width: 0;
+  min-height: 29px;
+  font: inherit;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 7px;
+  background: var(--cn-node-bg-2);
+  color: var(--cn-text);
+}
+
+:is(.cn3-workflow-card, .cn3-workflow-dialog) :is(button, a) { cursor: pointer; }
+:is(.cn3-workflow-card, .cn3-workflow-dialog) button:disabled { opacity: .48; cursor: default; }
+:is(.cn3-workflow-card, .cn3-workflow-dialog) .cn3-workflow-primary { background: var(--cn-accent); color: white; }
+
+.cn3-workflow-list {
+  margin: 0;
+  padding-left: 27px;
+  list-style: decimal;
+  flex: 0 0 auto;
+  max-height: 115px;
+  overflow: auto;
+}
+
+.cn3-workflow-list li { margin-bottom: 3px; }
+.cn3-workflow-list li > span { display: inline-block; max-width: 61%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.cn3-workflow-list small { margin: 0 6px; color: var(--cn-muted); }
+.cn3-workflow-card .cn3-workflow-list button { padding: 2px 6px; min-height: 23px; }
+.cn3-workflow-note { margin: 0; color: var(--cn-muted); }
+.cn3-workflow-error { margin: 0; color: var(--cn-danger, #e7545a); }
+.cn3-workflow-summary { margin: 0; max-height: 80px; overflow: hidden; white-space: pre-wrap; }
+.cn3-workflow-media { display: block; width: 100%; height: 135px; flex: 0 0 auto; object-fit: contain; background: #121212; border-radius: 6px; }
+
+.cn3-workflow-overlay {
+  position: fixed;
+  z-index: 900;
+  inset: 0;
+  animation: cnMaskIn 160ms ease-out;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 55%);
+}
+
+.cn3-workflow-dialog {
+  --cn-glass-radius: 24px;
+  width: min(660px, 100%);
+  max-height: 88dvh;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.cn3-workflow-dialog > header,
+.cn3-workflow-dialog > footer,
+.cn3-workflow-section > .cn3-workflow-row { justify-content: space-between; }
+.cn3-workflow-scroll { min-height: 0; overflow: auto; }
+.cn3-workflow-section { display: grid; gap: 8px; margin: 0 0 8px; padding: 12px; border: 1px solid var(--cn-card-border); border-radius: 8px; }
+.cn3-workflow-section textarea { resize: vertical; }
+
+.cn-flow {
+  flex: 1;
+  min-height: 0;
+}
+
+.cn-flow .vue-flow__pane {
+  cursor: default;
+}
+
+.cn-shell.is-hand .cn-flow .vue-flow__pane {
+  cursor: grab;
+}
+
+.cn-shell.is-hand .cn-flow .vue-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+/* 节点容器：vue-flow 默认会给白底+边框，必须清掉，
+   否则我们的卡片外面套一圈白框（浅色主题下特别明显）。 */
+.cn-flow .vue-flow__node {
+  animation: cnNodeIn 180ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  box-shadow: none;
+}
+
+.cn-flow .vue-flow__node.selected {
+  box-shadow: none;
+}
+
+/* 选中：参考项目是给卡片描边加亮，不是套一个粗蓝框 */
+.cn-flow .vue-flow__node.selected .cn3-card {
+  /* libtv 的选中态是一圈接近白色的 1px 细边，不叠外发光 */
+  border-color: rgba(255, 255, 255, 0.898);
+  box-shadow: none;
+}
+
+html[data-theme='light'] .cn-flow .vue-flow__node.selected .cn3-card {
+  border-color: rgba(20, 20, 20, 0.9);
+}
+
+.cn-flow .vue-flow__node[data-connection-drop] .cn3-card {
+  outline: 2px solid var(--cn-accent);
+  outline-offset: 3px;
+}
+
+/* 分组选中不描卡片（分组自己画框） */
+.cn-flow .vue-flow__node-canvasGroup.selected .cn3-card {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 框选矩形 */
+.cn-flow .vue-flow__nodesselection-rect {
+  box-sizing: content-box;
+  padding: 6px;
+  margin: -6px;
+  border: 1px solid var(--cn-accent);
+  border-radius: 6px;
+  background: var(--cn-accent-soft);
+}
+
+/* 连线：极细，无箭头 */
+.cn-flow .vue-flow__edge-path {
+  stroke: var(--cn-line);
+  stroke-width: 1.2;
+  transition: stroke 130ms ease;
+}
+
+.cn-flow .vue-flow__edge:hover .vue-flow__edge-path {
+  stroke: var(--cn-line-strong);
+}
+
+.cn-flow .qi-edge {
+  --cn-edge-color: var(--cn-accent);
+}
+
+.cn-flow .qi-edge.is-incoming {
+  --cn-edge-color: #28bfd6;
+}
+
+.cn-flow .qi-edge.is-outgoing {
+  --cn-edge-color: #699bff;
+}
+
+.cn-flow .qi-edge.is-active .vue-flow__edge-path {
+  stroke: var(--cn-edge-color);
+  stroke-width: 2.2;
+}
+
+/* 亮段的头部与尾部沿同一路径移动。 */
+.cn-flow .qi-edge-flow {
+  --cn-flow-offset: 0px;
+  stroke-linecap: round;
+  pointer-events: none;
+  /* 选中连线的动画用于显示流向，优先于全站的动画禁用样式。 */
+  animation: cn-edge-flow 1.65s linear infinite !important;
+}
+
+.cn-flow .qi-edge-flow-tail {
+  stroke: color-mix(in srgb, var(--cn-edge-color) 70%, white);
+  stroke-width: 4.6;
+  stroke-dasharray: 18 82;
+  filter: drop-shadow(0 0 4px var(--cn-edge-color));
+}
+
+.cn-flow .qi-edge-flow-head {
+  --cn-flow-offset: -12px;
+  stroke: color-mix(in srgb, var(--cn-edge-color) 20%, white);
+  stroke-width: 2.4;
+  stroke-dasharray: 6 94;
+}
+
+@keyframes cn-edge-flow {
+  from {
+    stroke-dashoffset: var(--cn-flow-offset);
+  }
+  to {
+    stroke-dashoffset: calc(var(--cn-flow-offset) - 100px);
+  }
+}
+
+/* 拖动连线时的虚线预览 */
+.cn-flow .vue-flow__connection-path {
+  stroke: var(--cn-accent);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+
+/* 隐藏连线（工具条开关） */
+.cn-shell.hide-edges .cn-flow .vue-flow__edges {
+  display: none;
+}
+
+.cn-flow .vue-flow__attribution {
+  display: none;
+}
+
+/* ---------- 四角浮动层（1:1 对齐参考项目 workspace 的 Panel 布局） ----------
+   参考项目没有任何顶部横条：所有 UI 都是贴着容器四角的浮层。
+   .cn-overlay 只管定位，具体外观由各组件自己的卡片负责（左上 canvasMenu /
+   右上 saveChip / 左下 canvasControls / 右下 agent 圆钮）。
+*/
+.cn-overlay {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.cn-overlay > * {
+  pointer-events: auto;
+}
+
+/* 参考项目 .workspaceMenu { top: 15px; left: 15px }，
+   左上菜单自己还有 margin-left: 76px 给工作区菜单让位。 */
+.cn-overlay-tl {
+  top: 15px;
+  left: 15px;
+  align-items: center;
+}
+
+.cn-back {
+  --cn-glass-radius: 50%;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cn-back:hover {
+  --cn-glass-fill: .89;
+}
+
+.cn-overlay-tr {
+  top: 15px;
+  right: 15px;
+}
+
+.cn-overlay-bl {
+  bottom: 15px;
+  left: 15px;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* libtv 的底部工具条在正中，不压左下角的层级/小地图。 */
+.cn-overlay-bc {
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* 顶部模式切换：工作流（当前）/ 故事板。和 libtv 一样是一颗很轻的胶囊，
+   贴在画布顶部正中，不占画布高度。 */
+.cn-mode-switch {
+  position: absolute;
+  top: 15px;
+  left: 50%;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 9px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  transform: translateX(-50%);
+  backdrop-filter: blur(14px);
+}
+
+.cn-mode-switch button {
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cn-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cn-mode-switch button:hover {
+  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
+  color: var(--cn-text);
+}
+
+.cn-mode-switch button.is-active {
+  background: color-mix(in srgb, var(--cn-text) 13%, transparent);
+  color: var(--cn-text);
+}
+
+@media (max-width: 720px) {
+  .cn-mode-switch {
+    top: auto;
+    bottom: 62px;
+  }
+}
+
+.cn-overlay-br {
+  right: 15px;
+  bottom: 15px;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+/* 右上保存态：极轻的一条，不抢画布 */
+.saveChip {
+  --cn-glass-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 5px 0 11px;
+  color: var(--cn-muted);
+  font-size: 12px;
+}
+
+.saveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cn-ok);
+}
+
+.saveChip.is-pending .saveDot,
+.saveChip.is-saving .saveDot {
+  background: var(--cn-warn);
+}
+
+.saveChip.is-error .saveDot {
+  background: var(--cn-danger);
+}
+
+.saveNow {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cn-text) 9%, transparent);
+  color: var(--cn-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.saveNow:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cn-accent) 22%, transparent);
+  color: var(--cn-accent);
+}
+
+.saveNow:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 底部 AI 对话按钮 */
+.agentButton {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, #bcd7ff 52%, transparent);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.32), transparent 58%),
+    linear-gradient(140deg, #60a5fa, #2563eb);
+  box-shadow: inset 0 1px 0 var(--cn-glass-highlight), 0 6px 20px rgb(37 99 235 / .25);
+  color: #fff;
+  cursor: pointer;
+  transition: transform 140ms ease, filter 140ms ease;
+}
+
+.agentButton:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.agentButton[aria-expanded='true'] {
+  filter: brightness(1.08);
+}
+
+.agentButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  animation: none;
+}
+
+.roundButton {
+  --cn-glass-radius: 50%;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  color: var(--cn-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.roundButton:hover:not(:disabled) {
+  --cn-glass-fill: .89;
+  color: var(--cn-text);
+}
+
+.roundButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cn-sidebar {
+  position: absolute;
+  z-index: 24;
+  inset: var(--cn-side-top) auto 78px var(--cn-side-left);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: calc(100% - var(--cn-side-left) * 2);
+  pointer-events: none;
+}
+
+.cn-sidebar-rail {
+  --cn-glass-radius: 25px;
+  --cn-glass-blur: 20px;
+  display: grid;
+  flex: 0 0 var(--cn-side-width);
+  gap: 4px;
+  width: var(--cn-side-width);
+  max-height: 100%;
+  padding: 5px;
+  overflow: auto;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.cn-sidebar-tab {
+  position: relative;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 5px;
+  min-height: 56px;
+  padding: 5px 1px;
+  border: 1px solid transparent;
+  border-radius: 19px;
+  background: transparent;
+  color: var(--cn-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.08;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.cn-sidebar-tab:hover {
+  background-color: color-mix(in srgb, var(--cn-text) 9%, transparent);
+  color: var(--cn-text);
+}
+
+.cn-sidebar-tab.is-active {
+  border-color: var(--cn-glass-rim-light);
+  background:
+    radial-gradient(ellipse at 40% 0%, var(--cn-glass-highlight), transparent 85%),
+    color-mix(in srgb, var(--cn-accent) 23%, transparent);
+  color: var(--cn-text);
+  box-shadow: inset 0 1px 2px var(--cn-glass-sheen), inset 0 -8px 20px var(--cn-glass-edge), 0 3px 14px var(--cn-glass-shade);
+}
+
+.cn-sidebar-tab:active {
+  transform: scale(.95);
+}
+
+.cn-sidebar-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+[lang='en'] .cn-sidebar-tab span {
+  max-width: 6ch;
+  text-wrap: balance;
+}
+
+.cn-sidebar-panel {
+  --cn-glass-radius: 24px;
+  --cn-glass-fill: .83;
+  --cn-glass-blur: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: 0 1 340px;
+  width: 340px;
+  min-width: 0;
+  max-height: 100%;
+  padding: 11px;
+  box-sizing: border-box;
+  pointer-events: auto;
+  transform-origin: left top;
+}
+
+html[data-theme='light'] .cn-sidebar-panel {
+  --cn-glass-fill: .89;
+}
+
+.cn-sidebar-reveal-enter-active,
+.cn-sidebar-reveal-leave-active {
+  transition: transform 210ms cubic-bezier(.2, .85, .32, 1), opacity 160ms ease;
+}
+
+.cn-sidebar-reveal-leave-active {
+  pointer-events: none;
+}
+
+.cn-sidebar-reveal-enter-from,
+.cn-sidebar-reveal-leave-to {
+  transform: translateX(-6px) scale(.96, .92);
+  opacity: 0;
+}
+
+.cn-sidebar-header,
+.cn-sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.cn-sidebar-header {
+  justify-content: space-between;
+  padding-left: 6px;
+}
+
+.cn-sidebar-header h2 {
+  margin: 0;
+  color: var(--cn-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.cn-sidebar-footer {
+  justify-content: flex-end;
+  padding-top: 7px;
+  border-top: 1px solid var(--cn-glass-rim);
+}
+
+.cn-sidebar-footer .cn-sidebar-link {
+  margin-right: auto;
+}
+
+.cn-sidebar-icon,
+.cn-sidebar-action,
+.cn-sidebar-link,
+.cn-sidebar-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--cn-text);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.cn-sidebar-icon {
+  flex: none;
+  width: 32px;
+  padding: 0;
+}
+
+.cn-sidebar-action {
+  flex: none;
+  border-color: var(--cn-glass-rim);
+  background-color: color-mix(in srgb, var(--cn-text) 6%, transparent);
+}
+
+.cn-sidebar-action.is-primary {
+  border-color: color-mix(in srgb, var(--cn-accent) 43%, var(--cn-glass-rim));
+  background-color: color-mix(in srgb, var(--cn-accent) 21%, transparent);
+}
+
+.cn-sidebar :is(.cn-sidebar-icon, .cn-sidebar-action, .cn-sidebar-switch button, .cn-sidebar-link):hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--cn-accent) 23%, transparent);
+}
+
+.cn-sidebar button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.cn-sidebar-switch,
+.cn-sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 3px;
+  border: 1px solid var(--cn-glass-rim);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--cn-text) 5%, transparent);
+}
+
+.cn-sidebar-switch button {
+  flex: 1;
+  min-height: 29px;
+  color: var(--cn-muted);
+}
+
+.cn-sidebar-switch button[aria-pressed='true'] {
+  border-color: var(--cn-glass-rim);
+  background: var(--cn-glass-highlight);
+  color: var(--cn-text);
+}
+
+.cn-sidebar-search {
+  gap: 8px;
+  padding: 2px 10px;
+  color: var(--cn-muted);
+}
+
+.cn-sidebar .cn-sidebar-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  outline-offset: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--cn-text);
+  font: inherit;
+}
+
+.cn-sidebar-search:focus-within {
+  border-color: color-mix(in srgb, var(--cn-accent) 72%, var(--cn-glass-rim));
+  box-shadow: 0 0 0 2px var(--cn-accent-soft);
+}
+
+.cn-sidebar .cn-sidebar-search input:focus-visible {
+  outline: none;
+}
+
+.cn-sidebar-content {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-height: 48px;
+  max-height: min(56dvh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.cn-sidebar-group h3 {
+  margin: 9px 7px 4px;
+  color: var(--cn-muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.cn-sidebar-node,
+.cn-sidebar-media-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 5px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--cn-text);
+  font: inherit;
+  text-align: left;
+}
+
+.cn-sidebar-node {
+  background: transparent;
+  cursor: pointer;
+}
+
+.cn-sidebar-node:hover:not(:disabled),
+.cn-sidebar-node.is-selected {
+  border-color: var(--cn-glass-rim);
+  background: color-mix(in srgb, var(--cn-accent) 15%, transparent);
+}
+
+.cn-sidebar-node > strong,
+.cn-sidebar-media-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cn-sidebar-media-info {
+  display: grid;
+  gap: 3px;
+}
+
+.cn-sidebar-media-info :is(strong, small),
+.cn-sidebar-node > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cn-sidebar-media-info strong,
+.cn-sidebar-node > strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.cn-sidebar-media-info small {
+  color: var(--cn-muted);
+  font-size: 11px;
+}
+
+.cn-sidebar-node-icon,
+.cn-sidebar-media-preview {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 31px;
+  height: 31px;
+  overflow: hidden;
+  border: 1px solid var(--cn-glass-rim);
+  border-radius: 9px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--cn-text) 9%, transparent);
+  color: var(--cn-muted);
+}
+
+.cn-sidebar-media-preview {
+  width: 55px;
+  height: 41px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cn-sidebar-media-preview :is(img, video) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.cn-sidebar-media-preview [hidden] { display: none; }
+
+.cn-sidebar-media-row {
+  border-color: var(--cn-glass-rim);
+  background: color-mix(in srgb, var(--cn-text) 4%, transparent);
+}
+
+.cn-sidebar-message {
+  margin: 0;
+  padding: 12px 6px;
+  color: var(--cn-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.cn-sidebar-message p {
+  margin: 0 0 8px;
+}
+
+.cn-sidebar-more {
+  justify-self: center;
+  margin: 5px 0;
+}
+
+/* ---------- 左下：小地图 ---------- */
+
+.cn-flow .cn-minimap {
+  --cn-glass-radius: 16px;
+  bottom: 76px;
+  left: calc(var(--cn-side-left) + var(--cn-side-width) + 12px);
+  z-index: 18;
+  margin: 0;
+  overflow: hidden;
+}
+
+.cn-minimap > svg {
+  display: block;
+}
+
+/* ---------- 右键 / 添加节点菜单 ---------- */
+
+.cn-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 218px;
+  max-height: 70vh;
+  overflow: auto;
+  padding: 5px;
+}
+
+.cn-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cn-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cn-menu-item:hover:not(:disabled) {
+  background: var(--cn-accent);
+  color: #fff;
+}
+
+.cn-menu-item:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.cn-menu-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 17px;
+  color: currentColor;
+  opacity: 0.8;
+}
+
+.cn-menu-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cn-menu-item .cn-menu-hint {
+  margin-left: auto;
+  color: var(--cn-dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.cn-menu-item:hover:not(:disabled) .cn-menu-hint {
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.cn-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--cn-pill-border);
+}
+
+.cn-menu-label {
+  padding: 6px 9px 3px;
+  color: var(--cn-dim);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* ---------- 连线中点：断开按钮 ---------- */
+
+.cn-edge-cut {
+  --cn-glass-radius: 50%;
+  position: fixed;
+  z-index: 2600;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--cn-danger);
+  font-size: 12px;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+}
+
+.cn-edge-cut:hover {
+  background: var(--cn-danger);
+  color: #fff;
+}
+
+/* ---------- 分组框 ---------- */
+
+.cn3-group {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding-top: 24px;
+  box-sizing: border-box;
+}
+
+.cn3-group-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 22px;
+  color: var(--cn-muted);
+  font-size: 12.5px;
+  cursor: text;
+}
+
+.cn3-group-head:hover {
+  color: var(--cn-text);
+}
+
+.cn3-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cn3-group-count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cn-text) 9%, transparent);
+  color: var(--cn-dim);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cn3-group-surface {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1px dashed color-mix(in srgb, var(--cn-text) 20%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cn-text) 2.5%, transparent);
+  transition: border-color 130ms ease, background 130ms ease;
+}
+
+.cn3-group:hover .cn3-group-surface {
+  border-color: color-mix(in srgb, var(--cn-text) 32%, transparent);
+  background: color-mix(in srgb, var(--cn-text) 4%, transparent);
+}
+
+.cn3-group-actions {
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+
+.cn3-group:hover .cn3-group-actions {
+  opacity: 1;
+}
+
+.cn3-group-actions button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cn-dim);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.cn3-group-actions button:hover {
+  background: color-mix(in srgb, var(--cn-text) 13%, transparent);
+  color: var(--cn-text);
+}
+
+.cn3-group-corner {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 1px solid var(--cn-accent);
+  border-radius: 2px;
+  background: var(--cn-node-bg);
+  opacity: 0;
+  touch-action: none;
+  transition: opacity 130ms ease;
+}
+
+.cn3-group:hover .cn3-group-corner {
+  opacity: 1;
+}
+
+.cn3-group-corner.topLeft {
+  top: 19px;
+  left: -4px;
+  cursor: nwse-resize;
+}
+
+.cn3-group-corner.topRight {
+  top: 19px;
+  right: -4px;
+  cursor: nesw-resize;
+}
+
+.cn3-group-corner.bottomLeft {
+  bottom: -4px;
+  left: -4px;
+  cursor: nesw-resize;
+}
+
+.cn3-group-corner.bottomRight {
+  right: -4px;
+  bottom: -4px;
+  cursor: nwse-resize;
+}
+
+/* ---------- 大图预览 ---------- */
+
+.cn-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: rgba(0, 0, 0, 0.86);
+  cursor: zoom-out;
+  backdrop-filter: blur(8px);
+}
+
+.cn-preview img,
+.cn-preview video {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+/* ---------- 底部 AI 对话 ---------- */
+
+.cn-ai-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  z-index: 60;
+  width: min(440px, calc(100vw - 24px));
+  height: min(520px, calc(100dvh - 94px));
+  transform-origin: calc(100% - 24px) bottom;
+}
+
+.cn-ai-pop-enter-active {
+  transition: transform 300ms cubic-bezier(0.2, 0.85, 0.3, 1), opacity 200ms ease-out;
+}
+
+.cn-ai-pop-leave-active {
+  transition: transform 190ms ease-in, opacity 150ms ease-in;
+  pointer-events: none;
+}
+
+.cn-ai-pop-enter-from,
+.cn-ai-pop-leave-to {
+  transform: translateY(12px) scale(0.35, 0.18);
+  opacity: 0;
+}
+
+/* ==================== 画布浮层动效 ====================
+   右键菜单、画布切换、缩放、节点浮层、运镜 / 提示词库弹窗共用。
+   打开时轻微下落 + 淡入，遮罩单独淡入；悬停高亮统一走 120ms 过渡，
+   避免这些浮层「啪」地出现、指针扫过又没有反馈。 */
+@keyframes cnPopIn {
+  from {
+    opacity: 0;
+    scale: 0.79;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes cnMaskIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cnDialogIn {
+  from {
+    opacity: 0;
+    scale: 0.85;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes cnNodeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.cnPopover,
+.cn3-audio-pop,
+.cnp-pop,
+.qps-at,
+.zoomPopover,
+.cn3-swatches {
+  animation: cnPopIn 250ms cubic-bezier(0.2, 0.85, 0.3, 1) backwards;
+  transform-origin: top center;
+}
+
+.zoomPopover, .cnp-model-pop, .cnp-settings-pop {
+  transform-origin: bottom right;
+}
+
+.cn-glass-pop-enter-active {
+  transition: transform 270ms cubic-bezier(0.2, 0.85, 0.3, 1), opacity 170ms ease-out;
+}
+
+.cn-glass-pop-leave-active {
+  transition: transform 170ms ease-in, opacity 145ms ease-in;
+  pointer-events: none;
+}
+
+.cn-glass-pop-enter-to,
+.cn-glass-pop-leave-from {
+  transform: scale(1);
+  opacity: 1;
+}
+
+.cn-glass-pop-enter-from,
+.cn-glass-pop-leave-to {
+  opacity: 0;
+  transform: scale(0.3, 0.15);
+}
+
+.cnm-mask,
+.cnp-lib-mask,
+.cn3-search-mask {
+  animation: cnMaskIn 150ms ease-out;
+}
+
+.cnm-dialog,
+.cnp-lib-dialog,
+.cnp-lib.is-expanded,
+.cn3-workflow-dialog,
+.cn3-search {
+  animation: cnDialogIn 280ms cubic-bezier(0.2, 0.85, 0.3, 1) backwards;
+}
+
+.nodeMenu button,
+.cnPopover button,
+.cn3-audio-pop button,
+.zoomPopover button,
+.toolButton {
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms ease,
+    border-color 120ms ease;
+}
+
+.nodeMenu button:hover:not(:disabled),
+.cnPopover button:hover:not(:disabled),
+.cn3-audio-pop button:hover:not(:disabled),
+.zoomPopover button:hover:not(:disabled) {
+  transform: translateX(2px);
+}
+
+.toolButton:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.toolButton:active:not(:disabled) {
+  transform: translateY(0) scale(0.96);
+}
+
+@media (max-width: 620px) {
+  .cn-shell { --cn-side-left: 9px; --cn-side-width: 58px; --cn-side-top: 60px; }
+  .cn-sidebar { gap: 6px; }
+  .cn-sidebar-rail { --cn-glass-radius: 21px; padding: 4px; }
+  .cn-sidebar-tab { min-height: 51px; border-radius: 16px; font-size: 10px; }
+  .cn-sidebar-panel { padding: 8px; }
+  .cn-sidebar-footer { flex-wrap: wrap; }
+  .cn-sidebar-media-preview { width: 43px; height: 35px; }
+  .cn-overlay-tl { top: 9px; left: 9px; gap: 5px; }
+  .cn-overlay-tr { top: 9px; right: 9px; }
+  .cn-overlay-bc { bottom: 10px; gap: 5px; align-items: center; }
+  .cn-overlay-br { right: 9px; bottom: 66px; }
+  .agentButton { width: 39px; height: 39px; }
+  .cn-ai-popover { right: 50%; translate: 50% 0; transform-origin: calc(100% - 28px) bottom; }
+}
+
+@media (max-width: 420px) {
+  .cn-overlay-bc { gap: 4px; }
+  .cn-sidebar .cn-sidebar-action { padding-inline: 5px; }
+}
+
+/* Keep the short open/close animations even when the operating system asks for
+   reduced motion. The product uses these transitions to show where a menu,
+   node dialog or glass panel came from; removing them made every panel look
+   like it had been switched off. Long looping effects remain optional. */
+
+/* 文件导入 / 大文档解析时的加载提示 */
+.cn-import-loading {
+  position: absolute;
+  left: 50%;
+  bottom: 82px;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(520px, calc(100% - 48px));
+  padding: 10px 16px;
+  border-radius: 999px;
+  color: var(--cn-text);
+  font-size: 12.5px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.cn-import-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--cn-text) 20%, transparent);
+  border-top-color: var(--cn-accent);
+  border-radius: 50%;
+  animation: cnImportSpin 0.75s linear infinite;
+}
+
+@keyframes cnImportSpin {
+  to { transform: rotate(360deg); }
+}

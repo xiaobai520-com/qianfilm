@@ -1,0 +1,272 @@
+{
+	// #ifdef MP-WEIXIN
+	"entryPagePath": "pages/index/index",
+	// #endif
+	"pages": [
+		{
+			"path": "pages/login/login",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/legal/legal",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		}
+		// #ifndef MP-WEIXIN
+		,
+		{
+			"path": "pages/create/create",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0A0A0A",
+				"navigationBarTextStyle": "white"
+			}
+		},
+		{
+			"path": "pages/catalog/catalog",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A"
+			}
+		},
+		{
+			"path": "pages/drama/drama",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A"
+			}
+		},
+		{
+			"path": "pages/storyboard/storyboard",
+			"style": {
+				"navigationStyle": "custom",
+				// 这里的底色只在首帧（页面样式还没生效）时露一下，
+				// 真正的主题色由页面里的 t.screen 给。默认跟浅色主题一致，
+				// 免得浅色用户每次进页面都闪一下黑。
+				"backgroundColor": "#0B111A",
+				"animationType": "slide-in-right",
+				"animationDuration": 280,
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/player/player",
+			"style": {
+				"navigationStyle": "custom",
+				// 播放页上半屏永远是深色剧照，这里保持深色，闪也不明显
+				"backgroundColor": "#0B1118",
+				"animationType": "fade-in",
+				"animationDuration": 320,
+				"navigationBarTextStyle": "white"
+			}
+		},
+		{
+			"path": "pages/jobs/jobs",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/recycle/recycle",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/billing/billing",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/orders/orders",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/profile/profile",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		{
+			"path": "pages/settings/settings",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		}
+		// #endif
+		,
+		{
+			"path": "pages/index/index",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		}
+	],
+	// #ifdef MP-WEIXIN
+	// 小程序主包只保留首页 / 登录 / 协议；其余页面按目录拆成独立分包。
+	// root 继续使用 pages/<name>，所以页面路由不需要改，仍是 pages/<name>/<name>。
+	"subPackages": [
+		{
+			"root": "pages/create",
+			"pages": [
+				{
+					"path": "create",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0A0A0A",
+						"navigationBarTextStyle": "white"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/catalog",
+			"pages": [
+				{
+					"path": "catalog",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/storyboard",
+			"pages": [
+				{
+					"path": "storyboard",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/player",
+			"pages": [
+				{
+					"path": "player",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B1118",
+						"navigationBarTextStyle": "white"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/jobs",
+			"pages": [
+				{
+					"path": "jobs",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/recycle",
+			"pages": [
+				{
+					"path": "recycle",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/billing",
+			"pages": [
+				{
+					"path": "billing",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/orders",
+			"pages": [
+				{
+					"path": "orders",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/profile",
+			"pages": [
+				{
+					"path": "profile",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		},
+		{
+			"root": "pages/settings",
+			"pages": [
+				{
+					"path": "settings",
+					"style": {
+						"navigationStyle": "custom",
+						"backgroundColor": "#0B111A",
+						"navigationBarTextStyle": "black"
+					}
+				}
+			]
+		}
+	],
+	// #endif
+	"globalStyle": {
+		"navigationStyle": "custom",
+		"navigationBarTextStyle": "white",
+		"navigationBarTitleText": "千影",
+		"navigationBarBackgroundColor": "#0B111A",
+		"backgroundColor": "#0B111A"
+	},
+	"uniIdRouter": {}
+}

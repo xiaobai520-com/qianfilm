@@ -1,0 +1,170 @@
+<template>
+	<view class="verification-mask">
+		<view class="verification-card" :style="{ width: cardWidth + 'px' }">
+			<view class="verification-header">
+				<text class="verification-title">{{ english ? 'Verification' : '滑块验证' }}</text>
+				<text class="verification-link" @click="emit('close')">{{ english ? 'Cancel' : '取消' }}</text>
+			</view>
+			<text class="verification-help">{{ english ? 'Drag the slider to the gap and release to send.' : '拖动滑块对准缺口，松手直接发送验证码。' }}</text>
+			<view v-if="puzzle != null" class="verification-puzzle" :style="{ width: imageWidth + 'px', height: imageHeight + 'px' }">
+				<image class="verification-image" :src="puzzle!.image" mode="scaleToFill" />
+				<image class="verification-piece" :src="puzzle!.piece" mode="scaleToFill" :style="pieceStyle" />
+			</view>
+			<movable-area v-if="puzzle != null" class="verification-track" :style="{ width: imageWidth + 'px' }">
+				<view class="verification-fill" :style="{ width: (progress * 100) + '%' }"></view>
+				<movable-view class="verification-handle" direction="horizontal" :x="thumbX" :inertia="false"
+					:out-of-bounds="false" :damping="100" @change="onThumbChange" @touchend="onThumbEnd">
+					<text class="verification-handle-t">››</text>
+				</movable-view>
+			</movable-area>
+			<text v-if="error.length > 0" class="verification-error">{{ error }}</text>
+			<text v-else-if="loading" class="verification-help">{{ english ? 'Loading puzzle…' : '正在加载验证图片…' }}</text>
+			<view class="verification-actions verification-actions-single">
+				<button class="verification-button retry" :disabled="loading" @click="loadPuzzle">{{ english ? 'New puzzle' : '换一张' }}</button>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+	import { fetchSmsChallenge } from '@/api/auth.uts'
+	import type { SmsChallenge, SmsChallengeAnswer } from '@/api/auth.uts'
+	import { errorMessage } from '@/common/http.uts'
+	import { WIN_W } from '@/common/layout.uts'
+
+	const props = defineProps<{ phone : string, flow : string, english : boolean }>()
+	const emit = defineEmits<{
+		(e : 'close') : void
+		(e : 'verify', answer : SmsChallengeAnswer) : void
+	}>()
+	const imageWidth = Math.min(320, WIN_W - 64)
+	const scale = imageWidth / 320
+	const imageHeight = 126 * scale
+	const cardWidth = imageWidth + 32
+	const offset = ref(0)
+	// 与网页端一致：46px 高的轨道 + 46px 金色拖动块。
+	// movable-view 直接给出手指在轨道内的 x，不需要查 DOM 坐标，也没有原生 slider
+	// 「受控 value 和手指抢位置」的问题。
+	const thumbX = ref(0)
+	const puzzle = ref<SmsChallenge | null>(null)
+	const loading = ref(false)
+	const error = ref('')
+	let mounted = true
+
+	const pieceStyle = computed(() => ({
+		left: (offset.value * scale) + 'px',
+		top: ((puzzle.value?.top ?? 0) * scale) + 'px',
+		width: (44 * scale) + 'px', height: (44 * scale) + 'px'
+	}))
+
+	const progress = computed(() : number => {
+		let value : number = offset.value / 276
+		if (value < 0) { value = 0 }
+		if (value > 1) { value = 1 }
+		return value
+	})
+
+	function loadPuzzle() : void {
+		loading.value = true
+		puzzle.value = null
+		offset.value = 0
+		thumbX.value = 0
+		error.value = ''
+		fetchSmsChallenge(props.phone, props.flow).then((result) => {
+			if (!mounted) { return }
+			if (result.id.length > 0 && result.image.length > 0 && result.piece.length > 0) {
+				puzzle.value = result
+			} else {
+				error.value = props.english ? 'Could not load the puzzle' : '验证图片加载失败'
+			}
+		}).catch((err : any) => {
+			if (mounted) { error.value = errorMessage(err) }
+		}).finally(() => {
+			if (mounted) { loading.value = false }
+		})
+	}
+
+	function onThumbChange(event : any) : void {
+		const x : number = event.detail.x
+		const travel : number = Math.max(1, imageWidth - 46)
+		let ratio : number = x / travel
+		if (ratio < 0) { ratio = 0 }
+		if (ratio > 1) { ratio = 1 }
+		offset.value = Math.round(ratio * 276)
+		thumbX.value = x
+	}
+
+	function verify() : void {
+		const challenge = puzzle.value
+		if (challenge != null && offset.value > 0) {
+			emit('verify', { id: challenge.id, offset: offset.value } as SmsChallengeAnswer)
+		}
+	}
+
+	function onThumbEnd() : void {
+		if (loading.value || puzzle.value == null || offset.value <= 0) { return }
+		verify()
+	}
+
+	onMounted(loadPuzzle)
+	onBeforeUnmount(() => { mounted = false })
+</script>
+
+<style>
+	.verification-mask {
+		position: fixed;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 100;
+		align-items: center;
+		justify-content: center;
+		background-color: rgba(16, 25, 35, 0.62);
+	}
+	.verification-card { padding: 20px; border-radius: 16px; background-color: #FFFFFF; border: 1px solid rgba(17, 24, 39, 0.08); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+	.verification-header, .verification-actions { flex-direction: row; align-items: center; justify-content: space-between; }
+	.verification-actions-single { justify-content: flex-end; }
+	.verification-title { color: #16232E; font-size: 18px; font-weight: 600; }
+	.verification-link { color: #264F74; font-size: 13px; padding: 6px 0 6px 6px; }
+	.verification-help, .verification-error { margin: 8px 0; color: #4B5565; font-size: 13px; }
+	.verification-error { color: #914D4D; }
+	.verification-puzzle { position: relative; border-radius: 10px; overflow: hidden; background-color: #EEF1F4; border: 1px solid rgba(17, 24, 39, 0.08); }
+	.verification-image { width: 100%; height: 100%; }
+	.verification-piece { position: absolute; }
+	.verification-track {
+		position: relative;
+		height: 46px;
+		margin-top: 14px;
+		margin-bottom: 6px;
+		overflow: hidden;
+		border-radius: 10px;
+		border: 1px solid rgba(38, 79, 116, 0.18);
+		background-color: #E6EDF0;
+	}
+	.verification-fill {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		background-color: rgba(224, 138, 88, 0.28);
+	}
+	.verification-handle {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 46px;
+		height: 46px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 9px;
+		background-color: #E08A58;
+		background-image: linear-gradient(180deg, #FFD7A3 0%, #E08A58 58%, #CF6B40 100%);
+		box-shadow: 0 5px 16px rgba(207, 107, 64, 0.35);
+	}
+	.verification-handle-t { color: #2A180B; font-size: 20px; font-weight: bold; line-height: 22px; }
+	.verification-button { margin: 0; padding: 0 14px; min-height: 42px; border-radius: 12px; font-size: 13px; }
+	.retry { background-color: #F1F3F5; color: #374151; border: 1px solid rgba(17, 24, 39, 0.10); }
+	.confirm { background-color: #264F74; color: #FFFFFF; font-weight: 500; }
+</style>

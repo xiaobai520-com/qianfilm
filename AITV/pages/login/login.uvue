@@ -1,0 +1,606 @@
+<template>
+	<view class="login-screen" :class="isDark ? 'login-screen-dark' : ''">
+		<scroll-view class="login-scroll" :scroll-y="true" :show-scrollbar="false">
+			<view class="login-content" :style="{ minHeight: windowHeight + 'px' }">
+				<view class="lg-top" :style="{ paddingTop: (sbh + 22) + 'px' }">
+					<view v-if="canGoBack" class="lg-back" aria-role="button" :aria-label="english ? 'Go back' : '返回'" @click="goBack">
+						<text class="lg-back-t">‹</text>
+					</view>
+					<text class="lg-brand">QianFilm</text>
+					<text class="lg-brand-sub">{{ english ? 'Turn ideas into film' : '把想法拍成片' }}</text>
+				</view>
+
+				<view class="lg-head">
+					<view class="lg-head-row">
+						<text class="lg-title">{{ (linkMode || mode === 'register') ? headingTitle : (english ? 'Welcome back' : '欢迎回来') }}</text>
+						<text v-if="canRegister && !linkMode && mode !== 'register'" class="lg-register" @click="switchMode('register')">{{ english ? 'Sign up' : '注册' }}</text>
+						<text v-else-if="mode === 'register'" class="lg-register" @click="switchMode('sms')">{{ english ? 'Back to sign in' : '返回登录' }}</text>
+					</view>
+					<text class="lg-sub">{{ (linkMode || mode === 'register') ? headingNote : (english ? 'Sign in to sync your works, assets and credits.' : '登录后同步你的作品、资产与创作点。') }}</text>
+				</view>
+
+				<view v-if="mode !== 'register'" class="lg-tabs">
+					<button class="lg-tab" :class="mode === 'sms' ? 'lg-tab-on' : ''" :disabled="busy || sending || verifying"
+						@click="switchMode('sms')"><text class="lg-tab-t" :class="mode === 'sms' ? 'lg-tab-t-on' : ''">{{ english ? 'Code login' : '验证码登录' }}</text></button>
+					<button class="lg-tab" :class="mode === 'password' ? 'lg-tab-on' : ''" :disabled="busy || sending || verifying"
+						@click="switchMode('password')"><text class="lg-tab-t" :class="mode === 'password' ? 'lg-tab-t-on' : ''">{{ english ? 'Password' : '密码登录' }}</text></button>
+				</view>
+
+				<view class="lg-field">
+					<text class="lg-prefix">+86</text>
+					<view class="lg-div"></view>
+					<input class="lg-input" v-model="phone" type="number" :maxlength="11" :disabled="sending || busy || verifying"
+						:cursor-spacing="20" :placeholder="english ? '138 0000 0000' : '138 0000 0000'" placeholder-style="color:#6F6F6F" />
+				</view>
+
+				<view v-if="mode !== 'password'" class="lg-field">
+					<input class="lg-input" v-model="code" type="number" :maxlength="6" :disabled="busy || sending || verifying"
+						:cursor-spacing="20" :placeholder="english ? 'Enter 6-digit code' : '请输入 6 位验证码'" placeholder-style="color:#6F6F6F"
+						confirm-type="done" @confirm="submit" />
+					<view class="lg-resend" @click="openVerification">
+						<text class="lg-resend-t" :class="countdown > 0 || sending ? 'lg-resend-wait' : ''">{{ resendLabel }}</text>
+					</view>
+				</view>
+				<view v-if="mode === 'password'" class="lg-field">
+					<input class="lg-input" v-model="password" :password="true" :maxlength="128" :disabled="busy || sending"
+						:cursor-spacing="20" :placeholder="english ? 'Bonnie password' : '请输入 Bonnie 密码'" placeholder-style="color:#6F6F6F"
+						confirm-type="done" @confirm="submit" />
+				</view>
+				<view v-if="mode === 'register'" class="lg-field">
+					<input class="lg-input" v-model="displayName" :maxlength="40" :disabled="busy || sending"
+						:cursor-spacing="20" :placeholder="english ? 'Nickname (optional)' : '昵称（选填）'" placeholder-style="color:#6F6F6F" />
+				</view>
+
+				<view v-if="!linkMode" class="lg-consent" @click="agreed = !agreed">
+					<view class="lg-check" :class="agreed ? 'lg-check-on' : ''">
+						<text v-if="agreed" class="lg-check-t">✓</text>
+					</view>
+					<text class="lg-consent-t">{{ english ? 'I agree to' : '我已阅读并同意' }}</text>
+					<text class="lg-legal" @click.stop="openLegal('user-agreement')">{{ english ? ' User Agreement ' : '《用户协议》' }}</text>
+					<text class="lg-consent-t">{{ english ? 'and' : '与' }}</text>
+					<text class="lg-legal" @click.stop="openLegal('privacy-agreement')">{{ english ? ' Privacy Agreement' : '《隐私协议》' }}</text>
+				</view>
+
+				<button class="lg-submit" :class="submitDisabled ? 'lg-submit-wait' : ''" :disabled="submitDisabled"
+					hover-class="login-press" @click="submit">
+					<text class="lg-submit-t">{{ submitLabel }}</text>
+				</button>
+
+				<text v-if="error.length > 0" class="lg-error">{{ error }}</text>
+				<view v-else-if="authStore.authState.ready && !bonnieReady" class="lg-service">
+					<text class="lg-error">{{ english ? 'Bonnie login is currently unavailable' : 'Bonnie 登录暂不可用' }}</text>
+					<text class="lg-legal" @click="retrySession">{{ english ? 'Retry' : '重试' }}</text>
+				</view>
+
+				
+			</view>
+		</scroll-view>
+		<SmsVerification v-if="verifying" :phone="phone.trim()" :flow="mode === 'register' ? 'phone' : 'bonnie'" :english="english"
+			@close="verifying = false" @verify="sendCode" />
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref, watch } from 'vue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, TAB_GAP, WIN_W, WIN_H } from '@/common/layout.uts'
+	import { themeOf } from '@/common/theme.uts'
+	import * as authStore from '@/stores/auth.uts'
+	import { sendRegistrationCode, sendBonniePhoneCode } from '@/api/auth.uts'
+	import type { SmsChallengeAnswer } from '@/api/auth.uts'
+	import { errorMessage } from '@/common/http.uts'
+	import SmsVerification from '@/components/SmsVerification.uvue'
+
+	const sbh : number = SBH
+	const tabGap : number = TAB_GAP
+	const windowHeight : number = WIN_H
+	const isDark = computed(() : boolean => appState.dark)
+	const theme = computed(() : ThemeTokens => themeOf(appState.dark))
+	const mode = ref('sms')
+	const linkMode = ref(false)
+	const bonnieReady = computed(() : boolean => authStore.authState.ready && authStore.authState.bonnieApiEnabled)
+	const heroHeight = computed(() : number => {
+		const formSpace = mode.value === 'register' ? 390 : 380
+		return Math.round(Math.min(WIN_W * 4 / 3, WIN_H * 0.66, Math.max(WIN_H * 0.36, WIN_H - formSpace)))
+	})
+	const english = computed(() : boolean => appState.lang === 'en')
+	const canRegister = computed(() : boolean => bonnieReady.value && authStore.authState.registrationEnabled)
+	const canGoBack = ref(false)
+	const sharedWork = ref('')
+	const returnToMine = ref(false)
+	const phone = ref('')
+	const code = ref('')
+	const password = ref('')
+	const displayName = ref('')
+	const sentPhone = ref('')
+	const agreed = ref(false)
+	const error = ref('')
+	const sending = ref(false)
+	const verifying = ref(false)
+	const busy = ref(false)
+	const countdown = ref(0)
+	const legacyLinkRequired = ref(false)
+	let timer = 0
+	let unloaded = false
+	let operationId = ''
+
+	const codeSent = computed(() : boolean => sentPhone.value.length > 0 && sentPhone.value === phone.value.trim())
+	const validPhone = computed(() : boolean => /^1[3-9][0-9]{9}$/.test(phone.value.trim()))
+	const validCode = computed(() : boolean => /^[0-9]{6}$/.test(code.value.trim()))
+	const headingTitle = computed(() : string => {
+		if (linkMode.value) { return english.value ? 'Link your Bonnie account' : '关联 Bonnie 账号' }
+		if (mode.value === 'register') { return english.value ? 'Create an account' : '注册账号' }
+		return english.value ? 'Sign in with Bonnie' : '使用 Bonnie 账号登录'
+	})
+	const headingNote = computed(() : string => {
+		if (linkMode.value) {
+			return english.value ? 'Verify your Bonnie phone number to link it to your current QianFilm account.' : '验证 Bonnie 手机号后，关联当前千影账号。'
+		}
+		if (mode.value === 'register') {
+			return english.value ? 'Your phone number will create or link a Bonnie account.' : '注册时会自动创建或关联 Bonnie 账号。'
+		}
+		if (mode.value === 'sms' && codeSent.value && legacyLinkRequired.value) {
+			return english.value ? 'This phone number matches an existing QianFilm account. Verifying it will link and sign in to that account.' : '该手机号下已有千影账号。验证后将关联 Bonnie 并登录原账号。'
+		}
+		return ''
+	})
+	const resendLabel = computed(() : string => {
+		if (countdown.value > 0) { return countdown.value + (english.value ? 's' : ' 秒') }
+		if (sending.value) { return english.value ? 'Sending…' : '正在发送…' }
+		return codeSent.value ? (english.value ? 'Resend' : '重新获取') : (english.value ? 'Get code' : '获取验证码')
+	})
+	const submitDisabled = computed(() : boolean => busy.value || sending.value || verifying.value || !bonnieReady.value || !validPhone.value ||
+		(mode.value === 'password' ? password.value.length === 0 : !validCode.value))
+	const submitLabel = computed(() : string => {
+		if (busy.value) { return english.value ? 'Please wait…' : '正在处理…' }
+		if (linkMode.value) { return english.value ? 'Link Bonnie account' : '关联 Bonnie 账号' }
+		if (mode.value === 'register') { return english.value ? 'Sign up' : '注册并登录' }
+		return english.value ? 'Sign in' : '登录'
+	})
+
+	watch(phone, () => {
+		code.value = ''
+		error.value = ''
+		operationId = ''
+	})
+	watch(code, () => { operationId = '' })
+
+	function switchMode(next : string) : void {
+		if (busy.value || sending.value || verifying.value || mode.value === next) { return }
+		if (next === 'register' && (!canRegister.value || linkMode.value)) { return }
+		if (next === 'register' || mode.value === 'register') {
+			sentPhone.value = ''
+			code.value = ''
+			legacyLinkRequired.value = false
+		}
+		error.value = ''
+		password.value = ''
+		mode.value = next
+	}
+
+	function stopCountdown() : void {
+		if (timer !== 0) { clearInterval(timer) }
+		timer = 0
+	}
+
+	function readyToVerify() : boolean {
+		if (!bonnieReady.value) { return false }
+		if (!validPhone.value) {
+			error.value = english.value ? 'Enter a valid 11-digit phone number' : '请输入正确的 11 位手机号'
+			return false
+		}
+		return linkMode.value || requireConsent()
+	}
+
+	function requireConsent() : boolean {
+		if (agreed.value) { return true }
+		error.value = english.value ? 'Please agree to the User Agreement and Privacy Agreement' : '请先阅读并同意《用户协议》和《隐私协议》'
+		return false
+	}
+
+	function openVerification() : void {
+		if (sending.value || busy.value || verifying.value || countdown.value > 0 || !readyToVerify()) { return }
+		error.value = ''
+		verifying.value = true
+	}
+
+	function sendCode(answer : SmsChallengeAnswer) : void {
+		verifying.value = false
+		if (sending.value || busy.value || countdown.value > 0 || !readyToVerify()) { return }
+		const number : string = phone.value.trim()
+		sending.value = true
+		error.value = ''
+		const request = mode.value === 'register' ? sendRegistrationCode(number, answer) : sendBonniePhoneCode(number, answer)
+		request.then((result) => {
+			if (unloaded) { return }
+			if (!result.ok) {
+				error.value = english.value ? 'The code could not be sent' : '验证码发送失败，请重试'
+				return
+			}
+			sentPhone.value = number
+			code.value = ''
+			operationId = ''
+			legacyLinkRequired.value = result.legacyLinkRequired
+			stopCountdown()
+			countdown.value = result.retryAfter > 0 ? result.retryAfter : 60
+			const retryAt = Date.now() + countdown.value * 1000
+			timer = setInterval(() => {
+				countdown.value = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000))
+				if (countdown.value === 0) { stopCountdown() }
+			}, 1000)
+		}).catch((err : any) => {
+			error.value = errorMessage(err)
+		}).finally(() => { sending.value = false })
+	}
+
+	function submit() : void {
+		if (submitDisabled.value || !readyToVerify()) { return }
+		const number = phone.value.trim()
+		if (mode.value === 'password') {
+			if (linkMode.value) { finishLink(number, '', password.value, '') }
+			else { finishSignIn(authStore.loginWithBonnie(number, '', password.value, '')) }
+			return
+		}
+		const verification : string = code.value.trim()
+		if (operationId.length === 0) {
+			operationId = 'mini-' + Date.now().toString() + '-' + Math.random().toString().slice(2)
+		}
+		if (linkMode.value) {
+			finishLink(number, verification, '', operationId)
+		} else if (mode.value === 'register') {
+			finishSignIn(authStore.registerWithPhone(number, verification, displayName.value.trim(), '', operationId))
+		} else {
+			finishSignIn(authStore.loginWithBonnie(number, verification, '', operationId))
+		}
+	}
+
+	function finishLink(number : string, verification : string, secret : string, id : string) : void {
+		busy.value = true
+		error.value = ''
+		authStore.linkBonnie(number, verification, secret, id).then(() => {
+			if (unloaded) { return }
+			uni.showToast({ title: english.value ? 'Bonnie account linked' : 'Bonnie 账号已关联', icon: 'none' })
+			uni.navigateBack({ delta: 1, fail: () => { uni.redirectTo({ url: '/pages/settings/settings' }) } })
+		}).catch((err : any) => {
+			if (!unloaded) { error.value = errorMessage(err) }
+		}).finally(() => { busy.value = false })
+	}
+
+	function retrySession() : void {
+		if (busy.value) { return }
+		busy.value = true
+		authStore.refreshUser().finally(() => { busy.value = false })
+	}
+
+	
+
+	function finishSignIn(request : Promise<boolean>) : void {
+		busy.value = true
+		error.value = ''
+		request.then((ok : boolean) => {
+			if (unloaded) { return }
+			if (ok) {
+				goHome()
+				return
+			}
+			const message = authStore.authState.lastError
+			error.value = message.length > 0 ? message : (english.value ? 'Sign-in failed. Try again.' : '登录失败，请重试')
+		}).finally(() => { busy.value = false })
+	}
+
+	function openLegal(slug : string) : void {
+		uni.navigateTo({ url: '/pages/legal/legal?slug=' + slug })
+	}
+
+	function goHome() : void {
+		const url : string = sharedWork.value.length > 0
+			? '/pages/player/player?work=' + encodeURIComponent(sharedWork.value)
+			: (returnToMine.value ? '/pages/index/index?tab=3' : '/pages/index/index')
+		// #ifdef MP-WEIXIN
+		authStore.finishLogin(url)
+		// #endif
+		// #ifndef MP-WEIXIN
+		uni.reLaunch({ url: url })
+		// #endif
+	}
+
+	function goBack() : void {
+		if (linkMode.value) {
+			uni.navigateBack({ delta: 1 })
+			return
+		}
+		// #ifdef MP-WEIXIN
+		const pages = getCurrentPages()
+		const previous = pages.length > 1 ? pages[pages.length - 2].route : ''
+		if (previous !== 'pages/index/index' && previous !== authStore.HOME_PAGE) {
+			uni.reLaunch({ url: authStore.HOME_PAGE })
+			return
+		}
+		// #endif
+		uni.navigateBack({ delta: 1 })
+	}
+
+	onLoad((options : OnLoadOptions) => {
+		// #ifdef MP-WEIXIN
+		canGoBack.value = true
+		// #endif
+		// #ifndef MP-WEIXIN
+		canGoBack.value = getCurrentPages().length > 1
+		// #endif
+		returnToMine.value = options['tab'] === '3'
+		linkMode.value = options['link'] === 'bonnie' && authStore.isLoggedIn()
+		if (linkMode.value) { canGoBack.value = true }
+		const id = options['work']
+		if (id != null && new RegExp('^[A-Za-z0-9_-]{1,64}$').test(id as string)) {
+			sharedWork.value = id as string
+		}
+	})
+
+	onShow(() => {
+		setSystemBar(appState.dark)
+		if (!linkMode.value && authStore.authState.ready && authStore.isLoggedIn()) { goHome() }
+	})
+
+	watch(() : boolean => authStore.authState.ready, (ready : boolean) => {
+		if (ready && !linkMode.value && !busy.value && authStore.isLoggedIn()) { goHome() }
+	})
+	watch(() : boolean => authStore.isLoggedIn(), (loggedIn : boolean) => {
+		if (!loggedIn && linkMode.value) {
+			linkMode.value = false
+			mode.value = 'sms'
+			code.value = ''
+			sentPhone.value = ''
+			password.value = ''
+		}
+	})
+
+	onUnload(() => {
+		// #ifdef MP-WEIXIN
+		authStore.clearLoginDestination()
+		// #endif
+		unloaded = true
+		stopCountdown()
+	})
+</script>
+
+<style>
+	.login-screen { flex: 1; background-color: #EDF1F4; }
+	.login-scroll { flex: 1; height: 0; }
+	.login-content { flex-direction: column; background-color: transparent; }
+	.login-hero { width: 100%; position: relative; flex-shrink: 0; overflow: hidden; background-color: #243746; }
+	.login-art { width: 100%; }
+	.login-back {
+		position: absolute;
+		left: 16px;
+		width: 38px;
+		height: 38px;
+		border-radius: 19px;
+		background-color: rgba(255, 255, 255, 0.82);
+		align-items: center;
+		justify-content: center;
+	}
+	.login-back-icon { width: 17px; height: 17px; }
+	.login-form {
+		flex: 1;
+		margin: -22px 12px 0;
+		padding: 18px 16px 12px;
+		border-top-left-radius: 24px;
+		border-top-right-radius: 24px;
+		background-color: rgba(255, 255, 255, 0.96);
+	}
+	.heading {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 12px;
+	}
+	.heading-title { font-size: 17px; font-weight: bold; color: #241D36; }
+	.heading-line { width: 24px; height: 3px; margin-top: 6px; border-radius: 2px; }
+	.heading-switch { min-height: 36px; padding-left: 8px; justify-content: center; }
+	.heading-note { color: #60596F; font-size: 12px; line-height: 18px; margin-bottom: 10px; }
+	.auth-tabs { flex-direction: row; margin-bottom: 10px; padding: 3px; border-radius: 19px; background-color: #F0EDF6; }
+	.auth-tab { flex: 1; margin: 0; padding: 0 8px; height: 34px; border-radius: 17px; font-size: 13px; color: #60596F; background-color: transparent; }
+	.auth-tab-on { background-color: #FFFFFF; color: #2F56B2; font-weight: bold; }
+	.login-link { font-size: 13px; font-weight: bold; }
+	.field {
+		height: 46px;
+		margin-bottom: 10px;
+		padding: 0 13px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 23px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #E6E1ED;
+		background-color: #FAF9FC;
+	}
+	.phone-prefix { font-size: 13px; font-weight: bold; color: #322A44; }
+	.field-divider { width: 1px; height: 17px; margin: 0 10px; background-color: #E5DEED; }
+	.field-input { flex: 1; min-width: 0; height: 38px; font-size: 14px; color: #241D36; }
+	.resend { min-height: 36px; justify-content: center; margin-left: 8px; }
+	.resend-wait { color: #766F83; }
+	.login-submit {
+		height: 46px;
+		margin: 2px 0 0;
+		padding: 0 12px;
+		border-width: 0;
+		border-radius: 23px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+	.login-submit-wait { opacity: 0.65; }
+	.login-press { opacity: 0.82; }
+	.submit-text { color: #FFFFFF; font-weight: bold; font-size: 15px; }
+	.submit-icon { width: 13px; height: 13px; margin-left: 8px; }
+	.login-error { color: #A33155; font-size: 12px; line-height: 18px; margin-top: 8px; }
+	.service-status { flex-direction: row; align-items: baseline; justify-content: space-between; }
+	.login-consent {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		margin-top: 10px;
+	}
+	.consent-choice { min-height: 34px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+	.consent-check {
+		width: 16px;
+		height: 16px;
+		margin-right: 5px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 4px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #A49AAF;
+	}
+	.consent-checked { border-color: #2E6BFF; background-color: #2E6BFF; }
+	.check-icon { width: 10px; height: 10px; }
+	.consent-text { font-size: 11px; color: #60596F; }
+	.legal-link { font-size: 11px; margin-left: 3px; padding: 6px 0; }
+
+	.login-screen { background-color: #EDF1F4; }
+	.login-content { background-color: transparent; }
+	.login-hero { background-color: #243746; }
+	.login-form { margin: 8px 16px 0; padding: 20px; border-radius: 16px; border: 1px solid rgba(17, 24, 39, 0.08); background-color: #FFFFFF; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); }
+	.heading { margin-bottom: 15px; }
+	.heading-title { font-size: 20px; font-weight: 600; color: #18253D; }
+	.heading-note { color: #50637A; font-size: 13px; line-height: 20px; }
+	.auth-tabs { margin-bottom: 14px; padding: 4px; border-radius: 12px; background-color: #E6EDF0; }
+	.auth-tab { min-height: 42px; height: 42px; border-radius: 10px; font-size: 13px; color: #566B77; }
+	.auth-tab-on { background-color: #D6E5EB; color: #16232E; font-weight: 600; box-shadow: none; }
+	.field { min-height: 50px; height: 50px; margin-bottom: 12px; border-radius: 10px; border-color: rgba(17, 24, 39, 0.10); background-color: #FFFFFF; box-shadow: none; }
+	.phone-prefix { color: #264F74; font-size: 14px; }
+	.field-divider { background-color: #A8BAC7; }
+	.field-input { font-size: 15px; color: #18253D; }
+	.login-submit { min-height: 50px; height: 50px; margin-top: 5px; border-radius: 14px; background-color: #22394E; background-image: none; box-shadow: none; }
+	.submit-text { color: #FFFFFF; font-size: 15px; font-weight: 600; }
+	.login-error { color: #914D4D; font-size: 13px; line-height: 19px; }
+	.consent-text { color: #566B77; font-size: 12px; }
+	.consent-choice { min-height: 40px; }
+	.consent-check { width: 18px; height: 18px; border-radius: 5px; border-color: rgba(23,38,46,0.24); }
+	.consent-checked { border-color: #264F74; background-color: #264F74; }
+	.legal-link { font-size: 12px; }
+	.login-screen-dark { background-color: #0B111A; }
+	.login-screen-dark .login-content { background-color: transparent; }
+	.login-screen-dark .login-hero { background-color: #0B111A; }
+	.login-screen-dark .login-form { background-color: #141D28; border-color: rgba(220, 234, 240, 0.09); box-shadow: none; }
+	.login-screen-dark .heading-title { color: #F1F5F7; }
+	.login-screen-dark .heading-note { color: #93A4AE; }
+	.login-screen-dark .auth-tabs { background-color: #101822; }
+	.login-screen-dark .auth-tab { color: #93A4AE; }
+	.login-screen-dark .auth-tab-on { background-color: #D4E4EA; color: #0F1B23; }
+	.login-screen-dark .field { background-color: #101A24; border-color: rgba(220, 234, 240, 0.12); }
+	.login-screen-dark .phone-prefix, .login-screen-dark .field-input { color: #F1F5F7; }
+	.login-screen-dark .field-divider { background-color: rgba(220, 234, 240, 0.16); }
+	.login-screen-dark .consent-text { color: #93A4AE; }
+	.login-screen-dark .consent-check { border-color: rgba(220,234,240,0.24); }
+	.login-screen-dark .consent-checked { background-color: #4F7C86; border-color: #4F7C86; }
+	.login-screen-dark .legal-link { color: #AECFDC; }
+	.login-head { padding-left: 20px; padding-right: 20px; padding-bottom: 20px; }
+	.login-head-top { min-height: 52px; flex-direction: row; align-items: center; }
+	.login-head .login-back { position: relative; left: 0; width: 44px; height: 44px; margin-right: 12px; border-radius: 14px; background-color: rgba(255,255,255,0.86); border: 1px solid rgba(23,38,46,0.10); }
+	.login-brand { font-size: 30px; line-height: 37px; font-weight: 600; letter-spacing: 0.5px; color: #16232E; }
+	.login-brand-sub { display: block; margin-top: 2px; font-size: 13px; line-height: 19px; color: #566B77; }
+	.login-form { margin: 8px 14px 0; }
+	.login-screen-dark .login-brand { color: #F1F5F7; }
+	.login-screen-dark .login-brand-sub { color: #93A4AE; }
+	.login-screen-dark .login-head .login-back { background-color: rgba(20,29,40,0.86); border-color: rgba(220,234,240,0.12); }
+
+	/* ==================== 登录页（参考稿版式） ==================== */
+	.login-screen { background-color: #0A0A0A !important; background-image: none !important; }
+	.login-content { flex-direction: column; background-color: transparent; padding-left: 20px; padding-right: 20px; }
+	.lg-top { flex-direction: column; }
+	.lg-back {
+		width: 34px;
+		height: 34px;
+		margin-bottom: 12px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.lg-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.lg-brand { color: #F5F5F5; font-size: 26px; line-height: 32px; font-weight: 700; letter-spacing: 0.2px; }
+	.lg-brand-sub { display: block; margin-top: 8px; color: #7A7A7A; font-size: 12px; line-height: 17px; }
+
+	.lg-head { margin-top: 40px; }
+	.lg-head-row { flex-direction: row; align-items: center; justify-content: space-between; }
+	.lg-title { color: #F5F5F5; font-size: 26px; line-height: 34px; font-weight: 700; }
+	.lg-register { color: #8A8A8A; font-size: 12px; line-height: 16px; }
+	.lg-sub { display: block; margin-top: 8px; color: #7A7A7A; font-size: 12px; line-height: 18px; }
+
+	.lg-tabs {
+		margin-top: 24px;
+		height: 48px;
+		padding: 4px;
+		flex-direction: row;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.lg-tab { flex: 1; height: 40px; margin: 0; padding: 0; border-radius: 9px; background-color: transparent; align-items: center; justify-content: center; }
+	.lg-tab-on { background-color: #F5F5F5; }
+	.lg-tab-t { color: #8A8A8A; font-size: 13px; line-height: 17px; }
+	.lg-tab-t-on { color: #0A0A0A; font-weight: 600; }
+
+	.lg-field {
+		margin-top: 14px;
+		height: 52px;
+		padding-left: 14px;
+		padding-right: 12px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.lg-prefix { color: #F5F5F5; font-size: 14px; line-height: 18px; font-weight: 600; }
+	.lg-div { width: 1px; height: 18px; margin-left: 10px; margin-right: 10px; background-color: #333333; }
+	.lg-input { flex: 1; min-width: 0; height: 50px; color: #F5F5F5; font-size: 14px; }
+	.lg-resend { min-height: 36px; margin-left: 8px; justify-content: center; }
+	.lg-resend-t { color: #F3C84B; font-size: 12px; line-height: 16px; }
+	.lg-resend-wait { color: #7A7A7A; }
+
+	.lg-consent { margin-top: 14px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+	.lg-check {
+		width: 16px;
+		height: 16px;
+		margin-right: 6px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 4px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #4A4A4A;
+	}
+	.lg-check-on { border-color: #F3C84B; background-color: #F3C84B; }
+	.lg-check-t { color: #0A0A0A; font-size: 11px; line-height: 12px; font-weight: 700; }
+	.lg-consent-t { color: #6F6F6F; font-size: 11px; line-height: 16px; }
+	.lg-legal { color: #6F6F6F; font-size: 11px; line-height: 16px; }
+
+	.lg-submit {
+		margin-top: 18px;
+		height: 52px;
+		border-width: 0;
+		border-radius: 26px;
+		background-image: linear-gradient(90deg, #E7C777 0%, #D9B25C 55%, #C9A24E 100%);
+		background-color: #D9B25C;
+		align-items: center;
+		justify-content: center;
+	}
+	.lg-submit-wait { opacity: 0.6; }
+	.lg-submit-t { color: #0A0A0A; font-size: 15px; line-height: 19px; font-weight: 600; }
+
+	.lg-error { display: block; margin-top: 10px; color: #D89AA6; font-size: 12px; line-height: 18px; }
+	.lg-service { flex-direction: row; align-items: center; justify-content: space-between; }
+	.lg-flex { flex: 1; min-height: 40px; }
+	.lg-browse { align-self: center; margin-bottom: 20px; color: #7A7A7A; font-size: 12px; line-height: 16px; }
+</style>

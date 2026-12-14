@@ -1,0 +1,27 @@
+/* 计费页「购买套餐」区块（基础套餐 / 高级套餐） */
+
+/*
+ * 套餐卡沿用原版 .membership-card / .membership-grid，
+ * 这里只补两个原版没有的元素：区块间距和划线原价。
+ */
+.membership-plans {
+  margin: 0 0 34px;
+}
+
+.membership-price s.membership-compare {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted-gold, #b8a381);
+  opacity: 0.75;
+}
+
+/* 两档套餐在宽屏下并排、不要被拉成三列（原版 grid 为 auto-fit） */
+.membership-plans .membership-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 600px) {
+  .membership-plans .membership-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,17 @@
+/**
+ * 工作区配置。
+ *
+ * GET /config 的解析统一走 api/parse.uts::parseConfig。
+ *
+ * 早先这里手写了一个「只取小程序用到的字段」的局部对象，再强制断言成
+ * StudioConfig。类型上能过，运行时却缺 videoModels / speechVoices 等字段，
+ * 页面一读 `.length` 就报 "Cannot read properties of undefined"。
+ * 配置字段本来就该只有一份解析，避免再出现这种「类型说有、运行时没有」。
+ */
+import { get } from '@/common/http.uts'
+import { parseConfig } from '@/api/parse.uts'
+import type { StudioConfig } from '@/common/api.uts'
+
+export function fetchConfig() : Promise<StudioConfig> {
+	return get('/config').then((res) => parseConfig(res))
+}

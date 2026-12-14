@@ -1,0 +1,1072 @@
+<template>
+	<view v-if="authorized" class="screen cr-root" :class="isDark ? '' : 'theme-light'">
+		<view :style="{ height: sbh + 'px' }"></view>
+
+		<view class="cr-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="cr-close" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="cr-close-t">×</text>
+			</view>
+			<text class="cr-nav-t">{{ isEn ? 'New short drama' : '新建短剧' }}</text>
+			<view class="cr-close-ph"></view>
+		</view>
+
+		<scroll-view class="cr-pane" :scroll-y="true" :show-scrollbar="false">
+			<view class="cr-wrap" :style="{ paddingBottom: (140 + tabGap) + 'px' }">
+
+				<text class="cr-label">{{ isEn ? 'Generation mode' : '生成模式' }}</text>
+
+				<view class="cr-modes">
+					<view class="cr-mode" :class="isWhole ? 'cr-mode-on' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="setMode('series')">
+						<view class="cr-frame" :class="isWhole ? 'cr-ico-on' : ''">
+							<view class="cr-frame-dot"></view>
+						</view>
+						<text class="cr-mode-t" :class="isWhole ? 'cr-mode-t-on' : ''">{{ isEn ? 'Whole drama' : '整集生成' }}</text>
+						<text class="cr-mode-s" :class="isWhole ? 'cr-mode-s-on' : ''">{{ isEn ? 'The whole story becomes a complete drama in one go.' : '整段故事一次生成全片' }}</text>
+					</view>
+
+					<view class="cr-mode cr-mode-last" :class="!isWhole ? 'cr-mode-on' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="setMode('episode')">
+						<view v-if="!isWhole" class="cr-rec">
+							<text class="cr-rec-t">{{ isEn ? 'Best' : '推荐' }}</text>
+						</view>
+						<view class="cr-lines" :class="!isWhole ? 'cr-ico-on' : ''">
+							<view class="cr-line cr-line-a"></view>
+							<view class="cr-line cr-line-b"></view>
+							<view class="cr-line cr-line-c"></view>
+						</view>
+						<text class="cr-mode-t" :class="!isWhole ? 'cr-mode-t-on' : ''">{{ isEn ? 'Episode by episode' : '逐集生成' }}</text>
+						<text class="cr-mode-s" :class="!isWhole ? 'cr-mode-s-on' : ''">{{ isEn ? 'Outline first, then expand and edit episode by episode.' : '先出大纲，再逐集扩写，可边写边改' }}</text>
+					</view>
+				</view>
+
+				<view v-if="isWhole" class="cr-ai">
+					<text class="cr-ai-spark">✦</text>
+					<text class="cr-ai-strong">{{ isEn ? 'AI auto-split: ' : 'AI 自动分集：' }}</text>
+					<text class="cr-ai-t">{{ isEn ? 'splits episodes and cliffhangers by story rhythm, no manual setup.' : '按剧情节奏切分集数与卡点，无需手动设置。' }}</text>
+				</view>
+				<view v-else class="cr-ep">
+					<text class="cr-ep-l">{{ isEn ? 'Planned episodes' : '计划集数' }}</text>
+					<view class="cr-ep-step">
+						<view class="cr-ep-b" hover-class="hv-pill" :hover-stay-time="80" @click="bumpEp(-1)">
+							<text class="cr-ep-bt">−</text>
+						</view>
+						<text class="cr-ep-n">{{ epCount }}</text>
+						<view class="cr-ep-b" hover-class="hv-pill" :hover-stay-time="80" @click="bumpEp(1)">
+							<text class="cr-ep-bt">+</text>
+						</view>
+					</view>
+				</view>
+
+				<view v-if="textModels.length > 0" class="cr-model">
+					<view class="cr-model-h">
+						<text class="cr-model-l">{{ isEn ? 'Script model' : '剧本模型' }}</text>
+						<text class="cr-model-r">{{ isWhole ? (isEn ? 'Whole' : '整集模式') : (isEn ? 'Episode by episode' : '逐集模式') }}</text>
+					</view>
+					<scroll-view class="cr-model-scroll" :scroll-x="true" :show-scrollbar="false">
+						<view class="cr-model-row" :style="{ width: modelRowWidth + 'px' }">
+							<view v-for="m in textModels" :key="m" class="cr-model-chip"
+								:class="m === activeModel ? 'cr-model-chip-on' : ''"
+								hover-class="hv-pill" :hover-stay-time="80" @click="pickModel(m)">
+								<text :class="m === activeModel ? 'cr-model-chip-t-on' : 'cr-model-chip-t'">{{ m }}</text>
+							</view>
+						</view>
+					</scroll-view>
+				</view>
+
+				
+
+				<view class="cr-sec-h">
+					<text class="cr-sec-t">{{ isEn ? 'Story' : '故事内容' }}</text>
+					<text class="cr-sec-r">{{ draft.length }} / 500</text>
+				</view>
+				<view class="cr-idea">
+					<textarea class="cr-ta" v-model="draft" :maxlength="500"
+						:placeholder="ideaPh" :placeholder-style="phStyle" />
+				</view>
+
+				<view class="cr-sec-h">
+					<text class="cr-sec-t">{{ isEn ? 'Visual style' : '画面风格' }}</text>
+					<view class="cr-style-head">
+						<text class="cr-style-now">{{ styleName }}</text>
+						<text class="cr-more" hover-class="hv-pill" :hover-stay-time="80" @click="openStyleSheet">{{ isEn ? 'More' : '更多' }} ›</text>
+					</view>
+				</view>
+				<scroll-view class="cr-styles" :scroll-x="true" :show-scrollbar="false" :scroll-into-view="styleScrollTarget">
+					<view class="cr-style-row">
+						<view v-for="(s, i) in orderedStyles" :key="s.name" :id="'cr-st-' + i" class="cr-style"
+							hover-class="hv-card" :hover-stay-time="80" @click="pickStyle(s)">
+							<view class="cr-cover" :class="s.name === styleName ? 'cr-cover-on' : ''"
+								:style="{ backgroundImage: stylePh(i) }">
+								<image v-if="s.img.length > 0" class="cr-cover-i" :src="styleSrc(s.img)"
+									mode="aspectFill" lazy-load="true" />
+								<view v-if="s.name === styleName" class="cr-cover-tick">
+									<text class="cr-cover-tick-t">✓</text>
+								</view>
+							</view>
+							<text class="cr-style-t" :class="s.name === styleName ? 'cr-style-t-on' : ''">{{ s.name }}</text>
+						</view>
+					</view>
+				</scroll-view>
+
+				<view class="cr-sec-h cr-dur-h">
+					<text class="cr-sec-t">{{ isEn ? 'Episode duration' : '单集时长' }}</text>
+					<text class="cr-dur-v">{{ durationLabel }}</text>
+				</view>
+				<view class="cr-dur-list">
+					<view v-for="opt in durationOptions" :key="opt.value" class="cr-dur-opt"
+						:class="duration === opt.value ? 'cr-dur-opt-on' : ''" hover-class="hv-row" :hover-stay-time="80"
+						@click="pickDuration(opt.value)">
+						<text class="cr-dur-opt-t" :class="duration === opt.value ? 'cr-dur-opt-t-on' : ''">{{ opt.label }}</text>
+						<text v-if="duration === opt.value" class="cr-dur-tick">✓</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<view class="cr-bottom" :style="{ paddingBottom: (12 + tabGap) + 'px' }">
+			<text class="cr-cost">{{ costText }}</text>
+			<view class="cr-submit" :class="creating ? 'cr-submit-busy' : ''"
+				hover-class="hv-pill" :hover-stay-time="80" @click="createAndGo">
+				<text class="cr-submit-t">{{ creating ? (isEn ? 'Creating…' : '正在创建…') : (isWhole ? (isEn ? 'Start generating' : '开始生成') : (isEn ? 'Start creating' : '开始创作')) }}</text>
+			</view>
+		</view>
+
+		<!-- 全部风格：底部弹层，三列网格 + 分类筛选。 -->
+		<view v-if="styleSheet" class="cr-mask" @click="closeStyleSheet">
+			<view class="cr-sheet" :class="styleIn ? 'cr-sheet-in' : ''" :style="{ paddingBottom: tabGap + 'px' }" @click.stop="noop">
+				<view class="cr-sheet-h">
+					<text class="cr-sheet-t">{{ isEn ? 'All styles' : '全部风格' }}</text>
+					<view class="cr-sheet-x" hover-class="hv-pill" :hover-stay-time="80" @click="closeStyleSheet">
+						<text class="cr-sheet-x-t">×</text>
+					</view>
+				</view>
+
+				<view class="cr-cats">
+					<view v-for="(c, i) in styleCats" :key="c" class="cr-cat"
+						:class="i === styleCat ? 'cr-cat-on' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="setStyleCat(i)">
+						<text :class="i === styleCat ? 'cr-cat-t-on' : 'cr-cat-t'">{{ c }}</text>
+					</view>
+				</view>
+
+				<scroll-view class="cr-sheet-scroll" :scroll-y="true" :show-scrollbar="false" :scroll-into-view="sheetScrollTarget">
+					<view id="cr-sheet-top"></view>
+					<view class="cr-sgrid">
+						<view v-for="(s, i) in sheetPageItems" :key="s.name" class="cr-sitem"
+							hover-class="hv-card" :hover-stay-time="80" @click="pickStyleFromSheet(s)">
+							<view class="cr-scover" :class="s.name === styleName ? 'cr-scover-on' : ''"
+								:style="{ backgroundImage: stylePh(i) }">
+								<image v-if="s.img.length > 0" class="cr-scover-i" :src="styleSrc(s.img)"
+									mode="aspectFill" lazy-load="true" />
+								<view v-if="s.name === styleName" class="cr-cover-tick">
+									<text class="cr-cover-tick-t">✓</text>
+								</view>
+							</view>
+							<text class="cr-sitem-t" :class="s.name === styleName ? 'cr-sitem-t-on' : ''">{{ s.name }}</text>
+						</view>
+					</view>
+				</scroll-view>
+
+				<view class="cr-pager">
+					<view class="cr-pg-b" :class="stylePage <= 1 ? 'cr-pg-off' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="setStylePage(stylePage - 1)">
+						<text class="cr-pg-bt">‹</text>
+					</view>
+					<text class="cr-pg-n">{{ stylePage }} / {{ sheetPageCount }}</text>
+					<view class="cr-pg-b" :class="stylePage >= sheetPageCount ? 'cr-pg-off' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="setStylePage(stylePage + 1)">
+						<text class="cr-pg-bt">›</text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { STYLE_ITEMS, STYLE_CATS, STYLE_DEFAULT, styleImg } from '@/common/styles.uts'
+	import type { StyleItem } from '@/common/styles.uts'
+	import * as projectStore from '@/stores/project.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+	import * as billingApi from '@/api/billing.uts'
+	import type { BillingOverview } from '@/api/billing.uts'
+	import { fetchConfig } from '@/api/workspace.uts'
+	import type { StudioConfig } from '@/common/api.uts'
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	const isDark = computed(() : boolean => appState.dark)
+
+	const mode = ref('episode')
+	const isWhole = computed(() : boolean => mode.value === 'series')
+	const draft = ref('')
+	const styleName = ref(STYLE_DEFAULT)
+	const duration = ref(90)
+	const epCount = ref(1)
+
+	type DurationOption = {
+		value : number
+		label : string
+	}
+
+	/** 与网页端 utils/format.ts 的 durations 表完全一致。 */
+	const durationOptions = computed(() : DurationOption[] => isEn.value
+		? [
+			{ value: 30, label: 'Under 1 min' } as DurationOption,
+			{ value: 90, label: '1–2 min' } as DurationOption,
+			{ value: 150, label: '2–3 min' } as DurationOption,
+			{ value: 240, label: '3–5 min' } as DurationOption,
+			{ value: 450, label: '5–10 min' } as DurationOption
+		]
+		: [
+			{ value: 30, label: '1分钟内' } as DurationOption,
+			{ value: 90, label: '1-2分钟' } as DurationOption,
+			{ value: 150, label: '2-3分钟' } as DurationOption,
+			{ value: 240, label: '3-5分钟' } as DurationOption,
+			{ value: 450, label: '5-10分钟' } as DurationOption
+		])
+
+	const durationLabel = computed(() : string => {
+		const list : DurationOption[] = durationOptions.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].value === duration.value) { return list[i].label }
+		}
+		return '' + duration.value + 's'
+	})
+
+	function pickDuration(value : number) : void {
+		duration.value = value
+	}
+	const creating = ref(false)
+	const overview = ref<BillingOverview | null>(null)
+	const textModels = ref([] as string[])
+	const modelWhole = ref('')
+	const modelEpisode = ref('')
+	const activeModel = computed(() : string => isWhole.value ? modelWhole.value : modelEpisode.value)
+	// scroll-view 的 enable-flex 会把行压回视口宽；给行一个显式宽度，
+	// 横向滑动才会真正产生滚动距离。按模型名长度估算，宁可宽一点。
+	const modelRowWidth = computed(() : number => {
+		let total : number = 24
+		for (let i = 0; i < textModels.value.length; i++) {
+			total += 34 + textModels.value[i].length * 7
+		}
+		return total
+	})
+
+	/** 横向列表：已选风格永远排第一，其余保持目录原顺序。 */
+	const orderedStyles = computed(() : StyleItem[] => {
+		const out : StyleItem[] = []
+		for (let i = 0; i < STYLE_ITEMS.length; i++) {
+			if (STYLE_ITEMS[i].name === styleName.value) { out.push(STYLE_ITEMS[i]) }
+		}
+		for (let i = 0; i < STYLE_ITEMS.length; i++) {
+			if (STYLE_ITEMS[i].name !== styleName.value) { out.push(STYLE_ITEMS[i]) }
+		}
+		return out
+	})
+
+	const styleSheet = ref(false)
+	const styleIn = ref(false)
+	const styleCat = ref(0)
+	const stylePage = ref(1)
+	const styleScrollTarget = ref('')
+	const sheetScrollTarget = ref('')
+	const STYLE_PAGE_SIZE : number = 9
+	const styleCats = computed(() : string[] => isEn.value
+		? ['All', 'Live action', '2D', '3D']
+		: ['全部', '真人', '2D', '3D'])
+	const sheetStyles = computed(() : StyleItem[] => {
+		const c : number = styleCat.value
+		if (c <= 0) { return STYLE_ITEMS }
+		const cat : string = STYLE_CATS[c - 1]
+		const out : StyleItem[] = []
+		for (let i = 0; i < STYLE_ITEMS.length; i++) {
+			if (STYLE_ITEMS[i].cat === cat) { out.push(STYLE_ITEMS[i]) }
+		}
+		return out
+	})
+	const sheetPageCount = computed(() : number => {
+		const n : number = Math.ceil(sheetStyles.value.length / STYLE_PAGE_SIZE)
+		return n < 1 ? 1 : n
+	})
+	const sheetPageItems = computed(() : StyleItem[] => {
+		const start : number = (stylePage.value - 1) * STYLE_PAGE_SIZE
+		const all : StyleItem[] = sheetStyles.value
+		const out : StyleItem[] = []
+		let end : number = start + STYLE_PAGE_SIZE
+		if (end > all.length) { end = all.length }
+		for (let i = start; i < end; i++) { out.push(all[i]) }
+		return out
+	})
+
+	const phStyle : string = 'color:#6F6F6F;font-size:12px;line-height:19px'
+	const ideaPh = computed(() : string => isEn.value
+		? 'By the pool, four friends play truth or dare. A sentence left unsaid slips out, and their friendship drifts in four directions…'
+		: '在泳池边，四个年轻人玩真心话大冒险，一句没说出口的话被翻了出来，四个人的关系从此走向不同方向……')
+
+	const stylePhs : string[] = [
+		'linear-gradient(145deg, #4A3118 0%, #1E150C 58%, #12100C 100%)',
+		'linear-gradient(145deg, #33263F 0%, #18121F 58%, #0F0C14 100%)',
+		'linear-gradient(145deg, #153A32 0%, #0D1D19 58%, #0A1311 100%)',
+		'linear-gradient(145deg, #3E1F1C 0%, #20100E 58%, #120A09 100%)',
+		'linear-gradient(145deg, #1C3048 0%, #101A26 58%, #0A1017 100%)',
+		'linear-gradient(145deg, #3D3618 0%, #1F1B0D 58%, #121007 100%)'
+	]
+
+	function stylePh(i : number) : string {
+		return stylePhs[i % stylePhs.length]
+	}
+
+	function styleSrc(file : string) : string {
+		return styleImg(file)
+	}
+
+	function back() : void {
+		uni.navigateBack({ delta: 1 })
+	}
+
+	function setMode(m : string) : void {
+		mode.value = m
+	}
+
+	function pickModel(m : string) : void {
+		if (isWhole.value) {
+			modelWhole.value = m
+		} else {
+			modelEpisode.value = m
+		}
+	}
+
+	function loadModels() : void {
+		fetchConfig().then((cfg : StudioConfig) => {
+			const list : string[] = []
+			if (cfg.textModel.length > 0) { list.push(cfg.textModel) }
+			const models : string[] = cfg.storyTextModels.length > 0 ? cfg.storyTextModels : cfg.textModels
+			for (let i = 0; i < models.length; i++) {
+				if (list.indexOf(models[i]) < 0) { list.push(models[i]) }
+			}
+			textModels.value = list
+			if (modelWhole.value.length === 0) { modelWhole.value = cfg.textModel }
+			if (modelEpisode.value.length === 0) { modelEpisode.value = cfg.textModel }
+			return
+		}).catch(() => {
+			return
+		})
+	}
+
+	function pickStyle(s : StyleItem) : void {
+		styleName.value = s.name
+		// 重排后已选项变成第 1 个，把横向列表拉回最左边。
+		styleScrollTarget.value = ''
+		setTimeout(() => { styleScrollTarget.value = 'cr-st-0' }, 30)
+	}
+
+	function bumpEp(d : number) : void {
+		let n : number = epCount.value + d
+		if (n < 1) { n = 1 }
+		if (n > 120) { n = 120 }
+		epCount.value = n
+	}
+
+	function openStyleSheet() : void {
+		styleCat.value = 0
+		stylePage.value = 1
+		// 打开时直接落到当前已选风格所在页，弹层里能立刻看到勾选。
+		for (let i = 0; i < STYLE_ITEMS.length; i++) {
+			if (STYLE_ITEMS[i].name === styleName.value) {
+				stylePage.value = Math.floor(i / STYLE_PAGE_SIZE) + 1
+				break
+			}
+		}
+		sheetScrollTarget.value = ''
+		styleSheet.value = true
+		styleIn.value = false
+		setTimeout(() => {
+			styleIn.value = true
+		}, 24)
+	}
+
+	function closeStyleSheet() : void {
+		styleIn.value = false
+		styleSheet.value = false
+	}
+
+	function scrollSheetTop() : void {
+		sheetScrollTarget.value = ''
+		setTimeout(() => { sheetScrollTarget.value = 'cr-sheet-top' }, 20)
+	}
+
+	function setStyleCat(i : number) : void {
+		if (styleCat.value === i) { return }
+		styleCat.value = i
+		stylePage.value = 1
+		scrollSheetTop()
+	}
+
+	function setStylePage(p : number) : void {
+		let n : number = p
+		if (n < 1) { n = 1 }
+		const max : number = sheetPageCount.value
+		if (n > max) { n = max }
+		if (n === stylePage.value) { return }
+		stylePage.value = n
+		scrollSheetTop()
+	}
+
+	function pickStyleFromSheet(s : StyleItem) : void {
+		styleName.value = s.name
+		closeStyleSheet()
+		// 重排后已选项变成第 1 个，收起弹窗后直接看到高亮卡。
+		styleScrollTarget.value = ''
+		setTimeout(() => { styleScrollTarget.value = 'cr-st-0' }, 40)
+	}
+
+	function noop() : void {}
+
+	function toast(msg : string) : void {
+		uni.showToast({ title: msg, icon: 'none', duration: 2200 })
+	}
+
+	const estimatedCredits = computed(() : number => {
+		const per : number = Math.round(duration.value * 0.8)
+		const n : number = (per > 0 ? per : 1) * epCount.value
+		return n > 0 ? n : 1
+	})
+
+	const balanceText = computed(() : string => {
+		const o = overview.value
+		if (o == null) { return '--' }
+		if (o!.administratorUnlimited) { return isEn.value ? 'unlimited' : '不限' }
+		return '' + Math.round(o!.walletAvailable)
+	})
+
+	const costText = computed(() : string => {
+		const bal : string = balanceText.value
+		if (isWhole.value) {
+			return isEn.value
+				? 'Billed by final episode count · Balance ' + bal
+				: '按最终分集数计费 · 当前余额 ' + bal + (bal === '不限' ? '' : ' 点')
+		}
+		if (isEn.value) {
+			return 'Est. ' + estimatedCredits.value + ' credits · Balance ' + bal
+		}
+		return '预计消耗 ' + estimatedCredits.value + ' 创作点 · 当前余额 ' + bal + (bal === '不限' ? '' : ' 点')
+	})
+
+	/** 与网页端整集模式同一套估算：按正文长度 / 单集可容纳字数。 */
+	function estimateEpisodes() : number {
+		const raw : string = draft.value
+		let chars : number = 0
+		for (let i = 0; i < raw.length; i++) {
+			const c : string = raw.charAt(i)
+			if (c.trim().length === 0) { continue }
+			if ('，。！？；：、“”‘’（）《》【】…—·,.!?;:\'"()[]<>-'.indexOf(c) >= 0) { continue }
+			chars++
+		}
+		const per : number = Math.max(240, Math.round(duration.value * 5))
+		let n : number = Math.ceil(chars / per)
+		if (!(n > 0)) { n = 1 }
+		if (n > 120) { n = 120 }
+		return n
+	}
+
+	function loadBalance() : void {
+		billingApi.fetchBillingOverview().then((o) => {
+			overview.value = o
+		}).catch((_e) => {
+			overview.value = null
+		})
+	}
+
+	function createAndGo() : void {
+		if (creating.value) { return }
+		const text : string = draft.value.trim()
+		if (text.length === 0) {
+			toast(isEn.value ? 'Write your story first' : '请先填写故事内容')
+			return
+		}
+		creating.value = true
+
+		let title : string = text
+		const nl : number = title.indexOf('\n')
+		if (nl > 0) { title = title.substring(0, nl) }
+		if (title.length > 20) { title = title.substring(0, 20) }
+		if (title.length === 0) { title = isEn.value ? 'Untitled drama' : '未命名短剧' }
+
+		const epN : number = isWhole.value ? estimateEpisodes() : epCount.value
+		projectStore.create({
+			title: title,
+			prompt: text,
+			inputMode: 'idea',
+			creationMode: isWhole.value ? 'whole' : 'episodic',
+			textModel: activeModel.value,
+			// 图片模型统一在「角色、场景与道具」阶段选择，新建页不再提前指定。
+			imageModel: '',
+			style: styleName.value.length > 0 ? styleName.value : STYLE_DEFAULT,
+			ratio: '16:9',
+			duration: duration.value,
+			episodeCount: epN,
+			language: isEn.value ? '英语' : '中文'
+		} as projectStore.NewProjectInput).then((p) => {
+			creating.value = false
+			if (p == null) {
+				const msg : string = projectStore.projectState.lastError
+				toast(msg.length > 0 ? msg : (isEn.value ? 'Could not create the project' : '创建失败，请重试'))
+				return
+			}
+			const ep : string = p!.episodes.length > 0 ? p!.episodes[0].id : ''
+			let url : string = '/pages/storyboard/storyboard?project=' + encodeURIComponent(p!.id)
+			if (ep.length > 0) { url = url + '&episode=' + encodeURIComponent(ep) }
+			uni.redirectTo({ url: url })
+		})
+	}
+
+	const authorized = usePageSession(() => {
+		setSystemBar(appState.dark)
+		loadBalance()
+		loadModels()
+	})
+
+	onLoad((options : OnLoadOptions) => {
+		const m = options['mode']
+		if (m === 'series') { mode.value = 'series' }
+		if (m === 'episode') { mode.value = 'episode' }
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+
+	.cr-root {
+		position: relative;
+		background-color: #0A0A0A !important;
+		background-image: none !important;
+	}
+
+	.cr-nav {
+		height: 56px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+	.cr-close {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.cr-close-t { color: #B8B8B8; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.cr-close-ph { width: 34px; height: 34px; }
+	.cr-nav-t { color: #F5F5F5; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+
+	.cr-pane { flex: 1; height: 0; }
+	.cr-wrap { padding-left: 16px; padding-right: 16px; padding-top: 4px; }
+
+	.cr-label {
+		display: block;
+		margin-top: 2px;
+		color: #F5F5F5;
+		font-size: 13.5px;
+		line-height: 18px;
+		font-weight: 600;
+	}
+
+	.cr-modes { margin-top: 12px; flex-direction: row; justify-content: space-between; }
+	.cr-mode {
+		position: relative;
+		width: 48.6%;
+		min-height: 98px;
+		padding: 12px;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-mode-on {
+		border-color: #8A6D2F;
+		background-color: #1D180E;
+		background-image: linear-gradient(135deg, #2A2312 0%, #19140C 60%, #14110B 100%);
+	}
+
+	.cr-frame {
+		width: 16px;
+		height: 12px;
+		border-radius: 3px;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: #B8B8B8;
+		margin-bottom: 10px;
+	}
+	.cr-frame-dot {
+		width: 0;
+		height: 0;
+		margin-top: 3px;
+		margin-left: 4px;
+		border-left-width: 4px;
+		border-left-style: solid;
+		border-left-color: #B8B8B8;
+		border-top-width: 2.5px;
+		border-top-style: solid;
+		border-top-color: transparent;
+		border-bottom-width: 2.5px;
+		border-bottom-style: solid;
+		border-bottom-color: transparent;
+	}
+	.cr-ico-on { border-color: #F3C84B; }
+	.cr-ico-on .cr-frame-dot { border-left-color: #F3C84B; }
+
+	.cr-lines { width: 16px; height: 12px; margin-bottom: 10px; justify-content: space-between; }
+	.cr-line { height: 1.5px; border-radius: 1px; background-color: #B8B8B8; }
+	.cr-line-a { width: 16px; }
+	.cr-line-b { width: 12px; }
+	.cr-line-c { width: 8px; }
+	.cr-lines.cr-ico-on .cr-line { background-color: #F3C84B; }
+
+	.cr-mode-t {
+		display: block;
+		color: #F5F5F5;
+		font-size: 13.5px;
+		line-height: 18px;
+		font-weight: 600;
+	}
+	.cr-mode-t-on { color: #F3C84B; }
+	.cr-mode-s {
+		display: block;
+		margin-top: 6px;
+		color: #7A7A7A;
+		font-size: 9.5px;
+		line-height: 14px;
+	}
+	.cr-mode-s-on { color: #A88F55; }
+
+	.cr-rec {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		height: 17px;
+		padding-left: 8px;
+		padding-right: 8px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 9px;
+		background-color: #F3C84B;
+	}
+	.cr-rec-t { color: #0A0A0A; font-size: 8.5px; line-height: 11px; font-weight: 600; }
+
+	.cr-ai {
+		margin-top: 12px;
+		min-height: 33px;
+		padding: 7px 8px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 9px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-ai-spark { color: #F3C84B; font-size: 10px; line-height: 13px; margin-right: 4px; }
+	.cr-ai-strong { color: #D8D8D8; font-size: 9px; line-height: 13px; }
+	.cr-ai-t { flex: 1; color: #7A7A7A; font-size: 9px; line-height: 13px; }
+
+	.cr-ep {
+		margin-top: 12px;
+		min-height: 33px;
+		padding: 4px 8px 4px 10px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		border-radius: 9px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-ep-l { color: #B8B8B8; font-size: 9.5px; line-height: 13px; }
+	.cr-ep-step { flex-direction: row; align-items: center; }
+	.cr-ep-b {
+		width: 24px;
+		height: 24px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #1A1A1A;
+		align-items: center;
+		justify-content: center;
+	}
+	.cr-ep-bt { color: #E8E8E8; font-size: 14px; line-height: 14px; }
+	.cr-ep-n { min-width: 34px; text-align: center; color: #F3C84B; font-size: 12px; line-height: 16px; font-weight: 600; }
+
+	.cr-model { margin-top: 16px; }
+	.cr-model-h { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+	.cr-model-l { color: #B8B8B8; font-size: 10.5px; line-height: 14px; }
+	.cr-model-r { color: #6F6F6F; font-size: 9px; line-height: 12px; }
+	.cr-model-scroll { width: 100%; white-space: nowrap; }
+	.cr-model-row { display: inline-block; flex-shrink: 0; padding-right: 12px; white-space: nowrap; }
+	.cr-model-chip {
+		display: inline-flex;
+		vertical-align: top;
+		height: 30px;
+		margin-right: 7px;
+		padding-left: 12px;
+		padding-right: 12px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-model-chip-on { border-color: #C9A24E; background-color: rgba(243, 200, 75, 0.06); }
+	.cr-model-chip-t { color: #8A8A8A; font-size: 10px; line-height: 13px; }
+	.cr-model-chip-t-on { color: #F3C84B; font-size: 10px; line-height: 13px; font-weight: 600; }
+
+	.cr-sec-h {
+		margin-top: 20px;
+		margin-bottom: 9px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.cr-sec-t { color: #F5F5F5; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+	.cr-sec-r { color: #6F6F6F; font-size: 9.5px; line-height: 14px; }
+	.cr-style-head { flex-direction: row; align-items: center; }
+	.cr-style-now {
+		max-width: 120px;
+		margin-right: 8px;
+		color: #F3C84B;
+		font-size: 9.5px;
+		line-height: 14px;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.cr-more { color: #B8B8B8; font-size: 10px; }
+
+	.cr-idea {
+		height: 128px;
+		padding: 12px 12px;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-ta {
+		width: 100%;
+		height: 104px;
+		color: #D8D8D8;
+		font-size: 12px;
+		line-height: 19px;
+	}
+
+	.cr-styles { height: 80px; }
+	.cr-style-row { display: inline-flex; flex-direction: row; padding-right: 16px; }
+	.cr-style { width: 88px; margin-right: 6px; }
+	.cr-cover {
+		position: relative;
+		width: 88px;
+		height: 58px;
+		border-radius: 8px;
+		overflow: hidden;
+		background-color: #1A1A1A;
+	}
+	.cr-cover-on { border-width: 1.5px; border-style: solid; border-color: #F3C84B; box-shadow: 0 0 0 1px rgba(243, 200, 75, 0.32); }
+	.cr-cover-i { width: 100%; height: 100%; }
+	.cr-cover-tick {
+		position: absolute;
+		right: 4px;
+		top: 4px;
+		width: 14px;
+		height: 14px;
+		border-radius: 7px;
+		background-color: rgba(10, 10, 10, 0.72);
+		align-items: center;
+		justify-content: center;
+	}
+	.cr-cover-tick-t { color: #F3C84B; font-size: 9px; line-height: 10px; }
+	.cr-style-t {
+		display: block;
+		margin-top: 7px;
+		color: #8A8A8A;
+		font-size: 9.5px;
+		line-height: 13px;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.cr-style-t-on { color: #F3C84B; }
+
+	.cr-dur-h { margin-top: 24px; margin-bottom: 8px; }
+	.cr-dur-v { color: #F3C84B; font-size: 13px; line-height: 17px; font-weight: 600; }
+	.cr-dur-list { width: 100%; }
+	.cr-dur-opt {
+		width: 100%;
+		box-sizing: border-box;
+		height: 46px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 14px;
+		padding-right: 14px;
+		margin-bottom: 8px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.cr-dur-opt-on { border-color: #8A6D2F; background-color: #211B0F; }
+	.cr-dur-opt-t { color: #D8D8D8; font-size: 13px; line-height: 18px; }
+	.cr-dur-opt-t-on { color: #F3C84B; font-weight: 600; }
+	.cr-dur-tick { color: #F3C84B; font-size: 15px; line-height: 18px; }
+
+	.cr-bottom {
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		width: 100%;
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 18px;
+		z-index: 20;
+		background-image: linear-gradient(180deg, rgba(10, 10, 10, 0) 0%, #0A0A0A 34%, #0A0A0A 100%);
+	}
+	.cr-cost {
+		display: block;
+		text-align: center;
+		color: #6F6F6F;
+		font-size: 9.5px;
+		line-height: 14px;
+		margin-bottom: 10px;
+	}
+	.cr-submit {
+		height: 46px;
+		border-radius: 12px;
+		align-items: center;
+		justify-content: center;
+		background-color: #F3C84B;
+		background-image: linear-gradient(90deg, #F6D97E 0%, #E8C25F 55%, #D4A947 100%);
+	}
+	.cr-submit-busy { opacity: 0.65; }
+	.cr-submit-t { color: #0A0A0A; font-size: 14px; line-height: 19px; font-weight: 600; }
+
+	/* ==================== 全部风格弹层 ==================== */
+	.cr-mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 50;
+		justify-content: flex-end;
+		background-color: rgba(0, 0, 0, 0.62);
+	}
+	.cr-sheet {
+		width: 100%;
+		height: 74%;
+		flex-direction: column;
+		border-radius: 20px 20px 0 0;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		border-bottom-width: 0;
+		background-color: #141414;
+		transform: translateY(100%);
+		transition-property: transform;
+		transition-duration: 240ms;
+		transition-timing-function: ease-out;
+	}
+	.cr-sheet-in { transform: translateY(0); }
+	.cr-sheet-h {
+		height: 54px;
+		padding-left: 16px;
+		padding-right: 16px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.cr-sheet-t { color: #F5F5F5; font-size: 15px; line-height: 20px; font-weight: 600; }
+	.cr-sheet-x {
+		width: 30px;
+		height: 30px;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #1A1A1A;
+		align-items: center;
+		justify-content: center;
+	}
+	.cr-sheet-x-t { color: #B8B8B8; font-size: 17px; line-height: 17px; margin-top: -1px; }
+
+	.cr-cats { height: 38px; padding-left: 16px; padding-right: 16px; flex-direction: row; align-items: center; }
+	.cr-cat {
+		height: 28px;
+		margin-right: 7px;
+		padding-left: 13px;
+		padding-right: 13px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #1A1A1A;
+	}
+	.cr-cat-on { border-color: #F5F5F5; background-color: #F5F5F5; }
+	.cr-cat-t { color: #8A8A8A; font-size: 10px; line-height: 13px; }
+	.cr-cat-t-on { color: #0A0A0A; font-size: 10px; line-height: 13px; font-weight: 600; }
+
+	.cr-sheet-scroll { flex: 1; height: 0; }
+	.cr-sgrid { padding: 10px 16px 22px 16px; flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+	.cr-sitem { width: 31.6%; margin-bottom: 13px; }
+	.cr-scover {
+		width: 100%;
+		height: 72px;
+		border-radius: 8px;
+		overflow: hidden;
+		background-color: #1A1A1A;
+	}
+	.cr-scover-on { border-width: 1.5px; border-style: solid; border-color: #F3C84B; box-shadow: 0 0 0 1px rgba(243, 200, 75, 0.32); }
+	.cr-scover-i { width: 100%; height: 100%; }
+	.cr-sitem-t {
+		display: block;
+		margin-top: 6px;
+		color: #8A8A8A;
+		font-size: 9px;
+		line-height: 12px;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.cr-sitem-t-on { color: #F3C84B; }
+
+	.cr-pager {
+		height: 48px;
+		padding-left: 16px;
+		padding-right: 16px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: #232323;
+	}
+	.cr-pg-b {
+		width: 52px;
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #1A1A1A;
+	}
+	.cr-pg-off { opacity: 0.35; }
+	.cr-pg-bt { color: #E8E8E8; font-size: 18px; line-height: 18px; margin-top: -1px; }
+	.cr-pg-n { color: #8A8A8A; font-size: 10px; line-height: 14px; }
+
+	/* ==================== 亮色主题：白底 ==================== */
+	.theme-light.cr-root { background-color: #FFFFFF !important; }
+
+	.theme-light .cr-nav { background-color: #FFFFFF; }
+	.theme-light .cr-close { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-close-t { color: #666666; }
+	.theme-light .cr-nav-t { color: #111111; }
+	.theme-light .cr-label { color: #111111; }
+
+	.theme-light .cr-mode { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-mode-on {
+		background-color: #FFFFFF;
+		background-image: none;
+		border-color: #C9A24E;
+	}
+	.theme-light .cr-frame { border-color: #999999; }
+	.theme-light .cr-frame-dot { border-left-color: #999999; }
+	.theme-light .cr-ico-on { border-color: #B8860B; }
+	.theme-light .cr-ico-on .cr-frame-dot { border-left-color: #B8860B; }
+	.theme-light .cr-line { background-color: #999999; }
+	.theme-light .cr-lines.cr-ico-on .cr-line { background-color: #B8860B; }
+	.theme-light .cr-mode-t { color: #111111; }
+	.theme-light .cr-mode-t-on { color: #A8791F; }
+	.theme-light .cr-mode-s { color: #888888; }
+	.theme-light .cr-mode-s-on { color: #A8791F; }
+
+	.theme-light .cr-ai { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-ai-strong { color: #333333; }
+	.theme-light .cr-ai-t { color: #888888; }
+
+	.theme-light .cr-ep { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-ep-l { color: #666666; }
+	.theme-light .cr-ep-b { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .cr-ep-bt { color: #222222; }
+
+	.theme-light .cr-model-l { color: #666666; }
+	.theme-light .cr-model-r { color: #999999; }
+	.theme-light .cr-model-chip { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-model-chip-on { background-color: #FFFFFF; border-color: #C9A24E; }
+	.theme-light .cr-model-chip-t { color: #666666; }
+	.theme-light .cr-model-chip-t-on { color: #A8791F; }
+
+	.theme-light .cr-sec-t { color: #111111; }
+	.theme-light .cr-sec-r { color: #999999; }
+	.theme-light .cr-style-now { color: #A8791F; }
+	.theme-light .cr-more { color: #666666; }
+
+	.theme-light .cr-idea { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-ta { color: #222222; }
+
+	.theme-light .cr-cover { background-color: #F2F2F2; }
+	.theme-light .cr-cover-tick { background-color: rgba(255, 255, 255, 0.82); }
+	.theme-light .cr-style-t { color: #666666; }
+	.theme-light .cr-style-t-on { color: #A8791F; }
+
+	.theme-light .cr-dur-v { color: #A8791F; }
+	.theme-light .cr-dur-opt { background-color: #F7F7F8; border-color: #E8E8E8; }
+	.theme-light .cr-dur-opt-on { background-color: #FFFBF0; border-color: #C9A24E; }
+	.theme-light .cr-dur-opt-t { color: #333333; }
+	.theme-light .cr-dur-opt-t-on { color: #8A6D1F; }
+	.theme-light .cr-dur-tick { color: #A8791F; }
+
+	.theme-light .cr-bottom {
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #FFFFFF 34%, #FFFFFF 100%);
+	}
+	.theme-light .cr-cost { color: #999999; }
+
+	.theme-light .cr-mask { background-color: rgba(0, 0, 0, 0.35); }
+	.theme-light .cr-sheet { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-sheet-t { color: #111111; }
+	.theme-light .cr-sheet-x { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .cr-sheet-x-t { color: #666666; }
+
+	.theme-light .cr-cat { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .cr-cat-on { background-color: #111111; border-color: #111111; }
+	.theme-light .cr-cat-t { color: #666666; }
+	.theme-light .cr-cat-t-on { color: #FFFFFF; }
+
+	.theme-light .cr-scover { background-color: #F2F2F2; }
+	.theme-light .cr-sitem-t { color: #666666; }
+	.theme-light .cr-sitem-t-on { color: #A8791F; }
+
+	.theme-light .cr-pager { border-top-color: #F0F0F0; }
+	.theme-light .cr-pg-b { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .cr-pg-bt { color: #222222; }
+	.theme-light .cr-pg-n { color: #999999; }
+</style>

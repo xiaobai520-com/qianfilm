@@ -1,0 +1,34 @@
+/**
+ * 小程序首页运营内容。
+ *
+ * 轮播图在运营后台（art-design-pro → 系统与发布 → 小程序轮播图）维护：
+ * 一张图 + 角标 / 主标题 / 副标题。这里只拉已启用的条目。
+ */
+import { get, strOf, arrOf } from '@/common/http.uts'
+import { absUrl } from '@/common/live.uts'
+
+export type MiniAppBanner = {
+	id : string
+	image : string
+	badge : string
+	title : string
+	subtitle : string
+}
+
+export function fetchMiniAppBanners() : Promise<MiniAppBanner[]> {
+	return get('/miniapp/banners').then((res) => {
+		const raw = arrOf(res, 'banners')
+		const out : MiniAppBanner[] = []
+		for (let i = 0; i < raw.length; i++) {
+			const b = raw[i]
+			out.push({
+				id: strOf(b, 'id'),
+				image: absUrl(strOf(b, 'image')),
+				badge: strOf(b, 'badge'),
+				title: strOf(b, 'title'),
+				subtitle: strOf(b, 'subtitle')
+			} as MiniAppBanner)
+		}
+		return out
+	})
+}

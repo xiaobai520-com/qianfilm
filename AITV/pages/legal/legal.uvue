@@ -1,0 +1,174 @@
+<template>
+	<view class="screen" :class="t.screen">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="nav" :style="{ paddingRight: capPad + 'px' }">
+			<view class="nbtn" :class="t.fieldBox" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<image class="nbtn-i" :src="ico('back')" />
+			</view>
+			<text class="nt" :class="t.title">{{ navTitle }}</text>
+			<view class="nbtn nbtn-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false">
+			<view class="wrap" :style="{ paddingBottom: (tabGap + 32) + 'px' }">
+				<view v-if="loading" class="empty" :class="t.insetBox">
+					<text class="empty-s" :class="t.sub">{{ isEn ? 'Loading…' : '加载中…' }}</text>
+				</view>
+				<view v-else-if="errText.length > 0" class="empty" :class="t.insetBox">
+					<text class="empty-s" :class="t.sub">{{ errText }}</text>
+				</view>
+				<view v-else class="paper" :class="t.cardBox">
+					<text class="doc-title" :class="t.title">{{ docTitle }}</text>
+					<text v-if="updatedText.length > 0" class="doc-time" :class="t.hint">{{ updatedText }}</text>
+					<view v-for="(line, index) in lines" :key="index" class="doc-line">
+						<text v-if="line.length > 0" class="doc-text" :class="t.body">{{ line }}</text>
+						<view v-else class="doc-gap"></view>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref } from 'vue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { themeOf } from '@/common/theme.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { icoOf } from '@/common/data.uts'
+	import { getLegalDoc } from '@/api/legal.uts'
+	import { errorMessage } from '@/common/http.uts'
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+
+	const slug = ref('user-agreement')
+	const title = ref('')
+	const content = ref('')
+	const updatedAt = ref('')
+	const loading = ref(true)
+	const errText = ref('')
+
+	const navTitle = computed(() : string => {
+		if (title.value.length > 0) { return title.value }
+		return slug.value === 'privacy-agreement'
+			? (isEn.value ? 'Privacy Agreement' : '隐私协议')
+			: (isEn.value ? 'User Agreement' : '用户协议')
+	})
+	const docTitle = computed(() : string => title.value.length > 0 ? title.value : navTitle.value)
+	const updatedText = computed(() : string => updatedAt.value.length > 0
+		? (isEn.value ? 'Updated ' : '更新于 ') + updatedAt.value.substring(0, 10)
+		: '')
+	const lines = computed(() : string[] => content.value.split('\n'))
+
+	function ico(name : string) : string { return icoOf(name) }
+
+	function back() : void {
+		const pages = getCurrentPages()
+		if (pages.length > 1) {
+			uni.navigateBack({ delta: 1 })
+			return
+		}
+		uni.reLaunch({ url: '/pages/login/login' })
+	}
+
+	function load() : void {
+		loading.value = true
+		errText.value = ''
+		getLegalDoc(slug.value).then((doc) => {
+			title.value = doc.title
+			content.value = doc.content
+			updatedAt.value = doc.updatedAt
+			if (content.value.trim().length === 0) {
+				errText.value = isEn.value ? 'This document has no content yet' : '协议内容为空，请联系管理员'
+			}
+		}).catch((err : any) => {
+			errText.value = errorMessage(err)
+		}).finally(() => {
+			loading.value = false
+		})
+	}
+
+	onLoad((options : OnLoadOptions) => {
+		const raw = options['slug']
+		if (raw != null && String(raw).length > 0) { slug.value = String(raw) }
+		setSystemBar(appState.dark)
+		load()
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+	.sb { width: 100%; }
+
+	.nav {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+
+	.nbtn {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.nbtn-ph { border-width: 0px; }
+	.nbtn-i { width: 16px; height: 16px; }
+	.nt { font-size: 16px; font-weight: bold; }
+
+	.pane { flex: 1; height: 0; }
+
+	.wrap {
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 8px;
+	}
+
+	.empty {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 18px;
+	}
+
+	.empty-s { font-size: 12px; }
+
+	.paper {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 18px;
+	}
+
+	.doc-title { font-size: 18px; font-weight: bold; }
+	.doc-time { font-size: 11px; margin-top: 8px; }
+
+	.doc-line { width: 100%; }
+	.doc-text { font-size: 13px; line-height: 22px; }
+	.doc-gap { height: 10px; }
+
+	.screen { background-color: #D7DFEB; }
+	.screen.th-d-screen { background-color: #101923; }
+	.nav { height: 58px; padding-left: 20px; }
+	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.nt { font-size: 17px; }
+	.wrap { padding: 12px 20px 24px; }
+	.empty, .paper { border-radius: 17px; border-width: 1px; border-style: solid; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.empty { padding: 20px; }
+	.paper { padding: 20px 18px; }
+	.doc-title { font-size: 20px; line-height: 27px; }
+	.doc-time { display: block; font-size: 12px; margin: 7px 0 15px; }
+	.doc-text { font-size: 14px; line-height: 23px; }
+	.doc-gap { height: 12px; }
+</style>

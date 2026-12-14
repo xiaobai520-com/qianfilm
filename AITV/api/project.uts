@@ -1,0 +1,508 @@
+/**
+ * 项目 / 分集 / 镜头 / 资产 接口。
+ *
+ * 一条硬规则：**所有写接口都要带 revision**。
+ * 服务端拿请求里的 revision 和库里比对，不一致直接 409（乐观锁）。
+ * 每次写成功都会返回完整 Project，里面带着新的 revision —— 必须整体替换本地对象，
+ * 不能只 patch 一部分字段，否则下一次写的 revision 就是旧的，必然 409。
+ *
+ * 另一条：写接口的请求体字段名必须和后端 handler 完全一致。
+ * Go 侧多数是 ShouldBindJSON 到结构体，未声明字段会被静默丢掉 ——
+ * 拼错一个字母不会报错，只会「点了没反应」。
+ */
+import { get, post, patch, del, arrayOf } from '@/common/http.uts'
+import { parseProject, parseSummaryList, parseAsset } from './parse.uts'
+import type { Project, ProjectSummary, Asset } from '@/common/api.uts'
+
+// ---------------- 项目 ----------------
+
+/** 列表查询参数。 */
+export type ProjectQuery = {
+	archived : string
+	search : string
+	limit : number
+	offset : number
+	published ?: string
+	sort ?: string
+}
+
+export type ProjectPage = {
+	projects : ProjectSummary[]
+	total : number
+	hasMore : boolean
+}
+
+export function listProjectPage(q : ProjectQuery) : Promise<ProjectPage> {
+	const m = new Map<string, string>()
+	// view=summary 走轻量结构：不含 episodes / assets，
+	// 列表页只需要封面和集数，拉全量在项目多的时候会明显变慢。
+	m.set('view', 'summary')
+	if (q.archived.length > 0) { m.set('archived', q.archived) }
+	if (q.search.length > 0) { m.set('q', q.search) }
+	const published = q.published ?? ''
+	const sort = q.sort ?? ''
+	if (published.length > 0) { m.set('published', published) }
+	if (sort.length > 0) { m.set('sort', sort) }
+	m.set('limit', '' + q.limit)
+	m.set('offset', '' + q.offset)
+	return get('/projects', m).then((body) => {
+		const projects = parseSummaryList(body)
+		return {
+			projects: projects, total: body.getNumber('total') ?? projects.length,
+			hasMore: body.getBoolean('hasMore') ?? false
+		} as ProjectPage
+	})
+}
+
+export function listProjects(q : ProjectQuery) : Promise<ProjectSummary[]> {
+	return listProjectPage(q).then((page) => page.projects)
+}
+
+export function getProject(id : string) : Promise<Project> {
+	return get('/projects/' + id).then((body) => {
+		return parseProject(body)
+	})
+}
+
+/** 彻底删除项目（连同分集、镜头、资产与修订历史）。 */
+export function deleteProject(id : string) : Promise<void> {
+	return del('/projects/' + id).then(() => {
+		return
+	})
+}
+
+/** 新建项目入参。字段与后端 createProjectReq 对齐。 */
+export type CreateProjectInput = {
+	title : string
+	prompt : string
+	inputMode : string
+	style : string
+	creationMode : string
+	/** 剧本生成用的文本模型；空串 = 后端默认 */
+	textModel : string
+	imageModel : string
+	language : string
+	ratio : string
+	duration : number
+	episodeCount : number
+}
+
+export function createProject(input : CreateProjectInput) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['title'] = input.title
+	body['prompt'] = input.prompt
+	body['inputMode'] = input.inputMode
+	body['style'] = input.style
+	body['creationMode'] = input.creationMode
+	if (input.textModel.length > 0) { body['textModel'] = input.textModel }
+	if (input.imageModel.length > 0) { body['imageModel'] = input.imageModel }
+	body['language'] = input.language
+	body['ratio'] = input.ratio
+	body['duration'] = input.duration
+	body['episodeCount'] = input.episodeCount
+	return post('/projects', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 改项目级字段（标题、风格、比例、总集数…）。
+ *
+ * 只传要改的字段，其余不传 —— 服务端是按指针判「这一项要不要改」的，
+ * 传空串会被当成「改成空」，不是「不修改」。
+ */
+export function patchProject(id : string, revision : number, fields : Map<string, any>) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return patch('/projects/' + id, body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+export function archiveProject(id : string, revision : number, archived : boolean = true) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['archived'] = archived
+	return post('/projects/' + id + '/archive', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/** 版本历史：version + createdAt 列表。 */
+export type VersionEntry = {
+	version : number
+	createdAt : string
+}
+
+export function fetchHistory(id : string) : Promise<VersionEntry[]> {
+	return get('/projects/' + id + '/history').then((body) => {
+		const out : VersionEntry[] = []
+		const arr = body.getArray<UTSJSONObject>('versions')
+		if (arr != null) {
+			for (let i = 0; i < arr!.length; i++) {
+				out.push({
+					version: arr![i].getNumber('version') ?? 0,
+					createdAt: arr![i].getString('createdAt') ?? ''
+				} as VersionEntry)
+			}
+		}
+		return out
+	})
+}
+
+export function restoreProject(id : string, revision : number, version : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['version'] = version
+	return post('/projects/' + id + '/restore', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+// ---------------- 分集 ----------------
+
+export function addEpisode(projectId : string, revision : number, title : string, script : string, count : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	if (title.length > 0) { body['title'] = title }
+	if (script.length > 0) { body['script'] = script }
+	if (count > 1) { body['count'] = count }
+	return post('/projects/' + projectId + '/episodes', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 改分集字段。
+ *
+ * 常用字段：title / script / scriptConfirmed / assetsConfirmed / assetIds / summary。
+ * 注意 scriptConfirmed 这类布尔值必须显式传 true/false，
+ * 服务端用指针接，不传 = 不改。
+ */
+export function patchEpisode(projectId : string, episodeId : string, revision : number, fields : Map<string, any>) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return patch('/projects/' + projectId + '/episodes/' + episodeId, body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 改本集默认视频模型。
+ *
+ * 后端会把 model 补成 {model,resolution}，并合并进本集所有镜头的 generation，
+ * 这样「生成全部镜头」和逐段重生成都会用同一个模型。只传 model 即可，
+ * 清晰度由后端按该模型的能力表取默认档。
+ */
+export function patchEpisodeGeneration(projectId : string, episodeId : string, revision : number, model : string) : Promise<Project> {
+	const generation = new UTSJSONObject()
+	generation['model'] = model
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['generation'] = generation
+	return patch('/projects/' + projectId + '/episodes/' + episodeId + '/generation', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+export function patchDelivery(projectId : string, episodeId : string, revision : number, resolution : number, subtitles : boolean) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['resolution'] = resolution
+	body['subtitleMode'] = subtitles ? 'burn' : 'sidecar'
+	return patch('/projects/' + projectId + '/episodes/' + episodeId + '/delivery', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/** 分集管理动作：duplicate 复制 / move 移动 / remove 删除。 */
+export function episodeAction(projectId : string, revision : number, episodeId : string, action : string, direction : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['episodeId'] = episodeId
+	body['action'] = action
+	if (action === 'move') { body['direction'] = direction }
+	return post('/projects/' + projectId + '/episode-actions', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+// ---------------- 镜头 ----------------
+
+export function addShot(projectId : string, episodeId : string, revision : number, fields : Map<string, any>) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return post('/projects/' + projectId + '/episodes/' + episodeId + '/shots', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+export function patchShot(projectId : string, episodeId : string, shotId : string, revision : number, fields : Map<string, any>) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return patch('/projects/' + projectId + '/episodes/' + episodeId + '/shots/' + shotId, body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+export function reorderShots(projectId : string, episodeId : string, revision : number, ids : string[]) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['ids'] = ids
+	return post('/projects/' + projectId + '/episodes/' + episodeId + '/shots/reorder', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 批量补封面：给「有视频但没有封面图」的镜头抽帧，写回 generatedLastFrame。
+ *
+ * 为什么必须走后端：小程序没有 ffmpeg，也不能对跨域视频做 canvas 抓帧。
+ * 后端用 ffmpeg 抽第 1 秒的帧，写回项目并落库 —— 只抽一次，之后列表直接读。
+ *
+ * 幂等：已有封面的镜头会被跳过，重复调用不会重复抽帧。
+ * limit 控制单次处理几个镜头（后端上限 60），一集 200 镜时前端可多次调用。
+ */
+export function syncShotCovers(projectId : string, episodeId : string, limit : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['limit'] = limit
+	return post('/projects/' + projectId + '/episodes/' + episodeId + '/covers', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 分段划分。
+ *
+ * body 二选一：
+ *   { startIds } —— 每段的起始镜头 id（服务端按顺序切段）
+ *   { order }    —— 直接给分好的段顺序
+ */
+export function patchSegments(projectId : string, episodeId : string, revision : number, startIds : string[] | null, order : string[] | null) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	if (startIds != null) { body['startIds'] = startIds! }
+	if (order != null) { body['order'] = order! }
+	return patch('/projects/' + projectId + '/episodes/' + episodeId + '/segments', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 镜头级编辑操作（editor 接口）。
+ *
+ * 一个接口覆盖 split / trim / hide / cue / transition 等一堆动作，
+ * 靠 `operation` 区分。这里只做透传 —— 动作语义在服务端，
+ * 前端硬编码一份枚举反而会和服务端漂移。
+ */
+/**
+ * 镜头级编辑操作（editor 接口）。
+ *
+ * 一个接口覆盖 split / trim / hide / cue / transition 等一堆动作，
+ * 靠 `operation` 区分。这里只做透传 —— 动作语义在服务端，
+ * 前端硬编码一份枚举反而会和服务端漂移。
+ *
+ * ⚠️ 透传**不能**用 `body.keys()`：UTSJSONObject 实例上没有 keys()
+ * （keys 是静态的 `UTSJSONObject.keys(obj)`），调实例方法运行时会抛
+ * `TypeError: body.keys is not a function`。
+ * 这里改用 JSON 往返做深拷贝：`JSON.stringify` 对 UTSJSONObject 是可靠的
+ * （http.uts 发请求体就是靠它），parseObject 回来还是 UTSJSONObject，
+ * 再把 revision 覆盖上去 —— 不需要枚举字段名，服务端加动作也不用改前端。
+ */
+export function editorAction(projectId : string, episodeId : string, revision : number, body : UTSJSONObject) : Promise<Project> {
+	let req = JSON.parseObject(JSON.stringify(body))
+	if (req == null) { req = new UTSJSONObject() }
+	const r : UTSJSONObject = req!
+	r['revision'] = revision
+	return post('/projects/' + projectId + '/episodes/' + episodeId + '/editor', r).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/** 配音全操作（editDubbing）。同样透传，动作名由服务端定义。 */
+export function patchDubbing(projectId : string, episodeId : string, revision : number, body : UTSJSONObject) : Promise<Project> {
+	let req = JSON.parseObject(JSON.stringify(body))
+	if (req == null) { req = new UTSJSONObject() }
+	const r : UTSJSONObject = req!
+	r['revision'] = revision
+	return patch('/projects/' + projectId + '/episodes/' + episodeId + '/dubbing', r).then((res) => {
+		return parseProject(res)
+	})
+}
+
+// ---------------- 资产 ----------------
+
+/** 资产入参。kind 必须是 character / scene / prop / voice 之一。 */
+export type AssetInput = {
+	kind : string
+	name : string
+	description : string
+	visualDescription : string
+	usageContext : string
+	copyId ?: string
+	episodeId ?: string
+}
+
+export function addAsset(projectId : string, revision : number, input : AssetInput) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['kind'] = input.kind
+	body['name'] = input.name
+	body['description'] = input.description
+	body['visualDescription'] = input.visualDescription
+	body['usageContext'] = input.usageContext
+	if (input.copyId != null) { body['copyId'] = input.copyId! }
+	if (input.episodeId != null) { body['episodeId'] = input.episodeId! }
+	return post('/projects/' + projectId + '/assets', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+export function patchAsset(projectId : string, assetId : string, revision : number, fields : Map<string, any>) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return patch('/projects/' + projectId + '/assets/' + assetId, body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/**
+ * 从整个项目里彻底删除资产。
+ *
+ * 和 `POST .../remove` 不是一回事：remove 只把资产从「当前这一集」移出（资产还在），
+ * delete 是把资产从项目里拿掉，后端会顺手清掉镜头参考、造型选择、配音说话人、
+ * 出场安排和画布卡片，避免提示词/导出里挂着悬空 id。
+ *
+ * 注意 HTTP 方法：DELETE 带 body。小程序端不支持 DELETE 带 body，
+ * http 层已改成 POST + X-HTTP-Method-Override，服务端 MethodOverride 会转回来。
+ */
+export function deleteAsset(projectId : string, assetId : string, revision : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	return del('/projects/' + projectId + '/assets/' + assetId, body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+/** 把资产从当前这一集移出（可恢复）。 */
+export function removeAssetFromEpisode(projectId : string, assetId : string, episodeId : string, revision : number) : Promise<Project> {
+	const body = new UTSJSONObject()
+	body['revision'] = revision
+	body['episodeId'] = episodeId
+	return post('/projects/' + projectId + '/assets/' + assetId + '/remove', body).then((res) => {
+		return parseProject(res)
+	})
+}
+
+// ---------------- 全局资产库 ----------------
+
+/** 库条目：资产本体 + 所属文件夹 + 来源项目。 */
+export type LibraryEntry = {
+	asset : Asset
+	folderId : string
+	projectId : string
+	projectTitle : string
+}
+
+export function listLibraryAssets(limit : number, offset : number) : Promise<LibraryEntry[]> {
+	const m = new Map<string, string>()
+	m.set('limit', '' + limit)
+	m.set('offset', '' + offset)
+	return get('/assets', m).then((body) => {
+		// 后端直接返回数组（不是 {assets:[...]}）。
+		// 注意：不能再用 `JSON.stringify(body)` + parseArray —— body 是
+		// UTSJSONObject，字符串化出来是 `{"__arr":[...]}`，parseArray 会得到 null，
+		// 资产库就永远是空的（2026-11-24 用户报「明明有资产却看不到」）。
+		// `arrayOf` 负责把 http 层包好的数组取回来。
+		const arr = arrayOf(body)
+		const out : LibraryEntry[] = []
+		for (let i = 0; i < arr.length; i++) {
+			const it = arr[i]
+			const a = it.getJSON('asset')
+			out.push({
+				asset: parseAsset(a),
+				folderId: it.getString('folderId') ?? '',
+				projectId: it.getString('projectId') ?? '',
+				projectTitle: it.getString('projectTitle') ?? ''
+			} as LibraryEntry)
+		}
+		return out
+	})
+}
+
+export function patchLibraryAsset(assetId : string, fields : Map<string, any>) : Promise<Asset> {
+	const body = new UTSJSONObject()
+	fields.forEach((v : any, k : string) => {
+		body[k] = v
+	})
+	return patch('/assets/' + assetId, body).then((res) => {
+		const a = res.getJSON('asset')
+		return parseAsset(a != null ? a! : res)
+	})
+}
+
+export function deleteLibraryAsset(assetId : string) : Promise<void> {
+	return del('/assets/' + assetId).then(() => {
+		return
+	})
+}
+
+/**
+ * POST /assets —— 直接在全局资产库建一条资产。
+ *
+ * 与网页端「资产中心 → 新建资产」同一个入口。后端 newAsset 的硬约束：
+ *   kind 必须是 character / scene / prop / voice 之一；
+ *   name、description **都必填**（description 空串会被 400 拒掉）。
+ * 所以 desc 为空时这里补一句占位描述，别让用户填个名字就被拒。
+ *
+ * 返回新建出来的资产（后端回 {asset}）；失败时返回 null。
+ * 页面拿 id 才能在建成后补传形象图（POST 只建字段，不接收 image）。
+ */
+export function createLibraryAsset(name : string, description : string, kind : string) : Promise<Asset | null> {
+	const body = new UTSJSONObject()
+	body['name'] = name
+	body['kind'] = kind
+	body['description'] = description.length > 0 ? description : name
+	// 角色默认三视图、其余单人图（后端也会兜，这里显式给上避免歧义）
+	body['imageLayout'] = kind === 'character' ? 'turnaround' : 'portrait'
+	return post('/assets', body).then((res) => {
+		const a = res.getJSON('asset')
+		if (a == null) { return null }
+		return parseAsset(a!)
+	})
+}
+
+/** 文件夹。 */
+export type Folder = {
+	id : string
+	name : string
+}
+
+export function listFolders() : Promise<Folder[]> {
+	return get('/folders').then((body) => {
+		const arr = arrayOf(body)
+		const out : Folder[] = []
+		for (let i = 0; i < arr.length; i++) {
+			out.push({
+				id: arr[i].getString('id') ?? '',
+				name: arr[i].getString('name') ?? ''
+			} as Folder)
+		}
+		return out
+	})
+}

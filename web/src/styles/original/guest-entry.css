@@ -1,0 +1,124 @@
+/* 登录页：左右分栏。
+   左侧是品牌面板（背景实拍图 + 文案），右侧是唯一的功能区（登录框）。
+
+   为什么要重写而不是在原来那套 .guest-card 上打补丁：
+   旧样式是「居中一张 420px 卡片 + 上下空荡」，1080p 屏上两侧全是纯黑，
+   第一眼像内部测试工具。改成左右后，左侧把「这是干什么的」讲清楚，
+   右侧只留操作，视觉重心和交互重心分开了。
+
+   断点 960px：低于它左侧收成一条顶栏（只留 logo），
+   否则窄屏上左栏只剩一条被压扁的图，比不显示更难看。 */
+
+.auth-shell{min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(420px,.85fr);background:#0a0b0d;color:#f2f4f6}
+
+/* ---------- 左：品牌面板 ---------- */
+.auth-hero{position:relative;display:flex;flex-direction:column;padding:34px 48px 30px;overflow:hidden;background-color:#08090b;background-size:cover;background-position:center 28%}
+/* 压暗层：图本身偏暗，但文案要压在最亮的光斑上，必须再加一层渐变保证对比度。
+   右下角额外加深，给底部产线清单留干净底。 */
+/* 压暗层：图本身偏暗，但文案要压在最亮的光斑上，必须再加一层渐变保证对比度。
+   两层叠加：竖向负责底部干净底，左侧横向负责「文案一定落在暗部」——
+   背景图会被 background-position 和视口比例推着走，文案固定贴左下，
+   只靠竖向渐变时 1920 宽度下标题会正好骑在人影的亮边上。 */
+.auth-hero-veil{position:absolute;inset:0;background:linear-gradient(180deg,#05060799 0%,#0506072e 26%,#08090bc9 72%,#08090bf7 100%),linear-gradient(96deg,#050607b8 0%,#05060766 42%,#05060700 72%)}
+.auth-hero>*:not(.auth-hero-veil){position:relative}
+
+.auth-hero-top{display:flex;align-items:center;justify-content:space-between}
+.auth-brand{display:flex;align-items:center;gap:11px}
+.auth-brand img{width:34px;height:34px;object-fit:contain;filter:drop-shadow(0 2px 6px #0008)}
+.auth-brand strong{display:flex;flex-direction:column;line-height:1.15}
+.auth-brand-en{font-size:16px;font-weight:650;letter-spacing:.4px}
+.auth-brand-cn{font-size:11px;font-weight:400;color:#9aa4ae;letter-spacing:2.5px}
+
+.auth-hero-body{margin-top:auto;max-width:560px;padding-bottom:26px}
+.auth-eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;letter-spacing:3px;color:#c9a06a;text-transform:uppercase;margin:0 0 18px}
+.auth-eyebrow::before{content:'';width:26px;height:1px;background:#c9a06a99}
+.auth-hero-body h1{font-size:clamp(30px,3.2vw,46px);line-height:1.24;font-weight:650;letter-spacing:-.5px;margin:0 0 16px;text-shadow:0 6px 30px #000a}
+.auth-hero-body h1 em{font-style:normal;background:linear-gradient(92deg,#ffcf8f,#e2724a 62%,#c2422d);-webkit-background-clip:text;background-clip:text;color:transparent}
+.auth-lede{font-size:14.5px;line-height:1.85;color:#b9c1c9;margin:0 0 30px;max-width:430px}
+
+.auth-points{list-style:none;margin:0;padding:0;display:grid;gap:16px;max-width:470px}
+.auth-points li{display:flex;gap:13px;align-items:flex-start}
+.auth-point-k{flex:none;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;font-size:10.5px;font-weight:600;color:#e0b57f;background:#c9a06a1f;border:1px solid #c9a06a3d}
+.auth-points strong{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
+.auth-points p{font-size:12.5px;line-height:1.72;color:#8f979f;margin:0}
+
+.auth-hero-foot{display:flex;align-items:center;gap:11px;padding-top:21px;border-top:1px solid #ffffff12;font-size:11px;color:#79818a;flex-wrap:wrap}
+.auth-hero-foot i{width:3px;height:3px;border-radius:50%;background:#4b5259}
+
+/* ---------- 右：登录框 ---------- */
+.auth-panel{position:relative;display:flex;flex-direction:column;padding:34px 40px 28px;background:linear-gradient(180deg,#111316,#0c0d0f);border-left:1px solid #ffffff0d}
+.auth-panel-top{display:flex;align-items:center;justify-content:space-between;min-height:34px}
+/* 语言选择器在登录页要跟着深色面板走。
+   LanguagePicker.vue 的 select 用的是 var(--q-surface,#fff) —— 全站并没有定义
+   --q-surface，于是永远走 #fff 兜底，在深色登录页右上角挂一块白板。
+   不动那个组件（它在别的页面确实需要亮底），只在登录页作用域内改色。 */
+.auth-panel .ui-language{color:#8b939b}
+.auth-panel .ui-language select{background:#14171a;border:1px solid #2b3036;color:#dfe4e9}
+/* 左栏窄屏隐藏后，右栏的 logo 才有意义；宽屏上两个 logo 重复，隐藏掉。 */
+.auth-brand-compact{display:none}
+
+.auth-box{margin:auto 0;width:100%;max-width:392px;align-self:center;padding:8px 0}
+.auth-box h2{font-size:25px;line-height:1.32;font-weight:640;margin:0 0 8px;letter-spacing:-.2px}
+.auth-sub{font-size:12.5px;line-height:1.7;color:#8b939b;margin:0 0 24px}
+
+.auth-tabs{display:flex;gap:22px;margin-bottom:22px;border-bottom:1px solid #ffffff0f}
+.auth-shell .auth-tabs button{position:relative;background:none;border:0;padding:0 0 11px;font-size:13.5px;color:#7d858d;font-weight:500;cursor:pointer;transition:color .15s}
+.auth-shell .auth-tabs button:hover{color:#c3cad1}
+.auth-shell .auth-tabs button.on{color:#f2f4f6}
+.auth-tabs button.on::after{content:'';position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:2px;background:linear-gradient(90deg,#f0b877,#d9704a)}
+
+.auth-form{display:grid;gap:15px}
+.auth-field{display:grid;gap:7px}
+.auth-field>span{font-size:12px;color:#9aa2aa;display:flex;align-items:center;gap:7px}
+.auth-field>span em{font-style:normal;font-size:10.5px;color:#666e76;border:1px solid #ffffff14;border-radius:3px;padding:0 5px}
+/* 元素级规则统一加 .auth-shell 前缀：全站有一套 `html[data-theme="light"] input`
+   克隆（选择器特异性 0,1,1），只写 `.auth-field input` 同样是 0,1,1，谁生效全看
+   文件加载顺序 —— 实测亮色主题下输入框被刷成白底、按钮被刷成浅灰。
+   提到 0,2,1 之后与主题无关，登录页永远是深色。 */
+.auth-shell .auth-field input{width:100%;height:44px;box-sizing:border-box;padding:0 13px;font-size:15px;border-radius:9px;border:1px solid #2b3036;background:#0d0f12;color:#f2f4f6;transition:border-color .15s,box-shadow .15s}
+.auth-shell .auth-field input::placeholder{color:#5b636b}
+.auth-shell .auth-field input:focus{outline:none;border-color:#c08a52;box-shadow:0 0 0 3px #c08a5226}
+
+.auth-code-row{display:flex;gap:9px}
+.auth-code-row input{flex:1;min-width:0}
+.auth-shell .auth-code-btn{flex:none;height:44px;padding:0 13px;font-size:12.5px;border-radius:9px;border:1px solid #2b3036;background:#171a1e;color:#dfe4e9;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s}
+.auth-shell .auth-code-btn:hover:not(:disabled){background:#1e2227;border-color:#3a4149}
+.auth-shell .auth-code-btn:disabled{color:#5c646c;cursor:not-allowed}
+
+.auth-shell .auth-submit{width:100%;height:46px;margin-top:5px;border:0;border-radius:9px;font-size:14px;font-weight:600;letter-spacing:.2px;color:#1a1208;cursor:pointer;background:linear-gradient(96deg,#ffd39b,#e08a58 55%,#cf6b40);box-shadow:0 10px 26px #cf6b4030;transition:filter .15s,box-shadow .15s}
+.auth-shell .auth-submit:hover:not(:disabled){filter:brightness(1.06);box-shadow:0 12px 30px #cf6b4040}
+.auth-shell .auth-submit:disabled{background:#22262b;color:#6a727a;box-shadow:none;cursor:not-allowed}
+
+.auth-switch{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:16px;font-size:12px;color:#666e76;flex-wrap:wrap}
+.auth-shell .auth-switch button{background:none;border:0;padding:0;font-size:12px;color:#c49563;cursor:pointer}
+.auth-shell .auth-switch button:hover{text-decoration:underline}
+
+.auth-or{position:relative;text-align:center;margin:22px 0 16px}
+.auth-or::before{content:'';position:absolute;left:0;right:0;top:50%;height:1px;background:#ffffff0f}
+.auth-or span{position:relative;padding:0 10px;background:#0e1013;font-size:11px;color:#60686f}
+
+.auth-shell .auth-guest{width:100%;height:42px;border-radius:9px;border:1px solid #2b3036;background:#14171a;color:#c8cfd6;font-size:13px;cursor:pointer;transition:background .15s}
+.auth-shell .auth-guest:hover:not(:disabled){background:#1b1f23}
+.auth-guest-note{font-size:11px;line-height:1.7;color:#6b7279;text-align:center;margin:10px 0 0}
+
+.auth-legal{margin:26px 0 0;font-size:10.5px;line-height:1.7;color:#565d64;text-align:center}
+
+/* ---------- 响应式 ---------- */
+@media(max-width:1180px){.auth-hero{padding:30px 34px 26px}.auth-panel{padding:30px 30px 24px}}
+@media(max-width:960px){
+  /* 必须写 minmax(0,1fr)。裸 1fr 的最小值按 auto 解析（= 内容最小宽度），
+     窄屏下单列最小宽会被 .auth-box 的 420px 撑住，390px 视口直接横向溢出：
+     手机号输入框、右上角语言选择器全被切掉。 */
+  .auth-shell{grid-template-columns:minmax(0,1fr);min-height:100dvh}
+  /* 左侧收成顶栏：只留一层极窄的光带做氛围，文案全收掉 */
+  .auth-hero{display:none}
+  .auth-brand-compact{display:flex}
+  .auth-panel{border-left:0;padding:24px 22px 30px;background:radial-gradient(ellipse at 50% -10%,#2a1e14 0,transparent 55%),#0a0b0d}
+  .auth-box{max-width:420px;padding-top:18px}
+  .auth-panel-top{margin-bottom:8px}
+}
+@media(max-width:420px){
+  .auth-shell .auth-field input,.auth-shell .auth-code-btn,.auth-shell .auth-submit{height:44px}
+  .auth-shell .auth-code-btn{padding:0 10px;font-size:12px}
+  .auth-box h2{font-size:22px}
+}

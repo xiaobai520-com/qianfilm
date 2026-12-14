@@ -1,0 +1,591 @@
+/**
+ * JSON → 领域模型的解析层。
+ *
+ * 为什么单独一层，而不是在接口函数里就地解析：
+ *   后端返回的是 `any` 形状（词法上是 UTSJSONObject），页面要的是强类型结构体。
+ *   把「取字段 + 给默认值」的脏活集中在这里，好处是：
+ *     ① 字段改名时只改一处，页面代码不用动；
+ *     ② 所有默认值统一（后端 omitempty 的字段真的可能整个不存在）；
+ *     ③ 页面里不会出现 `obj.getJSON('x')!` 这种到处是惊叹号的代码。
+ *
+ * 约定：任何字段缺失都不抛错，给「空值」默认值。只有解析整体结构失败才返回 null。
+ */
+import { strOf, numOf, boolOf, objOf, arrOf, strsOf, mediaUrlOf } from '@/common/http.uts'
+import type {
+	MediaRef, Cue, StagingEntry, StagingCue, Staging,
+	DubVersion, DubLine, Dubbing,
+	Shot, ShotTiming, ShotNarration, ExportResult, Episode,
+	AssetProfile, Appearance, SpeechVoice, VoiceHistoryEntry, Asset,
+	CanvasNodeData, CanvasNode, CanvasEdge, CanvasViewport, Canvas,
+	Project, ProjectSummary, TextDraft,
+	JobGenResult, JobInfo,
+	CurrentUser, SessionInfo,
+	VideoCatalogRow, GenerationCatalogRow, VideoDurationRow, StudioConfig
+} from '@/common/api.uts'
+
+// ---------------- 小工具 ----------------
+
+function mediaOf(o : UTSJSONObject | null) : MediaRef {
+	return {
+		url: strOf(o, 'url'), name: strOf(o, 'name'), label: strOf(o, 'label'),
+		source: strOf(o, 'source'), model: strOf(o, 'model'), createdAt: strOf(o, 'createdAt')
+	} as MediaRef
+}
+
+export function mediaList(o : UTSJSONObject | null, key : string) : MediaRef[] {
+	const out : MediaRef[] = []
+	const arr = arrOf(o, key)
+	for (let i = 0; i < arr.length; i++) {
+		out.push(mediaOf(arr[i]))
+	}
+	return out
+}
+
+function cueOf(o : UTSJSONObject | null) : Cue {
+	return {
+		text: strOf(o, 'text'), start: numOf(o, 'start'), end: numOf(o, 'end'),
+		hidden: boolOf(o, 'hidden')
+	} as Cue
+}
+
+/**
+ * 媒体字段归一化：后端有时给裸 URL 字符串，有时给 {url} 对象，有时给 null。
+ * web 端每个调用点都写 `typeof x === 'string' ? x : x.url`，这里收口成一处。
+ */
+function mediaStr(o : UTSJSONObject | null, key : string) : string {
+	return mediaUrlOf(o, key)
+}
+
+// ---------------- 出场安排 ----------------
+
+function stagingOf(o : UTSJSONObject | null) : Staging | null {
+	if (o == null) { return null }
+	const entries : StagingEntry[] = []
+	const ea = arrOf(o, 'entries')
+	for (let i = 0; i < ea.length; i++) {
+		const e = ea[i]
+		entries.push({
+			assetId: strOf(e, 'assetId'), start: numOf(e, 'start'), end: numOf(e, 'end'),
+			position: strOf(e, 'position'), action: strOf(e, 'action')
+		} as StagingEntry)
+	}
+	const speech : StagingCue[] = []
+	const sa = arrOf(o, 'speech')
+	for (let i = 0; i < sa.length; i++) {
+		const s = sa[i]
+		speech.push({
+			speakerId: strOf(s, 'speakerId'), speaker: strOf(s, 'speaker'),
+			mode: strOf(s, 'mode', 'onscreen'), start: numOf(s, 'start'),
+			end: numOf(s, 'end'), text: strOf(s, 'text')
+		} as StagingCue)
+	}
+	return {
+		timeOfDay: strOf(o, 'timeOfDay'), lighting: strOf(o, 'lighting'),
+		duration: numOf(o, 'duration'), source: strOf(o, 'source'),
+		entries: entries, speech: speech
+	} as Staging
+}
+
+// ---------------- 配音 ----------------
+
+function dubVersionOf(o : UTSJSONObject | null) : DubVersion {
+	return {
+		id: strOf(o, 'id'), url: strOf(o, 'url'), duration: numOf(o, 'duration'),
+		voiceId: strOf(o, 'voiceId'), speed: numOf(o, 'speed', 1),
+		speakerId: strOf(o, 'speakerId'), text: strOf(o, 'text'),
+		createdAt: strOf(o, 'createdAt'), fingerprint: strOf(o, 'fingerprint')
+	} as DubVersion
+}
+
+function dubLineOf(o : UTSJSONObject | null) : DubLine {
+	const versions : DubVersion[] = []
+	const va = arrOf(o, 'versions')
+	for (let i = 0; i < va.length; i++) {
+		versions.push(dubVersionOf(va[i]))
+	}
+	return {
+		id: strOf(o, 'id'), text: strOf(o, 'text'), speakerId: strOf(o, 'speakerId'),
+		start: numOf(o, 'start'), duration: numOf(o, 'duration'),
+		playbackRate: numOf(o, 'playbackRate', 1),
+		enabled: boolOf(o, 'enabled', true),
+		audio: strOf(o, 'audio'), audioName: strOf(o, 'audioName'),
+		volume: numOf(o, 'volume', 1), autoStart: boolOf(o, 'autoStart'),
+		modelVoiced: boolOf(o, 'modelVoiced'),
+		voiceOverride: parseVoiceOverride(objOf(o, 'voiceOverride')),
+		activeVersion: strOf(o, 'activeVersion'),
+		versions: versions
+	} as DubLine
+}
+
+function parseVoiceOverride(o : UTSJSONObject | null) : { voiceId : string, speed : number } | null {
+	if (o == null) { return null }
+	return { voiceId: strOf(o, 'voiceId'), speed: numOf(o, 'speed', 1) }
+}
+
+function dubbingOf(o : UTSJSONObject | null) : Dubbing | null {
+	if (o == null) { return null }
+	const lines : DubLine[] = []
+	const la = arrOf(o, 'lines')
+	for (let i = 0; i < la.length; i++) {
+		lines.push(dubLineOf(la[i]))
+	}
+	return {
+		enabled: boolOf(o, 'enabled'), voiceId: strOf(o, 'voiceId'),
+		speed: numOf(o, 'speed', 1), language: strOf(o, 'language'),
+		originalVolume: numOf(o, 'originalVolume', 1),
+		needsReview: boolOf(o, 'needsReview'), lines: lines
+	} as Dubbing
+}
+
+// ---------------- 镜头 ----------------
+
+function narrationOf(o : UTSJSONObject | null) : ShotNarration | null {
+	if (o == null) { return null }
+	// enabled 缺省视为 false：后端只有在真的启用时才写 true，
+	// 老数据（没有这个字段）一律按「没配旁白」处理，不能默认开启。
+	return {
+		enabled: boolOf(o, 'enabled'), voiceId: strOf(o, 'voiceId'),
+		speed: numOf(o, 'speed', 1), text: strOf(o, 'text'),
+		url: mediaStr(o, 'url'), name: strOf(o, 'name'),
+		model: strOf(o, 'model')
+	} as ShotNarration
+}
+
+export function parseShot(o : UTSJSONObject | null) : Shot {
+	const gen = objOf(o, 'generation')
+	return {
+		id: strOf(o, 'id'), index: numOf(o, 'index'), description: strOf(o, 'description'),
+		dialogue: strOf(o, 'dialogue'), camera: strOf(o, 'camera'),
+		duration: numOf(o, 'duration'), segment: strOf(o, 'segment'),
+		video: mediaStr(o, 'video'),
+		// previewVideo 是「带配音的副本」，后端 domain.Shot 有声明；
+		// 没有它播放页就只能放无声原片。
+		previewVideo: mediaStr(o, 'previewVideo'),
+		videoSource: strOf(o, 'videoSource'), sourceStart: numOf(o, 'sourceStart'),
+		lastFrame: mediaStr(o, 'lastFrame'), image: mediaStr(o, 'image'),
+		generatedLastFrame: mediaStr(o, 'generatedLastFrame'),
+		versions: mediaList(o, 'versions'),
+		imageVersions: mediaList(o, 'imageVersions'),
+		videoVersions: mediaList(o, 'videoVersions'),
+		status: strOf(o, 'status'), segmentStatus: strOf(o, 'segmentStatus'),
+		staging: stagingOf(objOf(o, 'staging')),
+		dubbing: dubbingOf(objOf(o, 'dubbing')),
+		generationModel: strOf(gen, 'model'),
+		generationResolution: strOf(gen, 'resolution'),
+		narration: narrationOf(objOf(o, 'narration')),
+		subtitles: cuesOf(o)
+	} as Shot
+}
+
+/**
+ * 镜头字幕归一：后端有两套存储形式，这里收口成数组。
+ *
+ *   subtitles: [ {text,start,end,hidden}, … ]   ← editor 的 subtitles 操作写的
+ *   subtitle : {text,start,end,hidden}          ← 老版本 / 单条写入
+ *
+ * 两边都可能同时存在（历史数据），所以：有数组就用数组，
+ * 数组为空但单条有内容就包成一条；都没有就是空数组。
+ */
+function cuesOf(o : UTSJSONObject | null) : Cue[] {
+	const out : Cue[] = []
+	const arr = arrOf(o, 'subtitles')
+	for (let i = 0; i < arr.length; i++) {
+		out.push(cueOf(arr[i]))
+	}
+	if (out.length === 0) {
+		const one = objOf(o, 'subtitle')
+		if (one != null) {
+			const t : string = strOf(one, 'text')
+			if (t.length > 0) { out.push(cueOf(one)) }
+		}
+	}
+	return out
+}
+
+function shotTimingOf(o : UTSJSONObject | null) : ShotTiming | null {
+	if (o == null) { return null }
+	return {
+		mode: strOf(o, 'mode', 'auto'), minSeconds: numOf(o, 'minSeconds'),
+		maxSeconds: numOf(o, 'maxSeconds'), model: strOf(o, 'model')
+	} as ShotTiming
+}
+
+function exportOf(o : UTSJSONObject | null) : ExportResult | null {
+	if (o == null) { return null }
+	return {
+		url: strOf(o, 'url'), video: strOf(o, 'video'), subtitle: strOf(o, 'subtitle'),
+		duration: numOf(o, 'duration'), format: strOf(o, 'format'),
+		createdAt: strOf(o, 'createdAt'), versions: mediaList(o, 'versions')
+	} as ExportResult
+}
+
+// ---------------- 分集 ----------------
+
+export function parseEpisode(o : UTSJSONObject | null) : Episode {
+	const shots : Shot[] = []
+	const sa = arrOf(o, 'shots')
+	for (let i = 0; i < sa.length; i++) {
+		shots.push(parseShot(sa[i]))
+	}
+
+	// videoSegments 是 string[][]：每段一组镜头 id。
+	//
+	// 为什么要绕一圈 JSON.stringify → parseArray：
+	//   UTSJSONObject 的 getArray(key) 只能从**对象**上按 key 取数组，
+	//   而这里每个元素本身就是数组（没有 key）。UTSJSONObject 没有「我是数组」的
+	//   取值接口，所以先把它序列化回字符串、再按 string[] 解析 —— 元素量很小
+	//   （一段最多几十个 id），代价可以忽略，换来的是不依赖未定义行为。
+	const segments : string[][] = []
+	const ga = arrOf(o, 'videoSegments')
+	for (let i = 0; i < ga.length; i++) {
+		const seg = JSON.parseArray<string>(JSON.stringify(ga[i]))
+		if (seg != null) {
+			segments.push(seg!)
+		}
+	}
+
+	const gen = objOf(o, 'generation')
+	const nv = objOf(o, 'narrationVoice')
+	const delivery = objOf(o, 'delivery')
+	const assetIds = strsOf(o, 'assetIds')
+
+	return {
+		id: strOf(o, 'id'), title: strOf(o, 'title'), script: strOf(o, 'script'),
+		scriptConfirmed: boolOf(o, 'scriptConfirmed'),
+		assetsConfirmed: boolOf(o, 'assetsConfirmed'),
+		assetsRecognized: o?.getArray<string>('recognizedAssetIds') != null,
+		assetIds: assetIds,
+		usedAssetIds: o?.getArray<string>('usedAssetIds') ?? assetIds,
+		shots: shots,
+		videoSegments: segments,
+		shotTiming: shotTimingOf(objOf(o, 'shotTiming')),
+		export: exportOf(objOf(o, 'export')),
+		dubbing: dubbingOf(objOf(o, 'dubbing')),
+		narrationVoiceId: strOf(nv, 'voiceId'),
+		narrationVoiceSpeed: numOf(nv, 'speed', 1),
+		summary: strOf(o, 'summary'),
+		generationModel: strOf(gen, 'model'),
+		generationResolution: strOf(gen, 'resolution'),
+		deliveryResolution: numOf(delivery, 'resolution', 720),
+		deliverySubtitles: strOf(delivery, 'subtitleMode') !== 'sidecar'
+	} as Episode
+}
+
+// ---------------- 资产 ----------------
+
+function profileOf(o : UTSJSONObject | null) : AssetProfile | null {
+	if (o == null) { return null }
+	return {
+		gender: strOf(o, 'gender'), age: strOf(o, 'age'), era: strOf(o, 'era'),
+		class: strOf(o, 'class'), occupation: strOf(o, 'occupation')
+	} as AssetProfile
+}
+
+function appearanceOf(o : UTSJSONObject | null) : Appearance {
+	return {
+		id: strOf(o, 'id'), name: strOf(o, 'name'), description: strOf(o, 'description'),
+		image: mediaStr(o, 'image'), versions: mediaList(o, 'versions'),
+		imageLayout: strOf(o, 'imageLayout', 'portrait'),
+		imagePrompt: strOf(o, 'imagePrompt'), source: strOf(o, 'source')
+	} as Appearance
+}
+
+function speechVoiceOf(o : UTSJSONObject | null) : SpeechVoice | null {
+	if (o == null) { return null }
+	const id = strOf(o, 'voiceId')
+	// 空 voiceId = 不绑定。返回 null 让界面直接判 `== null`，
+	// 免得每处都要写 `voiceId.length === 0`。
+	if (id.length === 0) { return null }
+	return {
+		voiceId: id, speed: numOf(o, 'speed', 1), pitch: numOf(o, 'pitch'),
+		style: strOf(o, 'style'), reason: strOf(o, 'reason'), voice: strOf(o, 'voice')
+	} as SpeechVoice
+}
+
+function voiceHistoryOf(o : UTSJSONObject | null) : VoiceHistoryEntry {
+	return {
+		id: strOf(o, 'id'), voice: speechVoiceOf(objOf(o, 'voice')),
+		savedAt: strOf(o, 'savedAt'), source: strOf(o, 'source')
+	} as VoiceHistoryEntry
+}
+
+export function parseAsset(o : UTSJSONObject | null) : Asset {
+	const appearances : Appearance[] = []
+	const aa = arrOf(o, 'appearances')
+	for (let i = 0; i < aa.length; i++) {
+		appearances.push(appearanceOf(aa[i]))
+	}
+	const history : VoiceHistoryEntry[] = []
+	const ha = arrOf(o, 'voiceHistory')
+	for (let i = 0; i < ha.length; i++) {
+		history.push(voiceHistoryOf(ha[i]))
+	}
+	const vs = objOf(o, 'voiceSample')
+	const sp = objOf(o, 'speechPreview')
+	return {
+		id: strOf(o, 'id'), kind: strOf(o, 'kind', 'character'),
+		name: strOf(o, 'name'), description: strOf(o, 'description'),
+		visualDescription: strOf(o, 'visualDescription'),
+		usageContext: strOf(o, 'usageContext'),
+		profile: profileOf(objOf(o, 'profile')),
+		personality: strsOf(o, 'personality'), traits: strsOf(o, 'traits'),
+		image: mediaStr(o, 'image'),
+		imageLayout: strOf(o, 'imageLayout', 'portrait'),
+		versions: mediaList(o, 'versions'),
+		audio: mediaStr(o, 'audio'), audioName: strOf(o, 'audioName'),
+		createdAt: strOf(o, 'createdAt'), source: strOf(o, 'source'),
+		archived: boolOf(o, 'archived'),
+		projectTitle: strOf(o, 'projectTitle'),
+		appearances: appearances, activeAppearanceId: strOf(o, 'activeAppearanceId'),
+		imageStyle: strOf(o, 'imageStyle'), imagePrompt: strOf(o, 'imagePrompt'),
+		speechVoice: speechVoiceOf(objOf(o, 'speechVoice')),
+		accent: strOf(o, 'accent'),
+		voiceSampleUrl: strOf(vs, 'url'), voiceSampleName: strOf(vs, 'name'),
+		speechPreviewUrl: strOf(sp, 'url'), speechPreviewText: strOf(sp, 'text'),
+		voiceHistory: history
+	} as Asset
+}
+
+// ---------------- 画布 ----------------
+
+function canvasDataOf(o : UTSJSONObject | null) : CanvasNodeData | null {
+	if (o == null) { return null }
+	return {
+		prompt: strOf(o, 'prompt'), text: strOf(o, 'text'),
+		imageUrl: strOf(o, 'imageUrl'), videoUrl: strOf(o, 'videoUrl'),
+		audioUrl: strOf(o, 'audioUrl'), lastFrame: strOf(o, 'lastFrame'),
+		model: strOf(o, 'model'), resolution: strOf(o, 'resolution'),
+		aspect: strOf(o, 'aspect'), duration: numOf(o, 'duration'),
+		voiceId: strOf(o, 'voiceId'), speed: numOf(o, 'speed', 1),
+		label: strOf(o, 'label'), status: strOf(o, 'status'),
+		error: strOf(o, 'error'), taskId: strOf(o, 'taskId')
+	} as CanvasNodeData
+}
+
+function canvasNodeOf(o : UTSJSONObject | null) : CanvasNode {
+	return {
+		id: strOf(o, 'id'), kind: strOf(o, 'kind', 'text'),
+		x: numOf(o, 'x'), y: numOf(o, 'y'), title: strOf(o, 'title'),
+		width: numOf(o, 'width'), height: numOf(o, 'height'),
+		groupId: strOf(o, 'groupId'), data: canvasDataOf(objOf(o, 'data'))
+	} as CanvasNode
+}
+
+function canvasEdgeOf(o : UTSJSONObject | null) : CanvasEdge {
+	return {
+		id: strOf(o, 'id'), from: strOf(o, 'from'), to: strOf(o, 'to'),
+		label: strOf(o, 'label'), fromPort: strOf(o, 'fromPort'),
+		toPort: strOf(o, 'toPort')
+	} as CanvasEdge
+}
+
+function canvasOf(o : UTSJSONObject | null) : Canvas | null {
+	if (o == null) { return null }
+	const nodes : CanvasNode[] = []
+	const na = arrOf(o, 'nodes')
+	for (let i = 0; i < na.length; i++) {
+		nodes.push(canvasNodeOf(na[i]))
+	}
+	const edges : CanvasEdge[] = []
+	const ea = arrOf(o, 'edges')
+	for (let i = 0; i < ea.length; i++) {
+		edges.push(canvasEdgeOf(ea[i]))
+	}
+	const vp = objOf(o, 'viewport')
+	return {
+		nodes: nodes, edges: edges,
+		viewport: {
+			x: numOf(vp, 'x'), y: numOf(vp, 'y'), zoom: numOf(vp, 'zoom', 1)
+		} as CanvasViewport
+	} as Canvas
+}
+
+// ---------------- 项目 ----------------
+
+/**
+ * 剧本建议草稿。
+ *
+ * 后端 `project["textDrafts"]` 是 `[]map[string]any`，字段全部是自填的，
+ * 所以这里逐字段给默认值 —— 少一个不会抛错，只是那一栏空着。
+ */
+function textDraftOf(o : UTSJSONObject | null) : TextDraft {
+	return {
+		id: strOf(o, 'id'), episodeId: strOf(o, 'episodeId'),
+		mode: strOf(o, 'mode'), original: strOf(o, 'original'),
+		text: strOf(o, 'text'), source: strOf(o, 'source'),
+		createdAt: strOf(o, 'createdAt')
+	} as TextDraft
+}
+
+export function parseProject(o : UTSJSONObject | null) : Project {
+	const episodes : Episode[] = []
+	const ea = arrOf(o, 'episodes')
+	for (let i = 0; i < ea.length; i++) {
+		episodes.push(parseEpisode(ea[i]))
+	}
+	const assets : Asset[] = []
+	const aa = arrOf(o, 'assets')
+	for (let i = 0; i < aa.length; i++) {
+		assets.push(parseAsset(aa[i]))
+	}
+	const drafts : TextDraft[] = []
+	const da = arrOf(o, 'textDrafts')
+	for (let i = 0; i < da.length; i++) {
+		drafts.push(textDraftOf(da[i]))
+	}
+	return {
+		id: strOf(o, 'id'), title: strOf(o, 'title'), prompt: strOf(o, 'prompt'),
+		inputMode: strOf(o, 'inputMode', 'idea'), style: strOf(o, 'style'),
+		creationMode: strOf(o, 'creationMode', 'whole'),
+		imageModel: strOf(o, 'imageModel'),
+		language: strOf(o, 'language'), ratio: strOf(o, 'ratio', '16:9'),
+		duration: numOf(o, 'duration'), episodeCount: numOf(o, 'episodeCount'),
+		outline: strOf(o, 'outline'), outlineConfirmed: boolOf(o, 'outlineConfirmed'),
+		coverImage: mediaStr(o, 'coverImage'),
+		episodes: episodes, canvas: canvasOf(objOf(o, 'canvas')), assets: assets,
+		textDrafts: drafts,
+		revision: numOf(o, 'revision'), archived: boolOf(o, 'archived'),
+		createdAt: strOf(o, 'createdAt'), updatedAt: strOf(o, 'updatedAt')
+	} as Project
+}
+
+export function parseSummary(o : UTSJSONObject | null) : ProjectSummary {
+	return {
+		id: strOf(o, 'id'), title: strOf(o, 'title'), style: strOf(o, 'style'),
+		ratio: strOf(o, 'ratio', '16:9'), duration: numOf(o, 'duration'),
+		creationMode: strOf(o, 'creationMode', 'whole'),
+		episodeTotal: numOf(o, 'episodeTotal'), archived: boolOf(o, 'archived'),
+		published: boolOf(o, 'published'),
+		cover: mediaStr(o, 'cover'), updatedAt: strOf(o, 'updatedAt'),
+		createdAt: strOf(o, 'createdAt')
+	} as ProjectSummary
+}
+
+export function parseSummaryList(body : UTSJSONObject | null) : ProjectSummary[] {
+	const out : ProjectSummary[] = []
+	const arr = arrOf(body, 'projects')
+	for (let i = 0; i < arr.length; i++) {
+		out.push(parseSummary(arr[i]))
+	}
+	return out
+}
+
+// ---------------- 任务 ----------------
+
+export function parseJob(o : UTSJSONObject | null) : JobInfo {
+	const results : JobGenResult[] = []
+	const ra = arrOf(o, 'generationResults')
+	for (let i = 0; i < ra.length; i++) {
+		results.push({
+			kind: strOf(ra[i], 'kind'), model: strOf(ra[i], 'model')
+		} as JobGenResult)
+	}
+	const ex = objOf(o, 'execution')
+	return {
+		id: strOf(o, 'id'), projectId: strOf(o, 'projectId'), kind: strOf(o, 'kind'),
+		status: strOf(o, 'status', 'queued'), progress: numOf(o, 'progress'),
+		error: strOf(o, 'error'), createdAt: strOf(o, 'createdAt'),
+		updatedAt: strOf(o, 'updatedAt'), retryOf: strOf(o, 'retryOf'),
+		canvas: boolOf(o, 'canvas'), library: boolOf(o, 'library'),
+		completedTargets: numOf(o, 'completedTargets'),
+		totalTargets: numOf(o, 'totalTargets'),
+		targetName: strOf(ex, 'targetName'), phase: strOf(ex, 'phase'),
+		generationResults: results
+	} as JobInfo
+}
+
+// ---------------- 会话 ----------------
+
+export function parseUser(o : UTSJSONObject | null) : CurrentUser | null {
+	if (o == null) { return null }
+	return {
+		id: strOf(o, 'id'), username: strOf(o, 'username'),
+		displayName: strOf(o, 'displayName'), avatar: strOf(o, 'avatar'),
+		bio: strOf(o, 'bio'), isAdmin: boolOf(o, 'isAdmin'),
+		isGuest: boolOf(o, 'isGuest'), phone: strOf(o, 'phone'),
+		phoneBound: boolOf(o, 'phoneBound'),
+		bonnieBound: boolOf(o, 'bonnieBound'), bonnieWallet: boolOf(o, 'bonnieWallet')
+	} as CurrentUser
+}
+
+export function parseSession(o : UTSJSONObject | null) : SessionInfo {
+	return {
+		enabled: boolOf(o, 'enabled', true), user: parseUser(objOf(o, 'user')),
+		token: strOf(o, 'token'),
+		guestEnabled: boolOf(o, 'guestEnabled'),
+		registrationEnabled: boolOf(o, 'registrationEnabled', true),
+		bonnieApiEnabled: boolOf(o, 'bonnieApiEnabled')
+	} as SessionInfo
+}
+
+// ---------------- 配置 ----------------
+
+export function parseConfig(o : UTSJSONObject | null) : StudioConfig {
+	const vc : VideoCatalogRow[] = []
+	const va = arrOf(o, 'videoCatalog')
+	for (let i = 0; i < va.length; i++) {
+		const r = va[i]
+		vc.push({
+			model: strOf(r, 'model'), resolution: strOf(r, 'resolution'),
+			workspace: strOf(r, 'workspace'),
+			creditsPerCall: numOf(r, 'creditsPerCall'),
+			creditsPerSecond: numOf(r, 'creditsPerSecond')
+		} as VideoCatalogRow)
+	}
+	// videoQualityOptions 是 { 模型: { resolutions, duration:[min,max] } }。
+	// UTSJSONObject 是动态对象，只能先取 key 列表再逐个 getJSON。
+	const vd : VideoDurationRow[] = []
+	const vq = objOf(o, 'videoQualityOptions')
+	if (vq != null) {
+		const models = UTSJSONObject.keys(vq!)
+		for (let i = 0; i < models.length; i++) {
+			const entry = vq!.getJSON(models[i])
+			if (entry == null) { continue }
+			const bounds = entry!.getArray<number>('duration')
+			if (bounds == null || bounds!.length < 2) { continue }
+			vd.push({
+				model: models[i], minSeconds: bounds![0], maxSeconds: bounds![1]
+			} as VideoDurationRow)
+		}
+	}
+	const gc : GenerationCatalogRow[] = []
+	const ga = arrOf(o, 'generationCatalog')
+	for (let i = 0; i < ga.length; i++) {
+		const r = ga[i]
+		gc.push({
+			kind: strOf(r, 'kind'), model: strOf(r, 'model'),
+			resolution: strOf(r, 'resolution'),
+			creditsPerCall: numOf(r, 'creditsPerCall'),
+			creditsPerSecond: numOf(r, 'creditsPerSecond'),
+			inputPerThousand: numOf(r, 'inputPerThousand'),
+			outputPerThousand: numOf(r, 'outputPerThousand')
+		} as GenerationCatalogRow)
+	}
+	const ent = objOf(o, 'entitlements')
+	const usage = objOf(o, 'usage')
+	return {
+		version: strOf(o, 'version'), mode: strOf(o, 'mode', 'live'),
+		styles: strsOf(o, 'styles'), ratios: strsOf(o, 'ratios'),
+		videoModels: strsOf(o, 'videoModels'), videoDurations: vd,
+		videoModel: strOf(o, 'videoModel'),
+		videoResolution: strOf(o, 'videoResolution'),
+		videoApiStyle: strOf(o, 'videoApiStyle'),
+		textProvider: strOf(o, 'textProvider'), textModel: strOf(o, 'textModel'),
+		textMaxTokens: numOf(o, 'textMaxTokens'),
+		imageModel: strOf(o, 'imageModel'), speechModel: strOf(o, 'speechModel'),
+		textModels: strsOf(o, 'textModels'), storyTextModels: strsOf(o, 'storyTextModels'),
+		imageModels: strsOf(o, 'imageModels'),
+		textReady: boolOf(o, 'textReady'), imageReady: boolOf(o, 'imageReady'),
+		videoReady: boolOf(o, 'videoReady'), speechReady: boolOf(o, 'speechReady'),
+		asrReady: boolOf(o, 'asrReady'),
+		imageReferenceReady: boolOf(o, 'imageReferenceReady'),
+		voiceReady: boolOf(o, 'voiceReady'), speechVoices: strsOf(o, 'speechVoices'),
+		videoCatalog: vc, generationCatalog: gc,
+		maxResolution: strOf(ent, 'maxResolution'),
+		dramaReady: boolOf(o, 'dramaReady'),
+		novelCatalogReady: boolOf(o, 'novelCatalogReady'),
+		cloud: boolOf(o, 'cloud'),
+		creditsBalance: numOf(usage, 'creditsBalance'),
+		creditsUnlimited: boolOf(usage, 'unlimited')
+	} as StudioConfig
+}

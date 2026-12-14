@@ -1,0 +1,124 @@
+/**
+ * 主题映射 —— 把 App.uvue 里那两套 `th-l-* / th-d-*` class 包成可读的 token。
+ *
+ * 为什么不用 CSS 变量：
+ *   uvue App 端 `--x` 要 HBuilderX 4.71+，小程序端「根定义 + 子孙继承」不可靠，
+ *   `:style` 里的 var() 解析不了会整条失效。配色走「两套 class + 运行时切 class」，
+ *   三端一致，且不依赖任何新版本特性。
+ *
+ * 用法（关键：token 一定要拼在字符串**最后**）：
+ *   <text :class="'sec-t ' + t.title">
+ *
+ *   uvue 的单 class 优先级按「class 属性里的书写顺序」判定，后写的赢。
+ *   拼在最后 = 稳定覆盖组件 class 里的浅色写死值，不必去删那些声明
+ *   （删了万一漏一处就掉色，留着还能当兜底）。
+ *
+ * 类目：
+ *   screen 页面底  card 卡片  panel 次级面  field 输入/按钮底  glass 玻璃件
+ *   title 标题  body 正文  sub 次级  hint 辅助  ink 品牌蓝  onArt 压图白字
+ */
+export type ThemeTokens = {
+	isDark : boolean,
+	/** 整页底 */
+	screen : string,
+	/** 卡片（底 + 描边） */
+	cardBox : string,
+	/** 次级面（底 + 描边） */
+	panelBox : string,
+	/** 输入框 / 圆形按钮（底 + 描边） */
+	fieldBox : string,
+	/** 未选中 chip（底 + 描边） */
+	chipBox : string,
+	/** 选中 chip（底 + 描边） */
+	chipOnBox : string,
+	/** 段控 / tab 槽（底 + 描边） */
+	segBox : string,
+	/** 玻璃胶囊（底 + 描边） */
+	glassBox : string,
+	/** 开了真模糊时更透一档的玻璃底 */
+	glassBlur : string,
+	/** 深色内嵌面板（剧本卡、菜单、统计条）+ 描边 */
+	insetBox : string,
+	/** 卡片下沉底座 */
+	under : string,
+	/** 剧照 / 封面卡描边 */
+	artLine : string,
+	/** 当前选中那张剧照卡的描边（比 artLine 亮一档，表示「更近」） */
+	artLineOn : string,
+	/** 胶囊顶缘镜面高光 / 下缘反光 */
+	tabHigh : string,
+	tabLow : string,
+	/** 分隔线 */
+	hair : string,
+	/** 未选中页码点 / 进度槽 */
+	dot : string,
+	/** 选中页码点 */
+	dotOn : string,
+	/** 开关轨道（关） */
+	swTrack : string,
+	/** 开关圆点 */
+	swKnob : string,
+	/** 输入框占位符颜色（给内联 placeholder-style 用） */
+	ph : string,
+	/** 文字 */
+	title : string,
+	body : string,
+	sub : string,
+	hint : string,
+	ink : string,
+	inkSoft : string,
+	/** 压在图上的白色微亮底（播放页字幕条、操作键） */
+	onArtChip : string,
+	/** 压在图上的一级字（剧照标题、播放页大标题） */
+	onArt : string,
+	/** 压在图上的次级字（剧照副标题、播放页说明） */
+	onArtSub : string,
+	/** 品牌渐变（按钮 / 头像 / 选中胶囊），深浅主题共用 */
+	brand : string
+}
+
+function build(dark : boolean) : ThemeTokens {
+	const k : string = dark ? 'd' : 'l'
+	const p : string = 'th-' + k + '-'
+	return {
+		isDark: dark,
+		screen: p + 'screen',
+		cardBox: p + 'card ' + p + 'card-line',
+		panelBox: p + 'panel ' + p + 'panel-line',
+		fieldBox: p + 'field ' + p + 'field-line',
+		chipBox: p + 'chip ' + p + 'chip-line',
+		chipOnBox: p + 'chip-on ' + p + 'chip-on-line',
+		segBox: p + 'seg ' + p + 'seg-line',
+		glassBox: p + 'glass ' + p + 'glass-line',
+		glassBlur: p + 'glass-blur',
+		insetBox: p + 'inset ' + p + 'inset-line',
+		under: p + 'under',
+		artLine: p + 'art-line',
+		artLineOn: p + 'art-line-on',
+		tabHigh: p + 'tbhl',
+		tabLow: p + 'tbfl',
+		hair: p + 'hair',
+		dot: p + 'track',
+		dotOn: p + 'dot-on',
+		swTrack: p + 'sw-track',
+		swKnob: p + 'sw-knob',
+		ph: p + 'ph',
+		title: p + 'title',
+		body: p + 'body',
+		sub: p + 'sub',
+		hint: p + 'hint',
+		ink: p + 'ink',
+		inkSoft: p + 'ink-soft',
+		onArtChip: 'th-on-art-chip',
+		onArt: 'th-on-art',
+		onArtSub: 'th-on-art-sub',
+		brand: 'th-brand'
+	} as ThemeTokens
+}
+
+const LIGHT : ThemeTokens = build(false)
+const DARK : ThemeTokens = build(true)
+
+export function themeOf(dark : boolean) : ThemeTokens {
+	return dark ? DARK : LIGHT
+}

@@ -1,0 +1,222 @@
+/**
+ * 画风目录（带预览图）。
+ *
+ * 与网页端 web/src/assets/reference/styles.json 逐项对齐：
+ *   同名、同分类、同顺序，末尾再追加后端额外认的 6 个（那几个没有预览图）。
+ *
+ * 图片全部走 OSS 缩略图（与网页端 assets/reference/index.ts::referenceUrl 同一条规则）：
+ *   https://qianfilmcos.yuanjet.com/media/style-0xx.webp?imageMogr2/thumbnail/240x180
+ * 原图 130KB 一张、137 张 ≈ 17MB，小程序包里塞不下；
+ * 缩略后 8KB 一张，整屏预加载也就几百 KB，而且不占包体（远程 URL）、换图不用重新发版。
+ *
+ * 名字必须一字不差 —— 后端按白名单校验 style，写错会被拒。
+ */
+import { MEDIA_ORIGIN } from '@/common/env.uts'
+
+export type StyleItem = {
+	/** 画风名，提交给后端的原值 */
+	name : string
+	/** 分类（真人 / 2D / 3D） */
+	cat : string
+	/** 预览图（OSS 缩略图 240×180）。空串 = 这张没有预览图（末尾追加的 6 个） */
+	img : string
+	/**
+	 * 缺图时的占位底。
+	 * 用户明确要求：没有图片就显示「暂无图片」，不要再出现机器人。
+	 * 这里给一块中性冷灰面，卡上直接写「暂无图片」四个字。
+	 */
+	ph : string
+}
+
+export const STYLE_CATS : string[] = ['真人', '2D', '3D']
+
+export const STYLE_OSS : string = MEDIA_ORIGIN + '/'
+
+/**
+ * 画风缩略图地址。
+ * 240×180 够 2 倍屏下 120×90 的卡用；`imageMogr2` 是 OSS 的图片处理参数，
+ * 不带参数会拉 130KB 原图 —— 137 张就是 17MB，列表会明显卡。
+ */
+export function styleImg(file : string) : string {
+	if (file.length === 0) { return '' }
+	return STYLE_OSS + file + '?imageMogr2/thumbnail/240x180'
+}
+
+/** 后端额外认、但目录里没有预览图的那几个（web STYLES 末尾追加项）。 */
+export const STYLE_EXTRA : string[] = [
+	'2D 国漫',
+	'2D 简笔画',
+	'真人电影',
+	'3D 动画',
+	'水彩插画',
+	'像素艺术'
+]
+
+/** 默认画风：网页端没选画风时不允许创建，小程序给一个稳妥的默认值，避免用户卡住。 */
+export const STYLE_DEFAULT : string = '现代写实'
+
+/**
+ * 缺图占位底。
+ * 用户明确要求：没有图片就显示「暂无图片」，不要再出现机器人图。
+ * 给一块中性冷灰面，卡面直接压「暂无图片」四个字 —— 读作「这张还没出图」，
+ * 不是「加载失败」。
+ */
+const PH : string = 'linear-gradient(145deg, #E7EAF0 0%, #DCE0E8 100%)'
+
+/* STYLE-DATA-BEGIN 由 _work/_gen_styles_uts.py 生成，勿手改 */
+
+export const STYLE_ITEMS : StyleItem[] = [
+	{ name: '邵氏电影风格', cat: '真人', img: 'style-001.webp', ph: PH } as StyleItem,
+	{ name: '胡金铨武侠风格', cat: '真人', img: 'style-002.webp', ph: PH } as StyleItem,
+	{ name: '2D精致国漫', cat: '2D', img: 'style-003.webp', ph: PH } as StyleItem,
+	{ name: '真人复古港片', cat: '真人', img: 'style-004.webp', ph: PH } as StyleItem,
+	{ name: '真人复古武侠', cat: '真人', img: 'style-005.webp', ph: PH } as StyleItem,
+	{ name: '2D日式动画', cat: '2D', img: 'style-006.webp', ph: PH } as StyleItem,
+	{ name: '2D西方漫画书风格', cat: '2D', img: 'style-007.webp', ph: PH } as StyleItem,
+	{ name: '中国神话风格', cat: '真人', img: 'style-008.webp', ph: PH } as StyleItem,
+	{ name: '现代写实', cat: '真人', img: 'style-009.webp', ph: PH } as StyleItem,
+	{ name: '3D国风高清渲染风格', cat: '3D', img: 'style-010.webp', ph: PH } as StyleItem,
+	{ name: '国漫二次元常用风格', cat: '真人', img: 'style-011.webp', ph: PH } as StyleItem,
+	{ name: '3D中国奇幻动画', cat: '3D', img: 'style-012.webp', ph: PH } as StyleItem,
+	{ name: '真人古装', cat: '真人', img: 'style-013.webp', ph: PH } as StyleItem,
+	{ name: '3D玄幻', cat: '3D', img: 'style-014.webp', ph: PH } as StyleItem,
+	{ name: '3D美式', cat: '3D', img: 'style-015.webp', ph: PH } as StyleItem,
+	{ name: '90年代写实电影风格', cat: '真人', img: 'style-016.webp', ph: PH } as StyleItem,
+	{ name: '3DQ版', cat: '3D', img: 'style-017.webp', ph: PH } as StyleItem,
+	{ name: '复古叙事电影风格', cat: '真人', img: 'style-018.webp', ph: PH } as StyleItem,
+	{ name: '3D写实', cat: '3D', img: 'style-019.webp', ph: PH } as StyleItem,
+	{ name: '美式复古影棚电影风格', cat: '真人', img: 'style-020.webp', ph: PH } as StyleItem,
+	{ name: '3D球面', cat: '3D', img: 'style-021.webp', ph: PH } as StyleItem,
+	{ name: '霓虹赛博电影风格', cat: '真人', img: 'style-022.webp', ph: PH } as StyleItem,
+	{ name: '3D方块世界', cat: '3D', img: 'style-023.webp', ph: PH } as StyleItem,
+	{ name: '90年代中国农村电影风格', cat: '真人', img: 'style-024.webp', ph: PH } as StyleItem,
+	{ name: '3D手游', cat: '3D', img: 'style-025.webp', ph: PH } as StyleItem,
+	{ name: '中式暖调蓝辉风格', cat: '真人', img: 'style-026.webp', ph: PH } as StyleItem,
+	{ name: '老式工业影视风格', cat: '真人', img: 'style-027.webp', ph: PH } as StyleItem,
+	{ name: '日本黑白胶片摄影风格', cat: '真人', img: 'style-028.webp', ph: PH } as StyleItem,
+	{ name: '韩国冷淡风电影风格', cat: '真人', img: 'style-029.webp', ph: PH } as StyleItem,
+	{ name: '3D渲染2D', cat: '2D', img: 'style-030.webp', ph: PH } as StyleItem,
+	{ name: '荒野电影风格', cat: '真人', img: 'style-031.webp', ph: PH } as StyleItem,
+	{ name: '日式3D渲染2D', cat: '2D', img: 'style-032.webp', ph: PH } as StyleItem,
+	{ name: '橙黄色电影风格', cat: '真人', img: 'style-033.webp', ph: PH } as StyleItem,
+	{ name: '复古战争电影风格', cat: '真人', img: 'style-034.webp', ph: PH } as StyleItem,
+	{ name: '恐怖电影风格', cat: '真人', img: 'style-035.webp', ph: PH } as StyleItem,
+	{ name: '复古电影摄影风格', cat: '真人', img: 'style-036.webp', ph: PH } as StyleItem,
+	{ name: '美式复古怪异影视风格', cat: '真人', img: 'style-037.webp', ph: PH } as StyleItem,
+	{ name: '荒诞高调白色电影风格', cat: '真人', img: 'style-038.webp', ph: PH } as StyleItem,
+	{ name: '蓝橙色调影视风格', cat: '真人', img: 'style-039.webp', ph: PH } as StyleItem,
+	{ name: '工业电影风格', cat: '真人', img: 'style-040.webp', ph: PH } as StyleItem,
+	{ name: '美式经济上行风格', cat: '真人', img: 'style-041.webp', ph: PH } as StyleItem,
+	{ name: '2D动画', cat: '2D', img: 'style-042.webp', ph: PH } as StyleItem,
+	{ name: '90年代香港片风格', cat: '真人', img: 'style-043.webp', ph: PH } as StyleItem,
+	{ name: '2D电影', cat: '2D', img: 'style-044.webp', ph: PH } as StyleItem,
+	{ name: '科技感电影风格', cat: '真人', img: 'style-045.webp', ph: PH } as StyleItem,
+	{ name: '2D奇幻动画', cat: '2D', img: 'style-046.webp', ph: PH } as StyleItem,
+	{ name: '悬疑电影风格', cat: '真人', img: 'style-047.webp', ph: PH } as StyleItem,
+	{ name: '2D复古动画', cat: '2D', img: 'style-048.webp', ph: PH } as StyleItem,
+	{ name: '希腊神话电影风格', cat: '真人', img: 'style-049.webp', ph: PH } as StyleItem,
+	{ name: '2D热血动画', cat: '2D', img: 'style-050.webp', ph: PH } as StyleItem,
+	{ name: '美式复古影视风格', cat: '真人', img: 'style-051.webp', ph: PH } as StyleItem,
+	{ name: '2DQ版', cat: '2D', img: 'style-052.webp', ph: PH } as StyleItem,
+	{ name: '黑白经典电影风格', cat: '真人', img: 'style-053.webp', ph: PH } as StyleItem,
+	{ name: '紫色色调电影风格', cat: '真人', img: 'style-054.webp', ph: PH } as StyleItem,
+	{ name: '2D美式动画', cat: '2D', img: 'style-055.webp', ph: PH } as StyleItem,
+	{ name: '2D吉卜力动画', cat: '2D', img: 'style-056.webp', ph: PH } as StyleItem,
+	{ name: '2D韩式动画', cat: '2D', img: 'style-057.webp', ph: PH } as StyleItem,
+	{ name: '2D美式漫画', cat: '2D', img: 'style-058.webp', ph: PH } as StyleItem,
+	{ name: '2D鸟山明', cat: '2D', img: 'style-059.webp', ph: PH } as StyleItem,
+	{ name: '2D哆小啦', cat: '2D', img: 'style-060.webp', ph: PH } as StyleItem,
+	{ name: '2D藤本木', cat: '2D', img: 'style-061.webp', ph: PH } as StyleItem,
+	{ name: '2D乔乔风', cat: '2D', img: 'style-062.webp', ph: PH } as StyleItem,
+	{ name: '2D日式侦探', cat: '2D', img: 'style-063.webp', ph: PH } as StyleItem,
+	{ name: '2D篮球高手', cat: '2D', img: 'style-064.webp', ph: PH } as StyleItem,
+	{ name: '2D手冢治虫', cat: '2D', img: 'style-065.webp', ph: PH } as StyleItem,
+	{ name: '2D灵怪都市', cat: '2D', img: 'style-066.webp', ph: PH } as StyleItem,
+	{ name: '2D死亡之神', cat: '2D', img: 'style-067.webp', ph: PH } as StyleItem,
+	{ name: '2D粗线条', cat: '2D', img: 'style-068.webp', ph: PH } as StyleItem,
+	{ name: '2D复古少女', cat: '2D', img: 'style-069.webp', ph: PH } as StyleItem,
+	{ name: '2D少女漫画', cat: '2D', img: 'style-070.webp', ph: PH } as StyleItem,
+	{ name: '2D诡异惊悚', cat: '2D', img: 'style-071.webp', ph: PH } as StyleItem,
+	{ name: '2D橡皮管动画', cat: '2D', img: 'style-072.webp', ph: PH } as StyleItem,
+	{ name: '2D像素', cat: '2D', img: 'style-073.webp', ph: PH } as StyleItem,
+	{ name: '2D工笔风', cat: '2D', img: 'style-074.webp', ph: PH } as StyleItem,
+	{ name: '2D水彩', cat: '2D', img: 'style-075.webp', ph: PH } as StyleItem,
+	{ name: '2D简笔画', cat: '2D', img: 'style-076.webp', ph: PH } as StyleItem,
+	{ name: '2D简单线条', cat: '2D', img: 'style-077.webp', ph: PH } as StyleItem,
+	{ name: '手办定格动画', cat: '真人', img: 'style-078.webp', ph: PH } as StyleItem,
+	{ name: '粘土定格动画', cat: '真人', img: 'style-079.webp', ph: PH } as StyleItem,
+	{ name: '积木定格动画', cat: '真人', img: 'style-080.webp', ph: PH } as StyleItem,
+	{ name: '毛绒定格动画', cat: '真人', img: 'style-081.webp', ph: PH } as StyleItem,
+	{ name: '真人电影', cat: '真人', img: 'style-082.webp', ph: PH } as StyleItem,
+	{ name: '真实光影（体积雾 HDRI）', cat: '真人', img: 'style-083.webp', ph: PH } as StyleItem,
+	{ name: '二次元概念艺术风格', cat: '真人', img: 'style-084.webp', ph: PH } as StyleItem,
+	{ name: '美国游戏概念艺术风格', cat: '真人', img: 'style-085.webp', ph: PH } as StyleItem,
+	{ name: '日系平涂插画风格', cat: '真人', img: 'style-086.webp', ph: PH } as StyleItem,
+	{ name: '插画蒸汽波风格', cat: '真人', img: 'style-087.webp', ph: PH } as StyleItem,
+	{ name: '赛博朋克数字插画风格', cat: '真人', img: 'style-088.webp', ph: PH } as StyleItem,
+	{ name: '游戏概念艺术风格', cat: '真人', img: 'style-089.webp', ph: PH } as StyleItem,
+	{ name: '达利风格', cat: '真人', img: 'style-090.webp', ph: PH } as StyleItem,
+	{ name: '黑白水墨风格', cat: '真人', img: 'style-091.webp', ph: PH } as StyleItem,
+	{ name: '美国漫画动画插画风格', cat: '真人', img: 'style-092.webp', ph: PH } as StyleItem,
+	{ name: '复古肌理迷幻插画风格', cat: '真人', img: 'style-093.webp', ph: PH } as StyleItem,
+	{ name: '儿童蜡笔手绘插画风格', cat: '真人', img: 'style-094.webp', ph: PH } as StyleItem,
+	{ name: '黑白二维漫画动画风格', cat: '2D', img: 'style-095.webp', ph: PH } as StyleItem,
+	{ name: '高质量2D热血漫风格', cat: '2D', img: 'style-096.webp', ph: PH } as StyleItem,
+	{ name: '大友克洋风格', cat: '真人', img: 'style-097.webp', ph: PH } as StyleItem,
+	{ name: '暗色调厚涂风格插画', cat: '真人', img: 'style-098.webp', ph: PH } as StyleItem,
+	{ name: '手冢治虫时代卡通画风', cat: '真人', img: 'style-099.webp', ph: PH } as StyleItem,
+	{ name: '上美画风', cat: '真人', img: 'style-100.webp', ph: PH } as StyleItem,
+	{ name: '二维卡通插画风格', cat: '2D', img: 'style-101.webp', ph: PH } as StyleItem,
+	{ name: '黑暗原画概念风格', cat: '真人', img: 'style-102.webp', ph: PH } as StyleItem,
+	{ name: '皮影戏插画风格', cat: '真人', img: 'style-103.webp', ph: PH } as StyleItem,
+	{ name: '美式黑暗插画风格', cat: '真人', img: 'style-104.webp', ph: PH } as StyleItem,
+	{ name: '黑暗奇幻插画风格', cat: '真人', img: 'style-105.webp', ph: PH } as StyleItem,
+	{ name: '暗黑漫画风格', cat: '真人', img: 'style-106.webp', ph: PH } as StyleItem,
+	{ name: '简洁插画风格', cat: '真人', img: 'style-107.webp', ph: PH } as StyleItem,
+	{ name: '复古半色调暗色调漫画风格', cat: '真人', img: 'style-108.webp', ph: PH } as StyleItem,
+	{ name: '东方水墨画风', cat: '真人', img: 'style-109.webp', ph: PH } as StyleItem,
+	{ name: '像素风', cat: '真人', img: 'style-110.webp', ph: PH } as StyleItem,
+	{ name: '高品质动画渲染风格', cat: '真人', img: 'style-111.webp', ph: PH } as StyleItem,
+	{ name: '3D风格化渲染', cat: '3D', img: 'style-112.webp', ph: PH } as StyleItem,
+	{ name: '3D卡通微缩景观', cat: '3D', img: 'style-113.webp', ph: PH } as StyleItem,
+	{ name: '3D西方卡通风格的绘制', cat: '3D', img: 'style-114.webp', ph: PH } as StyleItem,
+	{ name: '欧美风格化3D渲染', cat: '3D', img: 'style-115.webp', ph: PH } as StyleItem,
+	{ name: '3D数字雕刻风格', cat: '3D', img: 'style-116.webp', ph: PH } as StyleItem,
+	{ name: '3D美式卡通游戏美术', cat: '3D', img: 'style-117.webp', ph: PH } as StyleItem,
+	{ name: '3D盲盒涂装风', cat: '3D', img: 'style-118.webp', ph: PH } as StyleItem,
+	{ name: '动漫三渲二风格', cat: '3D', img: 'style-119.webp', ph: PH } as StyleItem,
+	{ name: '超现实3D渲染风格', cat: '3D', img: 'style-120.webp', ph: PH } as StyleItem,
+	{ name: 'UE5写实渲染', cat: '真人', img: 'style-121.webp', ph: PH } as StyleItem,
+	{ name: '3D卡通渲染风格', cat: '3D', img: 'style-122.webp', ph: PH } as StyleItem,
+	{ name: '美国卡通3D渲染风格', cat: '3D', img: 'style-123.webp', ph: PH } as StyleItem,
+	{ name: '3D厚涂风格', cat: '3D', img: 'style-124.webp', ph: PH } as StyleItem,
+	{ name: '3D真实感PBR渲染风格', cat: '3D', img: 'style-125.webp', ph: PH } as StyleItem,
+	{ name: '3D游戏渲染风格', cat: '3D', img: 'style-126.webp', ph: PH } as StyleItem,
+	{ name: '3D人物简约卡通风', cat: '3D', img: 'style-127.webp', ph: PH } as StyleItem,
+	{ name: '3D卡通动画风格', cat: '3D', img: 'style-128.webp', ph: PH } as StyleItem,
+	{ name: '复古Y2K奇幻风格', cat: '真人', img: 'style-129.webp', ph: PH } as StyleItem,
+	{ name: '3D魔幻角色扮演游戏', cat: '3D', img: 'style-130.webp', ph: PH } as StyleItem,
+	{ name: '粘土动画风格', cat: '真人', img: 'style-131.webp', ph: PH } as StyleItem,
+	{ name: '3D加强版卡通渲染风格', cat: '3D', img: 'style-132.webp', ph: PH } as StyleItem,
+	{ name: '3D光泽乳胶渲染风格', cat: '3D', img: 'style-133.webp', ph: PH } as StyleItem,
+	{ name: '3D果冻状塑料风格', cat: '3D', img: 'style-134.webp', ph: PH } as StyleItem,
+	{ name: '定格动画风格', cat: '真人', img: 'style-135.webp', ph: PH } as StyleItem,
+	{ name: '3D西方卡通风格', cat: '3D', img: 'style-136.webp', ph: PH } as StyleItem,
+	{ name: '高清3D真实渲染风格', cat: '3D', img: 'style-137.webp', ph: PH } as StyleItem,
+	{ name: '2D 国漫', cat: '全部', img: '', ph: PH } as StyleItem,
+	{ name: '2D 简笔画', cat: '全部', img: '', ph: PH } as StyleItem,
+	{ name: '真人电影', cat: '全部', img: '', ph: PH } as StyleItem,
+	{ name: '3D 动画', cat: '全部', img: '', ph: PH } as StyleItem,
+	{ name: '水彩插画', cat: '全部', img: '', ph: PH } as StyleItem,
+	{ name: '像素艺术', cat: '全部', img: '', ph: PH } as StyleItem,
+]
+
+/* STYLE-DATA-END */
+
+/** 全部风格名（顺序 = 目录顺序 + 追加项），后端回显时用来校验/对齐。 */
+export function allStyles() : string[] {
+	const out : string[] = []
+	for (let i = 0; i < STYLE_ITEMS.length; i++) { out.push(STYLE_ITEMS[i].name) }
+	for (let i = 0; i < STYLE_EXTRA.length; i++) { out.push(STYLE_EXTRA[i]) }
+	return out
+}

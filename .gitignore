@@ -1,0 +1,69 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+dist/
+build/
+unpackage/
+**/unpackage/
+*.tsbuildinfo
+
+# Runtime data and local state
+data/
+server/data/
+server/data-*/
+server/uploads/
+server/logs/
+server/.tmp/
+server/.gotmp/
+server/_work/
+web/_work/
+web/3d-director/dist/
+art-design-pro/dist/
+
+# Secrets and configuration
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+credentials.json
+service-account*.json
+
+# Binaries and large generated files
+*.exe
+*.dll
+*.so
+*.dylib
+*.onnx
+*.bin
+*.bak
+*.bak.*
+*.tmp
+*.log
+*.pid
+*.sql
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+
+# Local editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+
+# Local agent / package-manager caches
+.opencode/
+.workbuddy/
+.codebuddy/
+.cursor/
+__pycache__/
+*.pyc

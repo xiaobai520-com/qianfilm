@@ -1,0 +1,229 @@
+/**
+ * 文件夹展开（file cabinet）的几何与动画参数。
+ *
+ * 交互顺序（用户原话）：
+ *   ① 点文件夹 → 文件夹本身「弹开、开到页面的下面」
+ *   ② 里面的卡片「从文件夹中向上弹出」
+ *   ③ 弹出的卡片「可以上下滑动」
+ * 三段是串起来的，所以时间轴必须分段给，不能一把 transition 全开。
+ *
+ * 为什么要单独一个文件：
+ *   页 1 的 .uvue 已经很长，几何又全是纯算术（跟渲染无关），
+ *   放这里可以单独用 Python/脚本验算，也不用反复翻模板。
+ */
+
+/** ① 夹子（文件夹）的高度。参考图里它只是底部一个托盘，不是整屏面板 ——
+	   给太高会把牌全盖住（第一版按 0.62 屏高算，牌一张都看不见），
+	   给太矮又装不下标题 + 两个 chip + 胶片盘。
+	   152 ≈ 抓手 14 + 标题行 58 + 底部行 46 + 一点余量，正好贴内容。 */
+export const FOLDER_H : number = 152
+
+/** 夹口压住牌底部多少。牌底锚在「夹子顶边 + 这个值」处，
+	   于是牌下半截藏在夹子里、上半截从夹口探出来。
+	   96 = 抓手 14 + 标题行 ~58 + 一点间隙：
+	   让夹口（牌底所在的位置）落在标题上方，牌就不会压住剧名。 */
+export const FAN_OVERLAP : number = 96
+
+/** ① 文件夹开到下半屏：占屏高比例。留出顶栏与标题，不然像全屏页 */
+export const SHEET_RATIO : number = 0.62
+
+/** ② 卡片依次弹出：第 i 张比上一张晚这么多，形成「一叠牌抽出」的节奏 */
+export const CARD_STAGGER : number = 46
+
+/** ② 整叠卡的错峰总跨度上限。8 集时 46×7=322 刚好；24 集线性累加会到 1s+，
+	   看着像卡住了，所以超过上限就等比压缩间隔（保留顺序，只收紧节奏） */
+export const CARD_SPAN_MAX : number = 300
+
+/** ② 单张弹出时长 */
+export const CARD_MS : number = 320
+
+/**
+ * 翻牌（左右/上下滑动换正面那张）的时长。
+ *
+ * 必须比 CARD_MS 短，而且**不能带 transition-delay**：
+ * 翻牌是「一叠牌整体挪一位」，五张牌要同时到位；
+ * 一加错峰，它们就变成先后动，观感是一叠牌被拆散、各自乱蹿（用户说的「卡片很乱」）。
+ * 220ms 比入场快一档，手感跟手，又不会快到看不出位移。
+ */
+export const FAN_MOVE_MS : number = 220
+
+/** ① 文件夹张开 / 合拢时长（此后才开始弹卡）。必须与 .fs-sheet 的
+	   transition-duration 一致 —— CSS 里一个 duration 对展开和收起同时生效，
+	   两边不同步会让 foldLeaving 在滑出动画结束前就被清掉，退场截断。 */
+export const OPEN_MS : number = 260
+
+/** ③ 收起时长：跟张开同一个值（见上）。早先是 220，比 CSS 的 260 短 40ms，
+	   退场最后一小截会「啪」地消失。 */
+export const CLOSE_MS : number = 260
+
+/** 卡片网格：两列，列缝与首页 .projs 一致 */
+export const GRID_GAP : number = 10
+
+/**
+ * 扇形叠牌（fan deck）参数。
+ *
+ * 交互改成参考图那套：底部一个文件夹，里面的剧集卡向上扇形散开、互相叠着，
+ * 上下滑动翻牌。所以不再有「两列网格」，卡片是一叠按角度错开的牌。
+ *
+ * 每张卡相对「当前正面那张」的距离 d = i - cur：
+ *   d > 0  往右上散（更远、更斜、更小）
+ *   d = 0  正面，居中、最大、不转
+ *   d < 0  往左下散（压在夹子里、被上层遮住）
+ * 这是「扇形」的数学来源：角度与位移都跟 d 线性相关。
+ */
+export const FAN_STEP_DY : number = 12
+export const FAN_STEP_DX : number = 20
+export const FAN_STEP_ROT : number = 8
+export const FAN_STEP_SCALE : number = 0.05
+/** 只显示正面附近这几张，再远的直接隐藏（集数多时不会挤成一团）。
+    2 = 正面左右各露 2 张。上限是几何算出来的：
+      d=2 时牌心 x = 屏宽/2 + 40，牌宽 0.54×390 = 211、转 16° 后
+      有效半宽 ≈ 105×cos16 + 281/2×sin16 ≈ 101 + 39 = 140，
+      右边缘 235 + 140 = 375，刚好在 390 之内。
+      牌再大或 dx 再大就会扫出屏幕右边，所以这三个值要一起改。 */
+export const FAN_WINDOW : number = 2
+/**
+ * 正面那张的基准抬起量。
+ * 牌底锚在「夹子顶边 + FAN_OVERLAP」处：牌下半截在夹子里、上半截探出来。
+ * 屏底 → 夹子顶边 = sheetH，所以要从屏底往上抬 sheetH - overlap。
+ * 由页面把实际值传进来（屏高/夹子高各端不同），这里只留默认值兜底。
+ */
+export const FAN_BASE_LIFT : number = 248
+
+/** 翻一张牌，滚动条要走的距离 */
+export const FAN_ITEM_H : number = 74
+
+/** 文件夹本体（展开层底部那块）的高度 —— 见文件顶部的 FOLDER_H */
+
+export type FoldSheetGeo = {
+	/** 展开层高度 */
+	sheetH : number,
+	/** 卡片宽 */
+	cardW : number,
+	/** 卡片高（3:4 竖版，剧集卡） */
+	cardH : number,
+	/** 两列的总内容宽（用于内边距对齐） */
+	gridW : number
+}
+
+/**
+ * @param winH 窗口高
+ * @param winW 窗口宽
+ * @param pad  左右内边距（跟首页一致，20）
+ */
+export function foldSheetGeo(winH : number, winW : number, pad : number) : FoldSheetGeo {
+	// 夹子高度固定（参考图那种托盘），不再按屏高比例 —— 按比例算会太高，
+	// 牌从夹口探出来后仍然整张被盖住。
+	const sheetH : number = Math.min(FOLDER_H, winH * 0.42)
+	// 卡片是 3:4：宽 = (可用宽 - 列缝) / 2，高 = 宽 × 4/3。
+	// 高度上限按「展开层里至少能看到 1.5 行」反推，免得小屏上卡片过高只能露一行。
+	const w : number = (winW - pad * 2 - GRID_GAP) / 2
+	let h : number = w * 4 / 3
+	const maxH : number = sheetH * 0.52
+	if (h > maxH) {
+		h = maxH
+	}
+	const cw : number = h * 3 / 4
+	return {
+		sheetH: sheetH,
+		cardW: cw,
+		cardH: h,
+		gridW: cw * 2 + GRID_GAP
+	} as FoldSheetGeo
+}
+
+/**
+ * 第 i 张卡的入场延迟。
+ *
+ * 顺序必须是「从第一张（最上面那行）开始」，不能反过来：
+ * 展开层高度只有屏高 62%，卡片区可视范围约 2 行；集数一多，最后几张就落在
+ * 滚动区外面、根本看不见。早先按「从下往上抽」写反了（delay = (total-1-i)），
+ * 结果先动的是屏幕外的卡，等轮到第一行时动画早演完了 —— 观感就是
+ * 「先空一片，然后突然全满」。自上而下才是用户实际看到的那个抽出效果。
+ *
+ * 注意这里**不含** OPEN_MS：夹子张开的等待由页面里的 setTimeout 负责
+ * （foldCardsIn 在 foldUp 之后 OPEN_MS 才置 true）。早先这里又加了一遍
+ * OPEN_MS，两段叠起来第一张卡要等 520ms，节奏拖沓、看着像卡住了。
+ *
+ * 集数多时线性累加会失控（24 集 × 46ms ≈ 1s），所以按 CARD_SPAN_MAX 收紧间隔：
+ * 只压缩「每张之间」，不动顺序，抽牌的感觉还在，但不会越点越慢。
+ */
+export function cardDelay(i : number, total : number) : number {
+	const span : number = Math.max(1, total - 1)
+	let step : number = CARD_STAGGER
+	const maxStep : number = CARD_SPAN_MAX / span
+	if (step > maxStep) {
+		step = maxStep
+	}
+	return Math.round(i * step)
+}
+
+/**
+ * 第 i 张卡的入场位移。
+ * 起点在文件夹底部之下（正 push 到展开层外），再收到 0 —— 这就是「向上弹出」。
+ *
+ * 这个值只作兜底：页面会按实际牌高传 fanRise（牌高 + 30），
+ * 保证起手那几帧整张牌都藏在托盘后面（牌 z=60 < 托盘 z=100），
+ * 然后一路升到托盘上沿之上。给固定值时小屏会「起点还在半空」。
+ */
+export const CARD_RISE : number = 265
+
+/**
+ * 扇形叠牌：第 i 张卡相对当前正面（cur）的位置。
+ *
+ * d = i - cur：
+ *   d = 0   正面，不偏不移不转
+ *   d > 0   后面的牌：往右上、更斜（正角度）、更小
+ *   d < 0   前面的牌：往左下、反斜（负角度）、更小
+ * 超出 ±FAN_WINDOW 的牌返回 visible=false，直接不渲染 ——
+ * 24 集全画出来会叠成一坨黑，也浪费节点。
+ */
+export type FanPose = {
+	dx : number,
+	dy : number,
+	rot : number,
+	scale : number,
+	z : number,
+	visible : boolean
+}
+
+/**
+ * 牌底抬升的锚点怎么来的（改 FOLDER_H / FAN_OVERLAP 时按这条推）：
+ *
+ *   屏底 ─────────────────────────────  y = 0
+ *     │  ↑ FAN_OVERLAP（牌底藏进夹口的深度）
+ *   夹口（夹子上沿）───────────────────  y = -(sheetH) + overlap
+ *     │  夹子是 translateY 上来的整块，底边贴屏底
+ *   夹子底 ───────────────────────────  y = -sheetH
+ *
+ * 页面传进来的 baseLift = sheetH - FAN_OVERLAP 就是「屏底到夹口上方那一点」的距离。
+ * 牌高 fanCardH 全在夹口之上，所以正面那张完整可见，夹子的标题区不被压住。
+ *
+ * 早先 baseLift 传得太小（等于把牌放在夹口里、牌身向下伸进去半截），
+ * 正面卡会把夹子上的标题整块盖掉 —— 那是「牌插得太深」，不是「夹子太矮」。
+ */
+export function fanPose(i : number, cur : number, baseLift : number) : FanPose {
+	const d : number = i - cur
+	const ad : number = d < 0 ? -d : d
+	const visible : boolean = ad <= FAN_WINDOW
+	// 角度：后面的牌往右倒（正），前面的牌往左倒（负）。
+	// 正面左右两侧的牌角度相反，才形成「扇形」而不是「斜着一排」。
+	const rot : number = d * FAN_STEP_ROT
+	// 位移：越远散得越开；正面不动
+	const dx : number = d * FAN_STEP_DX
+	// 纵向：先整体抬到夹口（baseLift），后面的牌再往上错开，前面的牌略往下沉。
+	// dy 相对「屏底锚点」，负 = 上。
+	const dy : number = 0 - baseLift - (d > 0 ? d * FAN_STEP_DY : d * 12)
+	// 离正面越远越小
+	const scale : number = 1 - ad * FAN_STEP_SCALE
+	// 层级：离正面越近越靠上。正面必须最高。
+	const z : number = 60 - ad * 10
+	return {
+		dx: dx,
+		dy: dy,
+		rot: rot,
+		scale: scale,
+		z: z,
+		visible: visible
+	} as FanPose
+}

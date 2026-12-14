@@ -1,0 +1,174 @@
+/**
+ * 类型定义。原来三个页面各自声明一遍（还互相不一致），统一放这里。
+ */
+
+// 首页 hero 轮播的一张卡
+export type Slide = {
+	img : string,
+	t1 : string,
+	t2 : string,
+	sub : string
+}
+
+export type Proj = {
+	/**
+	 * 后端项目 id。演示数据没有后端，给空串 —— 页面据此判断「这张卡能不能点开」：
+	 * 空串 = 纯演示，点了直接进分镜页；有值 = 真项目，要先拉全量再进。
+	 */
+	id : string,
+	archived : boolean,
+	title : string,
+	meta : string,
+	/** 封面图：露在玻璃以上的那半截（清晰的那层） */
+	art : string,
+	/** 奶白磨砂前板：同一张封面图高斯模糊 + 白雾 + 描边，轮廓已裁好 */
+	front : string,
+	eps : number,
+	/** 每一格对应一集：1 = 已生成，0 = 还没做 */
+	ticks : number[]
+}
+
+export type Asset = {
+	/**
+	 * 后端资产 id。空串 = 视图模型不是从真实资产来的（理论上不会出现）。
+	 *
+	 * 为什么要带 id：卡片本身只画「名字 + 副标题 + 图」，但分镜页阶段 3 要允许
+	 * 点卡片改资料 / 换造型 / 重新出图 / 删除 —— 那几个接口全按 assetId 定位。
+	 * 早先这里没有 id，页面得反过来遍历 project.assets 拿名字匹配，
+	 * 同名资产（两个「路人甲」）会改错对象。
+	 */
+	id : string,
+	/** character | scene | prop。决定「造型」这一栏要不要出现。 */
+	kind : string,
+	/** 当前生效造型 id（角色才有；其余为空串）。 */
+	appearanceId : string,
+	name : string,
+	meta : string,
+	art : string,
+	/**
+	 * 没有出图时的占位渐变（CSS background-image 串）。
+	 * 真实库里有约 1/4 的资产 image 是空串（手工建的、任务还没跑完的），
+	 * 全部回落同一张 card_robot.jpg 会让整页看起来像演示占位 ——
+	 * 两列网格里一排一模一样的机器人，用户判定「这不是我的资产」。
+	 * 空串 = 有图，直接用 art。
+	 */
+	ph : string,
+	/** 详情弹层用的完整描述；列表卡片不读。 */
+	desc ?: string,
+	/** 详情弹层的标签（性别 / 年龄 / 职业等）。 */
+	tags ?: string[],
+	/** 详情弹层可翻的大图（角色多造型时是全部造型）。 */
+	shots ?: string[],
+	/** 素材来源：ai / manual，详情里用于「AI 生成」角标。 */
+	src ?: string
+}
+
+/**
+ * 文件夹展开后从夹子里弹出来的一张剧集卡。
+ * 由 Proj 的 eps / ticks 推导，不是一个独立的数据源 ——
+ * 这样「已生成几集」永远和首页文件夹上那份数据一致。
+ */
+export type FoldCard = {
+	/** 第几集，从 1 起 */
+	ep : number,
+	art : string,
+	done : boolean,
+	/** 在整叠牌里的绝对下标（0 起）。
+	    扇形姿态按「离正面第几张」算，而模板里只渲染窗口内那几张，
+	    所以卡片必须自带绝对下标，不能拿 v-for 的局部序号顶替 ——
+	    翻牌时局部序号会整体平移，姿态就全乱了。 */
+	idx : number
+}
+
+export type Voice = {
+	name : string,
+	meta : string
+}
+
+export type TabItem = {
+	idx : number,
+	label : string,
+	icon : string
+}
+
+/** 分镜页的一镜 */
+export type Shot = {
+	/**
+	 * 后端镜头 id。
+	 *
+	 * 【为什么必须有】卡片上的「编辑 / 重新生成 / 分镜图 / 历史版本」四个操作
+	 * 全按 shotId 定位。之前这个类型没有 id，模板里 `shots[si].id` 取到 undefined，
+	 * `findShot(e, undefined)` 立刻返回 null，函数第一行就 return ——
+	 * 表现就是「点编辑镜头没有任何反应」，控制台也不报错（2026-11-25 用户报障）。
+	 */
+	id : string,
+	idx : string,
+	dur : string,
+	status : string,
+	/** 是否有成片：卡片点击去播放页，否则直接进编辑 */
+	hasVideo : boolean,
+	/**
+	 * 状态色调：done / run / wait。
+	 * 这里存语义而不是色值 —— 同一个绿色在白底上是 #1F8A5B，在深底上得是 #6FCF97，
+	 * 直接存死十六进制就没法跟着主题走。
+	 */
+	tone : string,
+	text : string,
+	art : string,
+	/**
+	 * 没有出图时的占位渐变（空串 = 有 art）。
+	 * 分镜缩略图以前直接绑 s.art，没出图就是一张破图 ——
+	 * 真实项目里新生成的分镜 image 全是空串，整列都是碎图标。
+	 */
+	ph : string,
+	dim : boolean
+}
+
+/** 播放页底部的一个操作 */
+export type Act = {
+	label : string,
+	icon : string
+}
+
+/**
+ * 人格面板（点首页左上角机器人弹出）里的一个人格档位。
+ *
+ * 为什么只有「名字 + 三个标签 + 描述」这几个字段：
+ *   参考稿上面那圈评分点是 5 档，档位之间只换 name / tags / desc，
+ *   中间那颗小球（GIF）和页码点是共用的 —— 别把小球做成每档一张图，
+ *   那样等于给每档配一份素材，也没必要。
+ */
+export type Persona = {
+	/** 档位名，如 Friend / Coach */
+	name : string,
+	/** 三个特质标签，如「支持型」「积极」「体贴」 */
+	tags : string[],
+	/** 该档位的一句话说明 */
+	desc : string
+}
+
+/**
+ * 分镜页「故事大纲」阶段里的一条分集剧本。
+ *
+ * 为什么单独一个类型而不是复用 Proj：Proj 是首页文件夹用的
+ * （标题 + 封面 + 集数刻度），字段全是卡片视觉要的；
+ * 这里要的是「第几集 / 这集叫什么 / 一句梗概」，两者语义不重叠。
+ */
+export type EpScript = {
+	/** 集号，如「第 1 集」 */
+	n : string,
+	/** 本集标题 */
+	t : string,
+	/** 一句梗概 */
+	s : string
+}
+
+/**
+ * 资产库里的一个分组（角色 / 场景 / 道具）。
+ * 网页端用 Object.entries(assetKinds) 现算，uvue 里没法对类型做运行时反射，
+ * 所以在数据层先dispose好分组，页面只管遍历。
+ */
+export type AssetGroup = {
+	label : string,
+	items : Asset[]
+}

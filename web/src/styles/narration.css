@@ -1,0 +1,32 @@
+/* 旁白配置（镜头视频工作台） */
+
+/*
+ * 弹窗里的红字。弹窗正文渲染在 DialogHost 里，组件 scoped 样式盖不到，
+ * 所以放全局。BillingView 的「按量购买」也复用这个类。
+ */
+.field-error {
+  margin: 8px 0 0;
+  color: #ff8a8a;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/*
+ * 工具条里的旁白试听条。
+ * <audio controls> 默认宽度 300px，塞进 .sv-tools 会把整排按钮挤换行；
+ * 收到 190px 刚好放得下播放键 + 进度条，和 small 按钮同高。
+ */
+.sv-narration-audio {
+  width: 190px;
+  max-width: 100%;
+  height: 32px;
+  vertical-align: middle;
+  border-radius: 8px;
+  background: transparent;
+}
+
+@media (max-width: 720px) {
+  .sv-narration-audio {
+    width: 100%;
+  }
+}

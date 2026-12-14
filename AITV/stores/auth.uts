@@ -1,0 +1,391 @@
+/**
+ * 认证状态。
+ *
+ * uni-app x 没有 Pinia（透视到 mp-weixin 后 pinia 的响应式在 uvue 里跑不通），
+ * 官方推荐「一个模块里放 reactive，谁 import 谁共享同一份实例」。这里沿用
+ * 项目里 common/store.uts 的做法。
+ *
+ * 令牌存两份：
+ *   · 内存（common/http.uts 的 bearerToken）—— 每个请求都要读，不能每次都走本地存储；
+ *   · 本地存储（qian_token）—— 冷启动要恢复，否则每次打开小程序都要重登。
+ */
+import { computed, reactive, ref, watch } from 'vue'
+import { onHide, onShow } from '@dcloudio/uni-app'
+import {
+	getToken, setToken, setUnauthorizedHandler, ApiError, qs
+} from '@/common/http.uts'
+import * as authApi from '@/api/auth.uts'
+import * as jobApi from '@/api/job.uts'
+import * as jobStore from '@/stores/job.uts'
+import { resetForLogout as resetProjects } from '@/stores/project.uts'
+import type { CurrentUser, SessionInfo } from '@/common/api.uts'
+
+const KEY_TOKEN = 'qian_token'
+const KEY_USER = 'qian_user'
+
+export type AuthState = {
+	/** 当前用户；null = 未登录 */
+	user : CurrentUser | null
+	/** 是否已完成一次会话恢复（避免页面在恢复完成前把用户踢去登录页） */
+	ready : boolean
+	/** 正在登录/注册 */
+	loading : boolean
+	lastError : string
+	guestEnabled : boolean
+	registrationEnabled : boolean
+	bonnieApiEnabled : boolean
+}
+
+// -------------------- 本地存储 --------------------
+
+function readToken() : string {
+	let v : string = ''
+	try {
+		v = uni.getStorageSync(KEY_TOKEN) as string
+	} catch (e) {
+		v = ''
+	}
+	return v
+}
+
+function writeToken(v : string) : void {
+	try {
+		if (v.length > 0) {
+			uni.setStorageSync(KEY_TOKEN, v)
+		} else {
+			uni.removeStorageSync(KEY_TOKEN)
+		}
+	} catch (e) {
+		// 存不进就算了：本次会话仍然可用，只是下次冷启动要重登
+	}
+}
+
+export const authState = reactive({
+	user: null,
+	ready: false,
+	loading: false,
+	lastError: '',
+	guestEnabled: false,
+	registrationEnabled: true,
+	bonnieApiEnabled: false
+} as AuthState)
+
+function updateSessionFlags(session : SessionInfo) : void {
+	authState.guestEnabled = session.guestEnabled
+	authState.registrationEnabled = session.registrationEnabled
+	authState.bonnieApiEnabled = session.bonnieApiEnabled
+}
+
+/**
+ * 登录成功后调用：令牌进内存 + 本地，用户进状态。
+ *
+ * 服务端在 Bearer 通道下（带 X-Qianfilm-Token-Auth: 1）才把 token 放响应体；
+ * 这里拿到空串说明请求没带那个头 —— 直接当失败处理，别让用户「登录成功但下一页 401」。
+ */
+function applySession(session : SessionInfo) : boolean {
+	const token = session.token
+	const user = session.user
+	if (user != null && token.length === 0) {
+		authState.lastError = '登录响应缺少令牌，请检查小程序是否带了 Token-Auth 头'
+		return false
+	}
+	if (token.length > 0) {
+		setToken(token)
+		writeToken(token)
+	}
+	authState.user = user
+	updateSessionFlags(session)
+	authState.lastError = ''
+	authState.ready = true
+	return user != null
+}
+
+export function isLoggedIn() : boolean {
+	return authState.user != null
+}
+
+export function isAdmin() : boolean {
+	const u = authState.user
+	return u != null && u!.isAdmin
+}
+
+/** 清本地会话。401 时由 http 层回调，或用户主动登出时调用。 */
+export function clearSession() : void {
+	authState.user = null
+	setToken('')
+	writeToken('')
+	resetProjects()
+	jobStore.resetForLogout()
+	jobApi.stopJobStream()
+}
+
+// -------------------- 生命周期 --------------------
+
+let unauthorizedWired : boolean = false
+let redirectingToLogin : boolean = false
+
+// #ifdef MP-WEIXIN
+export const HOME_PAGE = '/pages/index/index'
+const LOGIN_PAGE = '/pages/login/login'
+let loginDestination = ''
+let signingOut = false
+
+export function openLogin(destination : string = HOME_PAGE, replacePage : boolean = false) : void {
+	if (redirectingToLogin || signingOut) { return }
+	loginDestination = destination
+	redirectingToLogin = true
+	const done = () : void => { redirectingToLogin = false }
+	const fail = () : void => { uni.reLaunch({ url: LOGIN_PAGE, complete: done }) }
+	if (replacePage) {
+		uni.redirectTo({ url: LOGIN_PAGE, success: done, fail: fail })
+	} else {
+		uni.navigateTo({ url: LOGIN_PAGE, success: done, fail: fail })
+	}
+}
+
+export function clearLoginDestination() : void {
+	loginDestination = ''
+}
+
+export function finishLogin(fallback : string) : void {
+	const destination = loginDestination.length > 0 ? loginDestination : fallback
+	clearLoginDestination()
+	if (destination.split('?')[0] === HOME_PAGE) {
+		uni.reLaunch({ url: destination })
+		return
+	}
+	if (getCurrentPages().length > 1) {
+		uni.redirectTo({ url: destination, fail: () => { uni.reLaunch({ url: HOME_PAGE }) } })
+		return
+	}
+	// 从微信分享直接进来的页面也需要有一个可以返回的首页。
+	uni.reLaunch({ url: HOME_PAGE, success: () => { uni.navigateTo({ url: destination }) } })
+}
+// #endif
+
+function redirectToLogin() : void {
+	if (redirectingToLogin) { return }
+	const pages = getCurrentPages()
+	const page = pages.length > 0 ? pages[pages.length - 1] : null
+	const route : string = page != null ? page.route : ''
+	if (route === 'pages/login/login' || route === '/pages/login/login') { return }
+	// #ifdef MP-WEIXIN
+	if (page == null || route.length === 0) { return }
+	const path = route.startsWith('/') ? route : '/' + route
+	if (path === HOME_PAGE) { return }
+	const params = new Map<string, string>()
+	const options = page!.options
+	if (options != null) {
+		for (const key of UTSJSONObject.keys(options)) {
+			const value = options[key]
+			if (typeof value === 'string') { params.set(key, value as string) }
+		}
+	}
+	openLogin(path + qs(params), true)
+	// #endif
+	// #ifndef MP-WEIXIN
+	let url : string = '/pages/login/login'
+	if (page != null && (route === 'pages/player/player' || route === '/pages/player/player')) {
+		const options = page.options
+		const work = options != null ? options['work'] : null
+		if (work != null && new RegExp('^[A-Za-z0-9_-]{1,64}$').test(work as string)) {
+			url += '?work=' + encodeURIComponent(work as string)
+		}
+	}
+	if (page != null && (route === 'pages/index/index' || route === '/pages/index/index')) {
+		const options = page.options
+		if (options != null && options['tab'] === '3') { url += '?tab=3' }
+	}
+	redirectingToLogin = true
+	uni.reLaunch({ url: url, complete: () => { redirectingToLogin = false } })
+	// #endif
+}
+
+// #ifndef MP-WEIXIN
+function isPublicVideoPage() : boolean {
+	const pages = getCurrentPages()
+	if (pages.length === 0) { return false }
+	const page = pages[pages.length - 1]
+	if (page.route !== 'pages/player/player' && page.route !== '/pages/player/player') { return false }
+	const options = page.options
+	if (options == null) { return false }
+	return (options['url'] ?? '') !== '' && (options['work'] ?? '') === '' && (options['project'] ?? '') === ''
+}
+// #endif
+
+/** 路由守卫也覆盖打开后不立即请求接口的页面。 */
+export function usePageSession(enter : () => void) {
+	let shown = false
+	// #ifdef MP-WEIXIN
+	const accessible = computed(() : boolean => authState.ready && isLoggedIn())
+	// #endif
+	// #ifndef MP-WEIXIN
+	const publicPage = ref(false)
+	const accessible = computed(() : boolean => publicPage.value || (authState.ready && isLoggedIn()))
+	// #endif
+	function refresh() : void {
+		if (!shown) { return }
+		if (accessible.value) { enter(); return }
+		if (authState.ready || getToken().length === 0) { redirectToLogin() }
+	}
+	onShow(() => {
+		shown = true
+		// #ifndef MP-WEIXIN
+		publicPage.value = isPublicVideoPage()
+		// #endif
+		refresh()
+	})
+	onHide(() => { shown = false })
+	watch(() : string => !authState.ready ? 'restoring' : (isLoggedIn() ? 'signed-in' : 'signed-out'), () => {
+		// #ifndef MP-WEIXIN
+		if (publicPage.value) { return }
+		// #endif
+		refresh()
+	})
+	return accessible
+}
+
+/**
+ * App 启动时调一次：
+ *   ① 从本地存储恢复 token 到内存（否则所有请求都是匿名的）；
+ *   ② 挂 401 回调（令牌过期时把界面打回登录页）；
+ *   ③ 带 token 请求一次 session 验证有效性。
+ */
+export function initAuth() : Promise<void> {
+	const saved : string = readToken()
+	if (saved.length > 0) {
+		setToken(saved)
+	}
+
+	if (!unauthorizedWired) {
+		unauthorizedWired = true
+		setUnauthorizedHandler((msg : string) => {
+			// 清理失效会话，受保护的页面回到登录流程。
+			clearSession()
+			authState.lastError = msg
+			redirectToLogin()
+		})
+	}
+
+	return authApi.fetchSession().then((session) => {
+		if (getToken() !== saved) { return }
+		updateSessionFlags(session)
+		authState.user = session.user
+		if (session.user == null) {
+			// 令牌失效或本来就没有：把内存里的清掉，避免后续请求白发一次。
+			setToken('')
+			writeToken('')
+		}
+		authState.ready = true
+		return
+	}).catch((err : ApiError) => {
+		if (getToken() !== saved) {
+			authState.ready = true
+			return
+		}
+		// 网络问题不算「未登录」：保持 ready=true 但 user=null，
+		// 页面会显示登录页 —— 这是可接受降级（总比卡在启动动画强）。
+		authState.lastError = err.message
+		authState.ready = true
+		return
+	})
+}
+
+// -------------------- 登录动作 --------------------
+
+/**
+ * 重新拉一次当前用户（改完昵称/简介/头像后调用）。
+ *
+ * PATCH /auth/profile 的返回体是 userPayload，但小程序端更省事的做法是
+ * 直接重新问一次 /auth/session —— 返回结构与冷启动完全一致，
+ * 不会出现「profile 接口多给了/少给了某个字段」导致本地状态和列表页不一致。
+ */
+export function refreshUser() : Promise<void> {
+	const token = getToken()
+	return authApi.fetchSession().then((session) => {
+		if (getToken() === token) {
+			updateSessionFlags(session)
+			if (session.user != null) { authState.user = session.user }
+		}
+		return
+	}).catch((_e : ApiError) => {
+		// 拉不到就保留旧值：用户刚保存成功，不该因为一次刷新失败把界面清空
+		return
+	})
+}
+
+function runSession(p : Promise<SessionInfo>) : Promise<boolean> {
+	authState.loading = true
+	authState.lastError = ''
+	return p.then((s) => {
+		const signedIn = applySession(s)
+		authState.loading = false
+		return signedIn
+	}).catch((err : ApiError) => {
+		authState.lastError = err.message
+		authState.loading = false
+		return false
+	})
+}
+
+export function guestLogin() : Promise<boolean> {
+	return runSession(authApi.guestLogin())
+}
+
+export function loginWithBonnie(phone : string, code : string, password : string, operationId : string) : Promise<boolean> {
+	return runSession(authApi.loginWithBonnie(phone, code, password, operationId))
+}
+
+export function registerWithPhone(phone : string, code : string, displayName : string, inviteCode : string, operationId : string) : Promise<boolean> {
+	return runSession(authApi.registerWithPhone(phone, code, displayName, inviteCode, operationId))
+}
+
+function updateBonnieAssociation(token : string, request : Promise<CurrentUser | null>) : Promise<void> {
+	return request.then((user) => {
+		if (getToken() !== token || user == null || user!.id !== authState.user?.id) {
+			throw new ApiError('当前账号状态已变更，请刷新后重试', 409)
+		}
+		authState.user = user
+	})
+}
+
+export function linkBonnie(phone : string, code : string, password : string, operationId : string) : Promise<void> {
+	return updateBonnieAssociation(getToken(), authApi.linkBonnie(phone, code, password, operationId))
+}
+
+export function unlinkBonnie() : Promise<void> {
+	return updateBonnieAssociation(getToken(), authApi.unlinkBonnie())
+}
+
+export function logout() : Promise<void> {
+	// #ifdef MP-WEIXIN
+	if (signingOut) { return Promise.resolve() }
+	signingOut = true
+	// #endif
+	authState.loading = true
+	// 服务端登出失败也要清本地 —— 否则用户点了退出、界面还在「我的」里。
+	return authApi.logout().catch(() => {
+		return
+	}).then(() => {
+		clearSession()
+		// #ifdef MP-WEIXIN
+		clearLoginDestination()
+		return new Promise<void>((resolve) => {
+			uni.reLaunch({ url: HOME_PAGE, complete: () => {
+				signingOut = false
+				authState.loading = false
+				resolve()
+			} })
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		authState.loading = false
+		return
+		// #endif
+	})
+}
+
+/** 修改密码后服务端会删除旧会话并签发新 token，必须整体替换本地会话。 */
+export function changePassword(currentPassword : string, password : string) : Promise<boolean> {
+	return runSession(authApi.changePassword(currentPassword, password))
+}

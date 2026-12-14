@@ -1,0 +1,168 @@
+/**
+ * 认证接口。
+ *
+ * 关键差异（相对 web 端）：
+ *   登录 / 注册 / 游客进入这三个接口必须带 `X-Qianfilm-Token-Auth: 1`，
+ *   服务端才会把会话令牌放进响应体（`token` 字段）。
+ *   浏览器不需要它 —— 它靠 HttpOnly Cookie；小程序拿不到 Cookie。
+ *   漏了这个头的症状很典型：登录返回 200、user 也有，但下一个请求立刻 401。
+ *
+ * 落库（token 持久化）在 stores/auth.uts，这一层只管发请求。
+ */
+import { get, post, patch, objOf } from '@/common/http.uts'
+import { parseSession, parseUser } from './parse.uts'
+import type { CurrentUser, SessionInfo } from '@/common/api.uts'
+
+/** 建立 / 刷新会话。未登录也返回 200，user 为 null。 */
+export function fetchSession() : Promise<SessionInfo> {
+	// 注意：Session 接口**不会**在响应体里回 token（它只有 csrf，给浏览器用）。
+	// 所以小程序恢复会话靠的是本地存的 token 本身 —— 带着它发一次，
+	// 200 + user 非空就说明还有效，401 就清理并回登录页。
+	return get('/auth/session').then((body) => {
+		return parseSession(body)
+	})
+}
+
+/** 游客一键进入。已登录时服务端原样返回当前会话。 */
+export function guestLogin() : Promise<SessionInfo> {
+	return post('/auth/guest', new UTSJSONObject(), true).then((res) => {
+		return parseSession(res)
+	})
+}
+
+export type PhoneCodeResult = {
+	ok : boolean
+	retryAfter : number
+	legacyLinkRequired : boolean
+}
+
+export type SmsChallenge = {
+	id : string
+	image : string
+	piece : string
+	top : number
+}
+
+export type SmsChallengeAnswer = {
+	id : string
+	offset : number
+}
+
+export function fetchSmsChallenge(phone : string, flow : string) : Promise<SmsChallenge> {
+	const body = new UTSJSONObject()
+	body['phone'] = phone
+	body['flow'] = flow
+	return post('/auth/sms-challenge', body).then((res) => {
+		return {
+			id: res.getString('id') ?? '', image: res.getString('image') ?? '',
+			piece: res.getString('piece') ?? '', top: res.getNumber('top') ?? 0
+		} as SmsChallenge
+	})
+}
+
+function sendCode(path : string, phone : string, purpose : string, answer : SmsChallengeAnswer) : Promise<PhoneCodeResult> {
+	const body = new UTSJSONObject()
+	body['phone'] = phone
+	if (purpose.length > 0) { body['purpose'] = purpose }
+	const challenge = new UTSJSONObject()
+	challenge['id'] = answer.id
+	challenge['offset'] = answer.offset
+	body['challenge'] = challenge
+	// 必须带 Token-Auth 头：电脑版微信的小程序请求会发 Sec-Fetch-Site: cross-site，
+// 服务端 requireBonnieDirect 用这个头区分「小程序」和普通浏览器。
+// 手机版微信不发这个 Sec-Fetch-Site，所以之前只在电脑上 403「登录请求来源无效」。
+	return post(path, body, true).then((res) => {
+		return {
+			ok: res.getBoolean('ok') ?? false,
+			retryAfter: res.getNumber('retryAfter') ?? 60,
+			legacyLinkRequired: res.getBoolean('legacyLinkRequired') ?? false
+		} as PhoneCodeResult
+	})
+}
+
+export function sendBonniePhoneCode(phone : string, answer : SmsChallengeAnswer) : Promise<PhoneCodeResult> {
+	return sendCode('/auth/bonnie/phone/code', phone, '', answer)
+}
+
+export function sendRegistrationCode(phone : string, answer : SmsChallengeAnswer) : Promise<PhoneCodeResult> {
+	return sendCode('/auth/phone/code', phone, 'register', answer)
+}
+
+function bonnieCredentials(phone : string, code : string, password : string, operationId : string) : UTSJSONObject {
+	const body = new UTSJSONObject()
+	body['phone'] = phone
+	if (password.length > 0) {
+		body['password'] = password
+	} else {
+		body['code'] = code
+		if (operationId.length > 0) { body['operationId'] = operationId }
+	}
+	return body
+}
+
+export function loginWithBonnie(phone : string, code : string, password : string, operationId : string) : Promise<SessionInfo> {
+	return post('/auth/bonnie/login', bonnieCredentials(phone, code, password, operationId), true).then((res) => parseSession(res))
+}
+
+export function linkBonnie(phone : string, code : string, password : string, operationId : string) : Promise<CurrentUser | null> {
+	return post('/auth/bonnie/link/phone', bonnieCredentials(phone, code, password, operationId)).then((res) => parseUser(objOf(res, 'user')))
+}
+
+export function unlinkBonnie() : Promise<CurrentUser | null> {
+	return post('/auth/bonnie/unlink').then((res) => parseUser(objOf(res, 'user')))
+}
+
+/** 使用 Bonnie 短信验证创建账号。 */
+export function registerWithPhone(phone : string, code : string, displayName : string, inviteCode : string, operationId : string) : Promise<SessionInfo> {
+	const body = bonnieCredentials(phone, code, '', operationId)
+	if (displayName.length > 0) { body['displayName'] = displayName }
+	if (inviteCode.length > 0) { body['inviteCode'] = inviteCode }
+	return post('/auth/register-phone', body, true).then((res) => {
+		return parseSession(res)
+	})
+}
+
+/**
+ * 登出。
+ *
+ * 服务端的 Logout 挂在 CSRF 中间件下，但 Bearer 请求会被 CSRF 直接放行，
+ * 所以这里正常发就行。失败也不影响本地清 token（调用方自己兜）。
+ */
+export function logout() : Promise<void> {
+	return post('/auth/logout').then(() => {
+		return
+	})
+}
+
+/**
+ * 修改昵称 / 头像 / 简介。
+ *
+ * 三个字段都是可选的（服务端用指针接，空串才表示「清空」），
+ * 所以传 null 表示「这一项不改」，不要塞空串。
+ */
+export function updateProfile(displayName : string | null, bio : string | null = null, avatar : string | null = null) : Promise<void> {
+	const body = new UTSJSONObject()
+	if (displayName != null) { body['displayName'] = displayName! }
+	if (bio != null) { body['bio'] = bio! }
+	if (avatar != null) { body['avatar'] = avatar! }
+	return patch('/auth/profile', body).then(() => {
+		return
+	})
+}
+
+/**
+ * 修改密码。
+ *
+ * 字段名是 currentPassword / password（不是 oldPassword），
+ * 服务端校验新密码长度 10–128 位 —— 这条限制前端也要挡一次，
+ * 否则用户填 6 位点提交，拿回来一句「新密码长度须为 10–128 位」，
+ * 还以为是网络问题。
+ */
+export function changePassword(currentPassword : string, password : string) : Promise<SessionInfo> {
+	const body = new UTSJSONObject()
+	body['currentPassword'] = currentPassword
+	body['password'] = password
+	return post('/auth/password', body, true).then((res) => {
+		return parseSession(res)
+	})
+}

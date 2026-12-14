@@ -1,0 +1,38 @@
+// 图标路径数据，逐字复制自原项目 app.js 的 icons 表。
+// 不要改这里的 path 数据，它们是原界面的视觉组成部分。
+export const icons: Record<string, string> = {
+  home: 'M3 11 12 3l9 8M5 10v10h5v-6h4v6h5V10',
+  folder: 'M3 7V5h6l2 2h10v13H3Z',
+  assets: 'm12 3 9 5-9 5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5',
+  jobs: 'M8 3h8v4H8ZM6 5H4v16h16V5h-2M8 11h8M8 15h5',
+  settings:
+    'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1Z',
+  plus: 'M12 5v14M5 12h14',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
+  back: 'M20 12H4m6-6-6 6 6 6',
+  chevron: 'm9 5 7 7-7 7',
+  spark: 'm12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6ZM20 2v4M18 4h4',
+  film: 'M3 4h18v16H3ZM7 4v16M17 4v16M3 9h4m-4 6h4M17 9h4m-4 6h4',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6',
+  download: 'M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4',
+  edit: 'm15 4 5 5M4 20l5-1L21 7l-5-5L4 14Z',
+  trash: 'M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 10v7M14 10v7',
+  check: 'm5 12 4 4L19 6',
+  close: 'm6 6 12 12M6 18 18 6',
+  info: 'M12 11v6M12 7v.1M21 12a9 9 0 1 0-18 0 9 9 0 0 0 18 0',
+  user: 'M16 7a4 4 0 1 0-8 0 4 4 0 0 0 8 0M4 21v-3a8 8 0 0 1 16 0v3',
+  scene: 'M3 4h18v16H3Zm0 12 6-7 7 11m-3-5 4-4 4 5M17 7h.1',
+  prop: 'm3 7 9-4 9 4-9 5Zm0 0v10l9 4 9-4V7M12 12v9',
+  voice: 'M9 4a3 3 0 0 1 6 0v8a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8',
+  play: 'm8 4 12 8-12 8Z',
+  clock: 'M12 7v5l4 2M21 12a9 9 0 1 0-18 0 9 9 0 0 0 18 0',
+  refresh: 'M20 7a9 9 0 1 0 1 8M20 3v5h-5',
+  archive: 'M3 4h18v4H3ZM5 8v12h14V8M9 12h6',
+  up: 'm6 14 6-6 6 6',
+  down: 'm6 10 6 6 6-6',
+  code: 'm8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18',
+  save: 'M4 3h13l4 4v14H3V3ZM7 3v6h9V3M7 21v-8h10v8',
+  copy: 'M8 8h13v13H8ZM16 8V3H3v13h5',
+  // 追加：项目中心搜索框用的放大镜（不改动上面任何既有图标）
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M20 20l-4.3-4.3',
+}

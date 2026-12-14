@@ -1,0 +1,399 @@
+/**
+ * 小程序 HTTP 层。
+ *
+ * 为什么不是照搬 web/src/api/http.ts：
+ *   ① web 用 HttpOnly Cookie 存会话，小程序拿不到 Cookie 也带不过去；
+ *      服务端已支持 `Authorization: Bearer`（auth.Resolve 先读 Bearer 再回落 Cookie），
+ *      所以这里一律走 Bearer token。
+ *   ② web 每个写请求都要带 X-CSRF-Token；Bearer 通道在 middleware.CSRF 里被直接放行
+ *      （`authViaBearer` 命中就 Next），所以这里不需要维护 CSRF。
+ *   ③ 小程序 `wx.request` 对 PATCH / DELETE 支持不稳（部分基础库直接不发或降级成 POST），
+ *      服务端有 MethodOverride 中间件读 `X-HTTP-Method-Override`，
+ *      所以非 GET 的写操作统一发 POST + 覆盖头。
+ *
+ * 约定：所有函数都返回 Promise，成功 resolve 解析后的响应体，
+ * 失败 reject 一个 ApiError（带 status，界面可直接 toast e.message）。
+ */
+
+import { API_BASE } from '@/common/env.uts'
+
+/** 统一错误类型。message 已经是可以直接展示的一句话。 */
+export class ApiError {
+	message : string
+	status : number
+	constructor(message : string, status : number) {
+		this.message = message
+		this.status = status
+	}
+	toString() : string {
+		return this.message
+	}
+}
+
+/** 把任意 Promise 错误统一成可展示文案。 */
+export function errorMessage(e : any, fallback : string = '请求失败') : string {
+	if (e == null) { return fallback }
+	if (typeof e === 'string') {
+		const text = (e as string).trim()
+		return text.length > 0 ? text : fallback
+	}
+	const message = e.message
+	if (typeof message === 'string' && (message as string).trim().length > 0) { return message as string }
+	const errMsg = e.errMsg
+	if (typeof errMsg === 'string' && (errMsg as string).trim().length > 0) { return errMsg as string }
+	return fallback
+}
+
+/**
+ * 会话令牌存在这里。由 stores/auth.uts 在登录 / 恢复会话时写入。
+ *
+ * 为什么不直接读 storage：每个请求都读一次本地存储在小程序端是同步阻塞 IO，
+ * 轮询任务状态时会被放大。内存里留一份，登录/登出时同步写回本地。
+ */
+let bearerToken : string = ''
+
+export function setToken(token : string) : void {
+	bearerToken = token
+}
+
+export function getToken() : string {
+	return bearerToken
+}
+
+/** 401 的全局回调：auth store 注册，用来把界面打回登录页。 */
+let unauthorizedHandler : ((msg : string) => void) | null = null
+
+export function setUnauthorizedHandler(fn : (msg : string) => void) : void {
+	unauthorizedHandler = fn
+}
+
+function notifyUnauthorized(msg : string) : void {
+	if (unauthorizedHandler != null) { unauthorizedHandler!(msg) }
+}
+
+const publicPaths : string[] = [
+	'/auth/guest', '/auth/sms-challenge', '/auth/phone/code', '/auth/register-phone',
+	'/auth/bonnie/phone/code', '/auth/bonnie/login'
+]
+
+/** 请求拦截：业务接口默认要求会话；外部媒体地址不携带站点令牌。 */
+export function interceptRequest(url : string, header : UTSJSONObject) : string {
+	if (!url.startsWith(API_BASE + '/')) { return '' }
+	const path = url.substring(API_BASE.length).split('?')[0]
+	if (publicPaths.includes(path)) { return '' }
+	// 用户协议 / 隐私协议：登录页未登录也要能读取，不能要求 Bearer token。
+	if (path.startsWith('/legal/')) { return '' }
+	const token = bearerToken
+	if (token.length > 0) {
+		header['Authorization'] = 'Bearer ' + token
+		return token
+	}
+	if (path === '/auth/session') { return '' }
+	const message = '请先登录'
+	notifyUnauthorized(message)
+	throw new ApiError(message, 401)
+}
+
+/** 统一生成响应错误；只有当前令牌的 401 才触发登出。 */
+export function interceptResponse(status : number, sentToken : string, message : string = '', fallback : string = '') : ApiError | null {
+	if (status >= 200 && status < 300) { return null }
+	const unauthorized = status === 401
+	let reason = message
+	if (reason.length === 0) {
+		reason = unauthorized || fallback.length === 0 ? fallbackMessage(status) : fallback
+	}
+	if (unauthorized && sentToken.length > 0 && sentToken === bearerToken) {
+		notifyUnauthorized(reason)
+	}
+	return new ApiError(reason, status)
+}
+
+/**
+ * 顶层 JSON 数组响应的包装键。
+ *
+ * `requestRaw` 的返回类型是 UTSJSONObject，装不下裸数组；
+ * 后端 `/assets`、`/folders` 返回的又确实是 `[...]`。
+ *
+ * ⚠️ 这里**只能存原始字符串**，不能 `box[key] = arr` 直接塞数组：
+ * 塞进去再 `getArray()` 取出来，元素会变成普通 JS 对象而不是 UTSJSONObject，
+ * 后续 `parseAsset()` 里的 `o.getArray(...)` 会直接抛
+ * `TypeError: o.getArray is not a function`（2026-11-24 踩过）。
+ * 存字符串、取的时候再 `JSON.parseArray`，元素才会是真正的 UTSJSONObject。
+ */
+const ARRAY_KEY : string = '__rawArr'
+
+/**
+ * 从响应里取出顶层数组。
+ *
+ * ⚠️ 不能用 `JSON.parseArray(raw)`：它只把**顶层**元素转成 UTSJSONObject，
+ * 嵌套对象（比如 `/assets` 里的 `asset`、`asset.appearances[0]`）仍是普通 Object，
+ * 后续 `parseAsset()` 里 `o.getArray('appearances')` 会直接抛
+ * `TypeError: o.getArray is not a function`（2026-11-24 实际踩到）。
+ *
+ * 正确做法：把数组先**包进一个对象** `{"__rawArr":[...]}` 再 `JSON.parseObject`，
+ * 这样整棵树每个节点都会递归转成 UTSJSONObject。
+ */
+export function arrayOf(body : UTSJSONObject | null) : UTSJSONObject[] {
+	if (body == null) { return [] as UTSJSONObject[] }
+	const raw = body!.getString(ARRAY_KEY)
+	if (raw == null || raw!.length === 0) { return [] as UTSJSONObject[] }
+	const wrapped = JSON.parseObject('{"' + ARRAY_KEY + '":' + raw! + '}')
+	if (wrapped == null) { return [] as UTSJSONObject[] }
+	const arr = wrapped!.getArray<UTSJSONObject>(ARRAY_KEY)
+	if (arr == null) { return [] as UTSJSONObject[] }
+	return arr as UTSJSONObject[]
+}
+
+/**
+ * 状态码回落文案。
+ *
+ * 为什么不能一律「网络异常」：后端 cors 拒绝来源时返回 403 + **空 body**，
+ * 若统一显示「网络异常」会把「域名没进白名单」这种配置问题伪装成断网，
+ * 排查方向直接跑偏（2026-11-16 就为这个误判过一轮）。
+ */
+function fallbackMessage(status : number) : string {
+	if (status === 403) {
+		return '请求被服务器拒绝（403），请确认小程序域名已加入服务端白名单'
+	}
+	if (status === 404) {
+		return '接口不存在（404），请确认前后端版本一致'
+	}
+	if (status === 401) {
+		return '登录已过期，请重新登录'
+	}
+	if (status >= 500) {
+		return '服务器异常（HTTP ' + status + '），请稍后重试'
+	}
+	return '请求失败（HTTP ' + status + '），请稍后重试'
+}
+
+/** 拼查询串。空值跳过，避免 `?a=&b=` 这种脏 URL。 */
+export function qs(params : Map<string, string>) : string {
+	const parts : string[] = []
+	params.forEach((v : string, k : string) => {
+		if (v.length > 0) {
+			parts.push(k + '=' + encodeURIComponent(v))
+		}
+	})
+	return parts.length > 0 ? ('?' + parts.join('&')) : ''
+}
+
+type RequestOptions = {
+	/** 相对 /qianapi 的路径，如 '/projects' */
+	path : string
+	method : string
+	/** 请求体（GET 时忽略） */
+	body : any | null
+	/** 查询参数（会拼到 path 后） */
+	query : Map<string, string> | null
+	/** 超时毫秒；任务轮询这类短请求可以显式调小 */
+	timeout : number
+	/**
+	 * 是否要求响应体里带 token。
+	 *
+	 * 服务端 auth.wantsToken() 只在请求头 `X-Qianfilm-Token-Auth: 1`（或
+	 * ?tokenAuth=1）时才把会话令牌放进响应体 —— 这是给非浏览器客户端准备的，
+	 * 浏览器不需要（它靠 HttpOnly Cookie）。
+	 *
+	 * 登录 / 注册 / 游客进入这三个接口必须置 true，否则拿到的响应体里根本没有 token，
+	 * 表现就是「登录成功但下一个请求 401」。
+	 */
+	wantToken : boolean
+}
+
+function requestRaw(opt : RequestOptions) : Promise<UTSJSONObject> {
+	return new Promise<UTSJSONObject>((resolve, reject) => {
+		const url : string = API_BASE + opt.path + (opt.query != null ? qs(opt.query!) : '')
+
+		// uni.request 的 header 只认 UTSJSONObject，不能用普通对象字面量。
+		const header = new UTSJSONObject()
+		header['Content-Type'] = 'application/json'
+		// 原生 App 没有稳定的 https Origin（Android/iOS WebView 常发
+		// Origin: null 或 file://），显式带上客户端标记，服务端据此放行登录来源。
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		header['X-Qianfilm-Client'] = 'app'
+		// #endif
+		const token = interceptRequest(url, header)
+		// 声明「我要响应体里的 token」。只在登录类接口置位，
+		// 普通业务请求不需要 —— 带了也没坏处，但没必要让服务端多回一个字段。
+		if (opt.wantToken) {
+			header['X-Qianfilm-Token-Auth'] = '1'
+		}
+
+		// 小程序不稳定支持 PATCH/DELETE：真实方法改成 POST，语义靠覆盖头带过去。
+		// 服务端 router.MethodOverride 会把它改回 PATCH/DELETE 再进路由。
+		let realMethod : string = opt.method
+		if (realMethod !== 'GET' && realMethod !== 'POST') {
+			header['X-HTTP-Method-Override'] = realMethod
+			realMethod = 'POST'
+		}
+
+		uni.request<string>({
+			url: url,
+			method: realMethod as RequestMethod,
+			header: header,
+			data: opt.body == null ? null : JSON.stringify(opt.body),
+			timeout: opt.timeout,
+			dataType: 'text',
+			success: (res) => {
+				const status : number = res.statusCode
+				const raw : string = res.data != null ? res.data : ''
+
+				if (status >= 200 && status < 300) {
+					// 204 / 空 body：回一个空对象，调用方不用每处判空。
+					if (raw.length === 0) {
+						resolve(new UTSJSONObject())
+						return
+					}
+					// 成功响应也可能是 HTML / 纯文本（例如代理未部署时被网关接管）。
+					// JSON.parseObject 会直接抛，不能让它把整个页面打崩。
+					let obj : UTSJSONObject | null = null
+					try {
+						obj = JSON.parseObject(raw)
+					} catch (e) {
+						obj = null
+					}
+					if (obj == null) {
+						// 顶层是 JSON **数组**（`/assets`、`/folders` 都返回 `[...]`）：
+						// JSON.parseObject 对数组返回 null。这里只存**原始文本**，
+						// 由 arrayOf() 在调用侧再 parseArray ——
+						// 直接把数组塞进 UTSJSONObject 再取出来，元素会退化成普通 JS 对象，
+						// parseAsset 里 o.getArray 就会 not a function（踩过）。
+						if (raw.length > 1 && raw.substring(0, 1) === '[') {
+							const box = new UTSJSONObject()
+							box[ARRAY_KEY] = raw
+							resolve(box)
+							return
+						}
+						// 非 JSON 的成功响应（正常不会出现）：包成 {raw} 交出去，
+						// 比直接 reject 好 —— 至少调用方不会把它当失败。
+						const box = new UTSJSONObject()
+						box['raw'] = raw
+						resolve(box)
+						return
+					}
+					resolve(obj!)
+					return
+				}
+
+				// 千影返回 error，网关也可能用 message。
+				let msg : string = ''
+				if (raw.length > 0) {
+					let obj : UTSJSONObject | null = null
+					try {
+						obj = JSON.parseObject(raw)
+					} catch (e) {
+						obj = null
+					}
+					// 非 JSON 错误体（404 HTML、网关纯文本）不把原文塞给用户，
+					// 交给 interceptResponse 按状态码生成可读文案。
+					if (obj != null) {
+						msg = strOf(obj, 'error').trim()
+						if (msg.length === 0) { msg = strOf(obj, 'message').trim() }
+					}
+				}
+				reject(interceptResponse(status, token, msg))
+			},
+			fail: (err) => {
+				// 网络层失败（DNS / 超时 / 证书）。errMsg 形如 "request:fail timeout"。
+				const m : string = err.errMsg != null ? err.errMsg! : ''
+				let msg : string = '网络异常，请检查连接'
+				if (m.indexOf('timeout') >= 0) {
+					msg = '请求超时，请稍后重试'
+				}
+				reject(new ApiError(msg, 0))
+			}
+		})
+	})
+}
+
+function opts(path : string, method : string) : RequestOptions {
+	return {
+		path: path, method: method, body: null, query: null,
+		timeout: 120000, wantToken: false
+	} as RequestOptions
+}
+
+export function get(path : string, query : Map<string, string> | null = null, timeout : number = 120000) : Promise<UTSJSONObject> {
+	const o = opts(path, 'GET')
+	o.query = query
+	o.timeout = timeout
+	return requestRaw(o)
+}
+
+export function post(path : string, body : any | null = null, wantToken : boolean = false) : Promise<UTSJSONObject> {
+	const o = opts(path, 'POST')
+	o.body = body
+	o.wantToken = wantToken
+	return requestRaw(o)
+}
+
+export function patch(path : string, body : any | null = null) : Promise<UTSJSONObject> {
+	const o = opts(path, 'PATCH')
+	o.body = body
+	return requestRaw(o)
+}
+
+export function del(path : string, body : any | null = null) : Promise<UTSJSONObject> {
+	const o = opts(path, 'DELETE')
+	o.body = body
+	return requestRaw(o)
+}
+
+/**
+ * 取字段的辅助函数。
+ *
+ * UTSJSONObject 的 getXxx 返回可空类型，业务代码里到处写 `?? ''` 会很吵；
+ * 这里按类型收几个常用的，语义是「缺字段 / 类型不对 → 给默认值」。
+ * 后端强类型 JSON 未声明的字段会被静默丢掉，所以默认值必须齐全，
+ * 不能指望某个字段一定在。
+ */
+export function strOf(o : UTSJSONObject | null, key : string, def : string = '') : string {
+	if (o == null) { return def }
+	const v = o!.getString(key)
+	return v != null ? v! : def
+}
+
+export function numOf(o : UTSJSONObject | null, key : string, def : number = 0) : number {
+	if (o == null) { return def }
+	const v = o!.getNumber(key)
+	return v != null ? v! : def
+}
+
+export function boolOf(o : UTSJSONObject | null, key : string, def : boolean = false) : boolean {
+	if (o == null) { return def }
+	const v = o!.getBoolean(key)
+	return v != null ? v! : def
+}
+
+export function objOf(o : UTSJSONObject | null, key : string) : UTSJSONObject | null {
+	if (o == null) { return null }
+	return o!.getJSON(key)
+}
+
+/** 取对象数组；字段缺失或不是数组时返回空数组（不要返回 null，调用方到处判空很啰嗦）。 */
+export function arrOf(o : UTSJSONObject | null, key : string) : Array<UTSJSONObject> {
+	if (o == null) { return [] as Array<UTSJSONObject> }
+	const v = o!.getArray<UTSJSONObject>(key)
+	return v != null ? v! : ([] as Array<UTSJSONObject>)
+}
+
+/** 取字符串数组。 */
+export function strsOf(o : UTSJSONObject | null, key : string) : string[] {
+	if (o == null) { return [] as string[] }
+	const v = o!.getArray<string>(key)
+	return v != null ? v! : ([] as string[])
+}
+
+/** 媒体字段既可能是裸 URL 字符串，也可能是 {url} 对象，统一取 URL。 */
+export function mediaUrlOf(o : UTSJSONObject | null, key : string) : string {
+	if (o == null) { return '' }
+	if (o!.getString(key) != null) {
+		return o!.getString(key)!
+	}
+	const sub = o!.getJSON(key)
+	if (sub != null) {
+		return strOf(sub!, 'url')
+	}
+	return ''
+}

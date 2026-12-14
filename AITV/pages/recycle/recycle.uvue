@@ -1,0 +1,541 @@
+<template>
+	<view v-if="authorized" class="screen rc-root" :class="appState.dark ? '' : 'theme-light'">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="rc-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="rc-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="rc-back-t">‹</text>
+			</view>
+			<text class="rc-nav-t">{{ tx.title }}</text>
+			<view class="rc-back-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false" @scrolltolower="load">
+			<view class="rc-wrap" :style="{ paddingBottom: (tabGap + 28) + 'px' }">
+
+				<view class="rc-info">
+					<view class="rc-info-i"><text class="rc-info-i-t">!</text></view>
+					<text class="rc-info-t">{{ tx.retention.replace('{0}', '' + retentionDays) }}</text>
+				</view>
+
+				<view class="rc-search">
+					<image class="rc-search-i" :src="ico('search')" />
+					<input v-model="query" class="rc-search-t" :placeholder="tx.search" :placeholder-style="phStyle" />
+				</view>
+
+				<scroll-view class="rc-filters" :scroll-x="true" :show-scrollbar="false">
+					<view class="rc-filter-row">
+						<view v-for="filter in filters" :key="filter.id" class="rc-filter"
+							:class="filter.id === kindFilter ? 'rc-filter-on' : ''"
+							hover-class="hv-chip" :hover-stay-time="80" @click="kindFilter = filter.id">
+							<text :class="filter.id === kindFilter ? 'rc-filter-t-on' : 'rc-filter-t'">{{ filter.label }}</text>
+						</view>
+					</view>
+				</scroll-view>
+
+				<view v-if="loading && items.length === 0" class="rc-empty">
+					<text class="rc-empty-t">{{ tx.loading }}</text>
+				</view>
+				<view v-else-if="errorText.length > 0 && items.length === 0" class="rc-empty">
+					<text class="rc-empty-t">{{ errorText }}</text>
+					<view class="rc-retry" @click="load"><text class="rc-retry-t">{{ tx.retry }}</text></view>
+				</view>
+				<view v-else-if="visibleItems.length === 0" class="rc-empty">
+					<text class="rc-empty-t">{{ tx.empty }}</text>
+				</view>
+
+				<view v-for="item in visibleItems" :key="item.id" class="rc-card">
+					<view class="rc-head">
+						<view class="rc-thumb" :style="{ backgroundImage: kindPh(item.kind) }">
+							<image v-if="item.mediaUrl.length > 0" class="rc-thumb-i" :src="mediaSrc(item.mediaUrl)" mode="aspectFill" />
+							<view class="rc-play"><text class="rc-play-t">▶</text></view>
+						</view>
+						<view class="rc-head-copy">
+							<text class="rc-title">{{ item.label }}</text>
+							<text class="rc-kind">{{ kindSub(item) }}</text>
+						</view>
+						<view class="rc-days" :class="item.daysLeft <= 3 ? 'rc-days-soon' : ''">
+							<text class="rc-days-t">{{ tx.daysLeft.replace('{0}', '' + item.daysLeft) }}</text>
+						</view>
+					</view>
+
+					<view class="rc-bottom">
+						<view class="rc-meta">
+							<text class="rc-proj">{{ projectLine(item) }}</text>
+							<text class="rc-time">{{ tx.removedAt }} {{ formatDate(item.createdAt) }}</text>
+						</view>
+						<view class="rc-actions">
+							<view class="rc-btn" :class="busyId.length > 0 ? 'rc-btn-off' : ''"
+								hover-class="hv-pill" :hover-stay-time="80" @click="restore(item)">
+								<text class="rc-btn-t">{{ busyId === item.id ? tx.working : tx.restore }}</text>
+							</view>
+							<view class="rc-btn rc-btn-del" :class="busyId.length > 0 ? 'rc-btn-off' : ''"
+								hover-class="hv-pill" :hover-stay-time="80" @click="remove(item)">
+								<text class="rc-btn-t rc-btn-t-del">{{ tx.delete }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<text v-if="items.length > 0" class="rc-total">{{ tx.total.replace('{0}', '' + visibleItems.length).replace('{1}', '' + total) }}</text>
+				<view v-if="items.length > 0" class="rc-clear" hover-class="hv-pill" :hover-stay-time="80" @click="clearAll">
+					<text class="rc-clear-t">{{ busyId === '__clear__' ? tx.working : (isEn ? 'Clear recycle bin' : '清空回收站') }}</text>
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref } from 'vue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { icoOf } from '@/common/data.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+	import * as recycleApi from '@/api/recycle.uts'
+	import { errorMessage } from '@/common/http.uts'
+	import { absUrl } from '@/common/live.uts'
+
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+	const phStyle : string = 'color:#6F6F6F;font-size:11.5px'
+	function ico(name : string) : string { return icoOf(name, appState.dark) }
+
+	type Tx = {
+		title: string
+		clear: string
+		retention: string
+		search: string
+		all: string
+		segment: string
+		shot: string
+		video: string
+		image: string
+		loading: string
+		empty: string
+		retry: string
+		shots: string
+		daysLeft: string
+		removedAt: string
+		restore: string
+		delete: string
+		working: string
+		confirmDelete: string
+		confirmClear: string
+		cleared: string
+		deleted: string
+		restored: string
+		restoredNone: string
+		total: string
+	}
+
+	const ZH : Tx = {
+		title: '回收站', clear: '清空', retention: '内容保留 {0} 天，到期自动清除。', search: '搜索项目或分集',
+		all: '全部', segment: '分段', shot: '镜头', video: '视频', image: '分镜图', loading: '加载中…',
+		empty: '回收站为空。被替换的分段、镜头、视频和分镜图会显示在这里。', retry: '重试', shots: '个镜头',
+		daysLeft: '剩 {0} 天', removedAt: '移除于', restore: '恢复', delete: '彻底删除', working: '处理中…',
+		confirmDelete: '彻底删除后不可恢复，确定删除这条内容吗？', confirmClear: '清空回收站后所有内容都不可恢复，确定继续吗？',
+		cleared: '回收站已清空', deleted: '内容已彻底删除', restored: '已恢复到原分集', restoredNone: '没有可恢复的内容，原镜头可能已删除',
+		total: '显示 {0} / {1} 条'
+	}
+	const EN : Tx = {
+		title: 'Recycle bin', clear: 'Clear', retention: 'Items are kept for {0} days before automatic removal.', search: 'Search project or episode',
+		all: 'All', segment: 'Segments', shot: 'Shots', video: 'Videos', image: 'Storyboard images', loading: 'Loading…',
+		empty: 'The recycle bin is empty. Replaced segments, shots, videos and storyboard images appear here.', retry: 'Retry', shots: 'shots',
+		daysLeft: '{0} days left', removedAt: 'Removed', restore: 'Restore', delete: 'Delete permanently', working: 'Working…',
+		confirmDelete: 'This cannot be undone. Permanently delete this item?', confirmClear: 'This cannot be undone. Permanently clear the recycle bin?',
+		cleared: 'Recycle bin cleared', deleted: 'Item deleted permanently', restored: 'Restored to the original episode', restoredNone: 'Nothing could be restored; the original shot may have been deleted',
+		total: 'Showing {0} / {1}'
+	}
+	const tx = computed(() : Tx => isEn.value ? EN : ZH)
+
+	type Filter = { id: string; label: string }
+	const filters = computed(() : Filter[] => [
+		{ id: 'all', label: tx.value.all }, { id: 'segment', label: tx.value.segment },
+		{ id: 'shot', label: tx.value.shot }, { id: 'video', label: tx.value.video }, { id: 'image', label: tx.value.image }
+	])
+	const items = ref([] as recycleApi.RecycleEntry[])
+	const total = ref(0)
+	const retentionDays = ref(60)
+	const loading = ref(false)
+	const busyId = ref('')
+	const errorText = ref('')
+	const kindFilter = ref('all')
+	const query = ref('')
+	const visibleItems = computed(() : recycleApi.RecycleEntry[] => {
+		const result : recycleApi.RecycleEntry[] = []
+		const q = query.value.trim().toLowerCase()
+		for (let i = 0; i < items.value.length; i++) {
+			const item = items.value[i]
+			const text = (item.projectTitle + ' ' + item.episodeTitle + ' ' + item.label).toLowerCase()
+			if ((kindFilter.value === 'all' || item.kind === kindFilter.value) && (q.length === 0 || text.indexOf(q) >= 0)) {
+				result.push(item)
+			}
+		}
+		return result
+	})
+
+	function kindName(kind: string) : string {
+		if (kind === 'segment') { return isEn.value ? 'Video' : '视频' }
+		if (kind === 'shot') { return isEn.value ? 'Shot' : '镜头' }
+		if (kind === 'video') { return isEn.value ? 'Video' : '视频' }
+		if (kind === 'image') { return isEn.value ? 'Image' : '图片' }
+		if (kind.indexOf('asset') >= 0) { return isEn.value ? 'Asset' : '资产' }
+		return tx.value.all
+	}
+
+	function kindSub(item : recycleApi.RecycleEntry) : string {
+		const n : number = item.size > 0 ? item.size : 1
+		if (item.kind === 'segment') {
+			return (isEn.value ? 'Video · ' + n + ' shots' : '视频 · ' + n + ' 个镜头')
+		}
+		if (item.kind === 'shot') {
+			return (isEn.value ? 'Shot · ' + n : '镜头 · ' + n + ' 个')
+		}
+		if (item.kind === 'video') {
+			return (isEn.value ? 'Video · ' + n + ' shots' : '视频 · ' + n + ' 个镜头')
+		}
+		if (item.kind === 'image') {
+			return (isEn.value ? 'Image · ' + n : '图片 · ' + n + ' 张')
+		}
+		if (item.kind.indexOf('asset') >= 0) {
+			return (isEn.value ? 'Asset · ' + n + ' looks' : '资产 · ' + n + ' 个形象')
+		}
+		return kindName(item.kind) + ' · ' + n
+	}
+
+	function projectLine(item : recycleApi.RecycleEntry) : string {
+		if (item.episodeTitle.length > 0) { return item.projectTitle + ' · ' + item.episodeTitle }
+		return item.projectTitle
+	}
+
+	function mediaSrc(url : string) : string { return absUrl(url) }
+
+	function kindPh(kind : string) : string {
+		if (kind === 'segment') { return 'linear-gradient(145deg, #4A3518 0%, #241A0D 58%, #13100B 100%)' }
+		if (kind === 'shot') { return 'linear-gradient(145deg, #3A2A45 0%, #1B1422 58%, #100C16 100%)' }
+		if (kind === 'video') { return 'linear-gradient(145deg, #1D3448 0%, #101C26 58%, #0A1017 100%)' }
+		if (kind === 'image') { return 'linear-gradient(145deg, #4A201C 0%, #26100D 58%, #150907 100%)' }
+		if (kind.indexOf('asset') >= 0) { return 'linear-gradient(145deg, #153A32 0%, #0D1D19 58%, #0A1311 100%)' }
+		return 'linear-gradient(145deg, #2A2A2A 0%, #171717 100%)'
+	}
+	function formatDate(value: string) : string {
+		if (value.length < 16) { return value }
+		return value.substring(0, 10) + ' ' + value.substring(11, 16)
+	}
+	function back() : void { uni.navigateBack({ delta: 1 }) }
+
+	function load() : void {
+		if (loading.value) { return }
+		loading.value = true
+		errorText.value = ''
+		recycleApi.listRecycle().then((result) => {
+			items.value = result.items
+			total.value = result.total
+			retentionDays.value = result.retentionDays || 60
+			return
+		}).catch((err : any) => {
+			errorText.value = errorMessage(err)
+		}).finally(() => { loading.value = false })
+	}
+
+	function restore(item: recycleApi.RecycleEntry) : void {
+		if (busyId.value.length > 0) { return }
+		busyId.value = item.id
+		recycleApi.restoreRecycle(item.id).then((count) => {
+			uni.showToast({ title: count > 0 ? tx.value.restored : tx.value.restoredNone, icon: 'none' })
+			load()
+			return
+		}).catch((err : any) => {
+			uni.showToast({ title: errorMessage(err), icon: 'none' })
+		}).finally(() => { busyId.value = '' })
+	}
+
+	function remove(item: recycleApi.RecycleEntry) : void {
+		if (busyId.value.length > 0) { return }
+		uni.showModal({
+			title: tx.value.delete,
+			content: tx.value.confirmDelete,
+			confirmColor: '#d94b4b',
+			success: (result) => {
+				if (!result.confirm) { return }
+				busyId.value = item.id
+				recycleApi.deleteRecycle(item.id).then(() => {
+					uni.showToast({ title: tx.value.deleted, icon: 'none' })
+					load()
+					return
+				}).catch((err : any) => {
+					uni.showToast({ title: errorMessage(err), icon: 'none' })
+				}).finally(() => { busyId.value = '' })
+			}
+		})
+	}
+
+	function clearAll() : void {
+		if (items.value.length === 0 || busyId.value.length > 0) { return }
+		uni.showModal({
+			title: tx.value.clear,
+			content: tx.value.confirmClear,
+			confirmColor: '#d94b4b',
+			success: (result) => {
+				if (!result.confirm) { return }
+				busyId.value = '__clear__'
+				recycleApi.clearRecycle().then(() => {
+					uni.showToast({ title: tx.value.cleared, icon: 'none' })
+					load()
+					return
+				}).catch((err : any) => {
+					uni.showToast({ title: errorMessage(err), icon: 'none' })
+				}).finally(() => { busyId.value = '' })
+			}
+		})
+	}
+
+	const authorized = usePageSession(() => {
+		setSystemBar(appState.dark)
+		load()
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+	.sb { width: 100%; }
+	.pane { flex: 1; height: 0; }
+
+	.rc-root { background-color: #0A0A0A !important; background-image: none !important; }
+
+	.rc-nav {
+		height: 50px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+		background-color: #0A0A0A;
+	}
+	.rc-back {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.rc-back-ph { width: 34px; height: 34px; }
+	.rc-nav-t { color: #F5F5F5; font-size: 15px; line-height: 20px; font-weight: 600; }
+
+	.rc-wrap { padding-left: 16px; padding-right: 16px; padding-top: 6px; }
+
+	.rc-info {
+		flex-direction: row;
+		align-items: center;
+		min-height: 38px;
+		padding: 9px 12px;
+		border-radius: 10px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #262626;
+		background-color: #141414;
+	}
+	.rc-info-i {
+		width: 16px;
+		height: 16px;
+		margin-right: 8px;
+		border-radius: 8px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #6A6A6A;
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-info-i-t { color: #9A9A9A; font-size: 9px; line-height: 9px; font-weight: 700; }
+	.rc-info-t { flex: 1; color: #8A8A8A; font-size: 11px; line-height: 16px; }
+
+	.rc-search {
+		height: 40px;
+		margin-top: 10px;
+		padding-left: 12px;
+		padding-right: 12px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 10px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.rc-search-i { width: 14px; height: 14px; margin-right: 8px; opacity: 0.7; }
+	.rc-search-t { flex: 1; height: 38px; color: #E8E8E8; font-size: 11.5px; }
+
+	.rc-filters { margin-top: 10px; white-space: nowrap; }
+	.rc-filter-row { flex-direction: row; padding-bottom: 2px; }
+	.rc-filter {
+		height: 30px;
+		margin-right: 7px;
+		padding-left: 14px;
+		padding-right: 14px;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-filter-on { background-color: #F5F5F5; border-color: #F5F5F5; }
+	.rc-filter-t { color: #9A9A9A; font-size: 11px; line-height: 15px; }
+	.rc-filter-t-on { color: #111111; font-size: 11px; line-height: 15px; font-weight: 600; }
+
+	.rc-empty {
+		margin-top: 12px;
+		padding: 34px 18px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #262626;
+		background-color: #121212;
+		align-items: center;
+	}
+	.rc-empty-t { color: #7A7A7A; font-size: 11.5px; line-height: 19px; text-align: center; }
+	.rc-retry { margin-top: 12px; padding: 7px 14px; border-radius: 14px; border-width: 1px; border-style: solid; border-color: #3A3A3A; }
+	.rc-retry-t { color: #E8E8E8; font-size: 11px; }
+
+	.rc-card {
+		margin-top: 10px;
+		padding: 12px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #262626;
+		background-color: #141414;
+	}
+	.rc-head { flex-direction: row; align-items: flex-start; }
+	.rc-thumb {
+		width: 58px;
+		height: 40px;
+		margin-right: 10px;
+		border-radius: 7px;
+		overflow: hidden;
+		align-items: center;
+		justify-content: center;
+		background-size: cover;
+		background-position: center;
+	}
+	.rc-thumb-i { position: absolute; left: 0; top: 0; width: 58px; height: 40px; border-radius: 7px; }
+	.rc-play {
+		width: 18px;
+		height: 18px;
+		border-radius: 9px;
+		background-color: rgba(10, 10, 10, 0.55);
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-play-t { color: #F3C84B; font-size: 8px; line-height: 9px; margin-left: 1px; }
+	.rc-head-copy { flex: 1; min-width: 0; }
+	.rc-title {
+		display: block;
+		color: #F5F5F5;
+		font-size: 13.5px;
+		line-height: 19px;
+		font-weight: 600;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.rc-kind { display: block; margin-top: 3px; color: #7A7A7A; font-size: 10px; line-height: 14px; }
+	.rc-days {
+		margin-left: 8px;
+		padding: 4px 8px;
+		border-radius: 6px;
+		background-color: rgba(243, 200, 75, 0.10);
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(243, 200, 75, 0.24);
+	}
+	.rc-days-t { color: #E7BC4A; font-size: 9.5px; line-height: 13px; }
+	.rc-days-soon { background-color: rgba(217, 75, 75, 0.10); border-color: rgba(217, 75, 75, 0.32); }
+	.rc-days-soon .rc-days-t { color: #E06565; }
+
+	.rc-bottom { margin-top: 11px; flex-direction: row; align-items: flex-end; }
+	.rc-meta { flex: 1; min-width: 0; }
+	.rc-proj { display: block; color: #8A8A8A; font-size: 10.5px; line-height: 15px; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.rc-time { display: block; margin-top: 3px; color: #5F5F5F; font-size: 9.5px; line-height: 13px; }
+
+	.rc-actions { flex-direction: row; margin-left: 10px; }
+	.rc-btn {
+		height: 30px;
+		margin-left: 8px;
+		padding-left: 16px;
+		padding-right: 16px;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #3A3A3A;
+		background-color: #1C1C1C;
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-btn-t { color: #D8D8D8; font-size: 10.5px; line-height: 14px; }
+	.rc-btn-del { border-color: rgba(217, 75, 75, 0.45); background-color: rgba(217, 75, 75, 0.08); }
+	.rc-btn-t-del { color: #DE5B5B; }
+	.rc-btn-off { opacity: 0.45; }
+
+	.rc-total { display: block; margin-top: 16px; color: #5F5F5F; font-size: 9.5px; line-height: 13px; text-align: center; }
+	.rc-clear {
+		margin-top: 14px;
+		height: 42px;
+		border-radius: 11px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(217, 75, 75, 0.32);
+		background-color: rgba(217, 75, 75, 0.06);
+		align-items: center;
+		justify-content: center;
+	}
+	.rc-clear-t { color: #C96A6A; font-size: 11.5px; line-height: 16px; }
+
+	/* ==================== 亮色主题：白底 ==================== */
+	.theme-light.rc-root { background-color: #FFFFFF !important; }
+	.theme-light .rc-nav { background-color: #FFFFFF; }
+	.theme-light .rc-back { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-back-t { color: #111111; }
+	.theme-light .rc-nav-t { color: #111111; }
+
+	.theme-light .rc-info { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-info-i { border-color: #BBBBBB; }
+	.theme-light .rc-info-i-t { color: #999999; }
+	.theme-light .rc-info-t { color: #666666; }
+
+	.theme-light .rc-search { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-search-i { opacity: 0.55; }
+	.theme-light .rc-search-t { color: #111111; }
+
+	.theme-light .rc-filter { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-filter-on { background-color: #111111; border-color: #111111; }
+	.theme-light .rc-filter-t { color: #666666; }
+	.theme-light .rc-filter-t-on { color: #FFFFFF; }
+
+	.theme-light .rc-empty { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-empty-t { color: #666666; }
+	.theme-light .rc-retry { border-color: #E8E8E8; }
+	.theme-light .rc-retry-t { color: #222222; }
+
+	.theme-light .rc-card { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .rc-title { color: #111111; }
+	.theme-light .rc-kind { color: #666666; }
+	.theme-light .rc-proj { color: #666666; }
+	.theme-light .rc-time { color: #999999; }
+	.theme-light .rc-btn { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .rc-btn-t { color: #222222; }
+	.theme-light .rc-btn-del { background-color: rgba(194, 75, 75, 0.05); border-color: rgba(194, 75, 75, 0.35); }
+	.theme-light .rc-btn-t-del { color: #C24B4B; }
+
+	.theme-light .rc-total { color: #999999; }
+	.theme-light .rc-clear { background-color: rgba(194, 75, 75, 0.05); border-color: rgba(194, 75, 75, 0.28); }
+	.theme-light .rc-clear-t { color: #C24B4B; }
+</style>

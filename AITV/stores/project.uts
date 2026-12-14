@@ -1,0 +1,219 @@
+/**
+ * 项目状态。
+ *
+ * 与 web 端 stores/workspace 的差别：
+ *   web 用 Pinia，小程序用「模块内 reactive」。semantics 一样：
+ *   谁 import 谁共享同一份实例，页面里直接 `projectState.list` 读。
+ *
+ * 一条硬规则：**写接口返回的完整 Project 必须整体替换 current**。
+ * 只 patch 一部分字段会让本地的 revision 落后，下一次写必然 409（乐观锁）。
+ */
+import { reactive } from 'vue'
+import * as api from '@/api/project.uts'
+import { errorMessage, getToken } from '@/common/http.uts'
+import type { Project, ProjectSummary } from '@/common/api.uts'
+
+export type ProjectState = {
+	/** 列表（轻量结构，不含 episodes / assets） */
+	list : ProjectSummary[]
+	/** 当前打开的项目全量 */
+	current : Project | null
+	/** 列表加载中 */
+	listLoading : boolean
+	/** 详情加载中 */
+	openLoading : boolean
+	/** 最近一次错误，界面直接 toast */
+	lastError : string
+	/** 列表是否已经拉过一次（避免每次切 tab 都闪一下空态） */
+	loaded : boolean
+}
+
+export const projectState = reactive({
+	list: [] as ProjectSummary[],
+	current: null,
+	listLoading: false,
+	openLoading: false,
+	lastError: '',
+	loaded: false
+} as ProjectState)
+
+export function resetForLogout() : void {
+	projectState.list = [] as ProjectSummary[]
+	projectState.current = null
+	projectState.listLoading = false
+	projectState.openLoading = false
+	projectState.lastError = ''
+	projectState.loaded = false
+}
+
+function clearError() : void {
+	projectState.lastError = ''
+}
+
+function fail(e : any) : void {
+	projectState.lastError = errorMessage(e)
+}
+
+// -------------------- 列表 --------------------
+
+/**
+ * 拉项目列表。
+ *
+ * archived 传 '0' = 只看未归档（首页默认），'1' = 只看归档，'' = 全部。
+ * 后端 SummaryQuery.Archived 是 *bool，'0'/'1' 都能被 handler 解析。
+ */
+export function loadList(archived : string, search : string) : Promise<void> {
+	const token = getToken()
+	projectState.listLoading = true
+	clearError()
+	const q = {
+		archived: archived, search: search, limit: 50, offset: 0
+	} as api.ProjectQuery
+	return api.listProjects(q).then((rows) => {
+		if (token !== getToken()) { return }
+		projectState.list = rows
+		projectState.listLoading = false
+		projectState.loaded = true
+		return
+	}).catch((e) => {
+		if (token !== getToken()) { return }
+		projectState.listLoading = false
+		fail(e)
+		return
+	})
+}
+
+/** 静默刷新（不显示 loading），任务完成后用。 */
+export function reloadList() : Promise<void> {
+	const token = getToken()
+	const q = {
+		archived: '0', search: '', limit: 50, offset: 0
+	} as api.ProjectQuery
+	return api.listProjects(q).then((rows) => {
+		if (token !== getToken()) { return }
+		projectState.list = rows
+		projectState.loaded = true
+		return
+	}).catch(() => {
+		return
+	})
+}
+
+// -------------------- 详情 --------------------
+
+export function open(id : string) : Promise<Project | null> {
+	const token = getToken()
+	projectState.openLoading = true
+	clearError()
+	return api.getProject(id).then((p) => {
+		if (token !== getToken()) { return null }
+		projectState.current = p
+		projectState.openLoading = false
+		return p
+	}).catch((e) => {
+		if (token !== getToken()) { return null }
+		projectState.openLoading = false
+		fail(e)
+		return null
+	})
+}
+
+/** 刷新仍在打开的项目，避免任务写回时覆盖用户已切换的项目。 */
+export function refreshCurrent(expectedId : string = '') : Promise<Project | null> {
+	const token = getToken()
+	const cur = projectState.current
+	if (cur == null || (expectedId.length > 0 && cur!.id !== expectedId)) { return Promise.resolve(null) }
+	return api.getProject(cur!.id).then((p) => {
+		if (token !== getToken()) { return null }
+		const opened = projectState.current
+		if (opened == null || opened!.id !== p.id) { return null }
+		if (opened!.revision > p.revision) { return opened }
+		apply(p)
+		return p
+	}).catch(() => {
+		return null
+	})
+}
+
+/**
+ * 用写接口返回的 Project 整体替换本地。
+ *
+ * 所有写接口（patchProject / patchEpisode / addShot ...）都返回完整项目，
+ * 统一走这里落状态 —— 页面拿到的就是最新 revision。
+ */
+export function apply(next : Project) : void {
+	projectState.current = next
+	projectState.lastError = ''
+	// 列表里的标题 / 集数 / 封面可能也变了：顺手同步那一条，
+	// 免得从分镜页返回首页时看到旧标题。
+	const rows = projectState.list
+	for (let i = 0; i < rows.length; i++) {
+		if (rows[i].id === next.id) {
+			rows[i].title = next.title
+			rows[i].episodeTotal = next.episodes.length
+			rows[i].cover = next.coverImage
+			rows[i].updatedAt = next.updatedAt
+			break
+		}
+	}
+}
+
+// -------------------- 新建 --------------------
+
+export type NewProjectInput = {
+	title : string
+	prompt : string
+	inputMode : string
+	creationMode : string
+	textModel : string
+	imageModel : string
+	style : string
+	ratio : string
+	duration : number
+	episodeCount : number
+	language : string
+}
+
+export function create(input : NewProjectInput) : Promise<Project | null> {
+	clearError()
+	const body = {
+		title: input.title,
+		prompt: input.prompt,
+		inputMode: input.inputMode,
+		style: input.style,
+		creationMode: input.creationMode,
+		textModel: input.textModel,
+		imageModel: input.imageModel,
+		language: input.language,
+		ratio: input.ratio,
+		duration: input.duration,
+		episodeCount: input.episodeCount
+	} as api.CreateProjectInput
+	return api.createProject(body).then((p) => {
+		projectState.current = p
+		// 新项目直接插到列表最前，返回首页就能看到（不用等下次刷新）
+		projectState.list.unshift({
+			id: p.id, title: p.title, style: p.style, ratio: p.ratio,
+			duration: p.duration, creationMode: p.creationMode,
+			episodeTotal: p.episodes.length, archived: false,
+			cover: p.coverImage, updatedAt: p.updatedAt, createdAt: p.createdAt
+		} as ProjectSummary)
+		return p
+	}).catch((e) => {
+		fail(e)
+		return null
+	})
+}
+
+// -------------------- 分集 --------------------
+
+/** 当前打开的分集（按 id 找；找不到返回第一集）。 */
+export function episodeOf(id : string) : import('@/common/api.uts').Episode | null {
+	const p = projectState.current
+	if (p == null) { return null }
+	const eps = p!.episodes
+	for (let i = 0; i < eps.length; i++) {
+		if (eps[i].id === id) { return eps[i] }
+	}
+	return eps.length > 0 ? eps[0] : null
+}

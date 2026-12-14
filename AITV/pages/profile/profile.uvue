@@ -1,0 +1,532 @@
+<template>
+	<!-- 个人信息：对齐网页端 ProfileView / 设置页「账号资料」那一段。
+	     能改的就是后端 PATCH /auth/profile 支持的三项：
+	       昵称 displayName / 简介 bio / 头像 avatar
+	     账号、手机号、ID 是只读展示（后端没有改 username 的入口）。
+	     密码修改单独一块 —— 后端要求新密码 10–128 位，前端先挡一次。 -->
+	<view v-if="authorized" class="screen" :class="t.screen">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="nav" :style="{ paddingRight: capPad + 'px' }">
+			<view class="nbtn" :class="t.fieldBox" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<image class="nbtn-i" :src="ico('back')" />
+			</view>
+			<text class="nt" :class="t.title">{{ tx.title }}</text>
+			<view class="nbtn nbtn-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false">
+			<view class="wrap" :style="{ paddingBottom: (tabGap + 32) + 'px' }">
+
+				<view class="profile-hero" :class="t.insetBox">
+					<!-- #ifdef MP-WEIXIN -->
+					<button class="avatar avatar-button" :class="t.glassBox" open-type="chooseAvatar"
+						:disabled="uploading || saving" :aria-label="tx.avatarHint"
+						hover-class="hv-pill" :hover-stay-time="80" @chooseavatar="onChooseAvatar">
+						<image v-if="avatarUrl.length > 0" class="avatar-i" :src="avatarUrl" mode="aspectFill" />
+						<image v-else class="avatar-i" src="/static/icons/user-w.png" />
+					</button>
+					<!-- #endif -->
+					<!-- #ifndef MP-WEIXIN -->
+					<view class="avatar" :class="t.glassBox" hover-class="hv-pill" :hover-stay-time="80"
+						@click="pickAvatar">
+						<image v-if="avatarUrl.length > 0" class="avatar-i" :src="avatarUrl" mode="aspectFill" />
+						<image v-else class="avatar-i" src="/static/icons/user-w.png" />
+					</view>
+					<!-- #endif -->
+					<view class="profile-hero-copy">
+						<text class="profile-hero-name" :class="t.title">{{ name.length > 0 ? name : accountText }}</text>
+						<text class="profile-hero-id" :class="t.sub">{{ uidText }}</text>
+						<text class="profile-hero-hint" :class="t.hint">{{ uploading ? tx.uploading : tx.avatarHint }}</text>
+					</view>
+				</view>
+
+				<view class="sec-h"><text class="sec-t" :class="t.title">{{ tx.account }}</text></view>
+				<!-- 只读身份 -->
+				<view class="card" :class="t.insetBox">
+					<view class="row">
+						<text class="row-k" :class="t.sub">{{ tx.account }}</text>
+						<text class="row-v" :class="t.title">{{ accountText }}</text>
+					</view>
+					<view class="hair" :class="t.hair"></view>
+					<view class="row">
+						<text class="row-k" :class="t.sub">{{ tx.phone }}</text>
+						<text class="row-v" :class="t.title">{{ phoneText }}</text>
+					</view>
+					<view class="hair" :class="t.hair"></view>
+					<view class="row">
+						<text class="row-k" :class="t.sub">{{ tx.uid }}</text>
+						<text class="row-v row-v-id" :class="t.sub">{{ uidText }}</text>
+					</view>
+				</view>
+
+				<!-- 可编辑 -->
+				<view class="sec-h"><text class="sec-t" :class="t.title">{{ isEn ? 'Basic profile' : '基本资料' }}</text></view>
+				<text class="cap" :class="t.sub">{{ tx.nickname }}</text>
+				<view class="field" :class="t.fieldBox">
+					<!-- #ifdef MP-WEIXIN -->
+					<input class="field-in" :class="t.title" v-model="name" type="nickname" :disabled="saving"
+						:placeholder="tx.nicknamePh" :placeholder-style="phStyle" :maxlength="40" @blur="onNicknameBlur" />
+					<!-- #endif -->
+					<!-- #ifndef MP-WEIXIN -->
+					<input class="field-in" :class="t.title" v-model="name" :disabled="saving"
+						:placeholder="tx.nicknamePh" :placeholder-style="phStyle" :maxlength="40" />
+					<!-- #endif -->
+				</view>
+
+				<text class="cap" :class="t.sub">{{ tx.bio }}</text>
+				<view class="field field-tall" :class="t.fieldBox">
+					<textarea class="field-ta" :class="t.title" v-model="bio" :disabled="saving"
+						:placeholder="tx.bioPh" :placeholder-style="phStyle" :maxlength="300" />
+					<text class="field-count" :class="t.hint">{{ bio.length }} / 300</text>
+				</view>
+
+				<view class="save" :class="saving || uploading ? 'save-busy' : ''" hover-class="hv-pill" :hover-stay-time="80"
+					@click="doSave">
+					<text class="save-t">{{ saving ? tx.saving : tx.save }}</text>
+				</view>
+
+				<text v-if="errText.length > 0" class="err" :class="t.hint">{{ errText }}</text>
+
+				<template v-if="showLocalPassword">
+					<view class="sec-h">
+						<text class="sec-t" :class="t.title">{{ isEn ? 'Security' : '账号安全' }}</text>
+					</view>
+					<text class="cap" :class="t.sub">{{ tx.pwdTitle }}</text>
+					<view class="field" :class="t.fieldBox">
+						<input class="field-in" :class="t.title" v-model="oldPwd" :password="true"
+							:placeholder="tx.oldPwdPh" :placeholder-style="phStyle" :maxlength="128" />
+					</view>
+					<view class="field" :class="t.fieldBox">
+						<input class="field-in" :class="t.title" v-model="newPwd" :password="true"
+							:placeholder="tx.newPwdPh" :placeholder-style="phStyle" :maxlength="128" />
+					</view>
+					<view class="save save-ghost" :class="pwdSaving ? 'save-busy' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="doChangePwd">
+						<text class="save-ghost-t" :class="t.title">{{ pwdSaving ? tx.saving : tx.pwdSave }}</text>
+					</view>
+					<text v-if="pwdMsg.length > 0" class="err" :class="t.hint">{{ pwdMsg }}</text>
+				</template>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { themeOf } from '@/common/theme.uts'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { icoOf } from '@/common/data.uts'
+	import * as authStore from '@/stores/auth.uts'
+	import * as authApi from '@/api/auth.uts'
+	import * as uploadApi from '@/api/upload.uts'
+	import { errorMessage } from '@/common/http.uts'
+	import { absUrl } from '@/common/live.uts'
+
+	const isDark = computed(() : boolean => appState.dark)
+	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	const showLocalPassword = computed(() : boolean => authStore.authState.user?.isAdmin === true)
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+	const phStyle : string = 'color: ' + (appState.dark ? '#8A90A0' : '#6B7284') + ';'
+
+	function ico(name : string) : string { return icoOf(name, appState.dark) }
+
+	type Tx = {
+		title : string
+		avatarHint : string
+		uploading : string
+		account : string
+		phone : string
+		uid : string
+		nickname : string
+		nicknamePh : string
+		bio : string
+		bioPh : string
+		save : string
+		saving : string
+		pwdTitle : string
+		oldPwdPh : string
+		newPwdPh : string
+		pwdSave : string
+		pwdShort : string
+		okSaved : string
+		okPwd : string
+		notBound : string
+	}
+
+	const ZH : Tx = {
+		title: '个人信息',
+		avatarHint: '点击更换头像', uploading: '头像上传中…',
+		account: '账号', phone: '手机号', uid: '用户 ID',
+		nickname: '昵称', nicknamePh: '显示在作品与评论里的名字',
+		bio: '个人简介', bioPh: '一句话介绍你自己，比如擅长的题材或风格',
+		save: '保存资料', saving: '正在保存…',
+		pwdTitle: '修改密码', oldPwdPh: '当前密码', newPwdPh: '新密码（10–128 位）',
+		pwdSave: '修改密码', pwdShort: '新密码至少要 10 位',
+		okSaved: '资料已保存', okPwd: '密码已更新', notBound: '未绑定'
+	}
+	const EN : Tx = {
+		title: 'Profile',
+		avatarHint: 'Tap to change', uploading: 'Uploading…',
+		account: 'Account', phone: 'Phone', uid: 'User ID',
+		nickname: 'Display name', nicknamePh: 'Shown on your works and comments',
+		bio: 'Bio', bioPh: 'One line about you, e.g. the genres you write',
+		save: 'Save profile', saving: 'Saving…',
+		pwdTitle: 'Change password', oldPwdPh: 'Current password', newPwdPh: 'New password (10–128)',
+		pwdSave: 'Change password', pwdShort: 'New password needs at least 10 characters',
+		okSaved: 'Profile saved', okPwd: 'Password updated', notBound: 'Not linked'
+	}
+
+	const tx = computed(() : Tx => isEn.value ? EN : ZH)
+
+	// ---------------- 状态 ----------------
+	const name = ref('')
+	const bio = ref('')
+	const avatarUrl = ref('')
+	const saving = ref(false)
+	const uploading = ref(false)
+	const errText = ref('')
+
+	const oldPwd = ref('')
+	const newPwd = ref('')
+	const pwdSaving = ref(false)
+	const pwdMsg = ref('')
+
+	/** 已上传但还没保存的头像路径（空 = 这次没换头像）。 */
+	const pendingAvatar = ref('')
+	let profileLoaded = false
+
+	const accountText = computed(() : string => {
+		const u = authStore.authState.user
+		if (u == null) { return '—' }
+		return u!.username
+	})
+
+	const phoneText = computed(() : string => {
+		const u = authStore.authState.user
+		if (u == null) { return '—' }
+		if (u!.phone.length > 0) { return u!.phone }
+		return u!.phoneBound ? '—' : tx.value.notBound
+	})
+
+	const uidText = computed(() : string => {
+		const u = authStore.authState.user
+		if (u == null) { return '—' }
+		return u!.id
+	})
+
+	/** 后端存的是裸 URL 或 /media 相对路径，展示前统一补成绝对地址。 */
+	function loadFromUser() : void {
+		const u = authStore.authState.user
+		if (u == null) { return }
+		name.value = u!.displayName.length > 0 ? u!.displayName : ''
+		bio.value = u!.bio
+		avatarUrl.value = u!.avatar.length > 0 ? absUrl(u!.avatar) : ''
+	}
+
+	function back() : void { uni.navigateBack({ delta: 1 }) }
+
+	function toast(msg : string) : void {
+		uni.showToast({ title: msg, icon: 'none', duration: 2000 })
+	}
+
+	// #ifdef MP-WEIXIN
+	function onChooseAvatar(event : any) : void {
+		if (uploading.value || saving.value) { return }
+		const filePath = event.detail.avatarUrl as string | null
+		if (filePath == null || filePath.length === 0) { return }
+		uploadAvatar(uploadApi.uploadFile(filePath, 'image', 0))
+	}
+
+	function onNicknameBlur(event : UniInputBlurEvent) : void {
+		// WeChat can commit the suggested nickname when the field loses focus.
+		name.value = event.detail.value
+	}
+	// #endif
+
+	// #ifndef MP-WEIXIN
+	function pickAvatar() : void {
+		if (uploading.value || saving.value) { return }
+		uploadAvatar(uploadApi.pickAndUploadImage())
+	}
+	// #endif
+
+	function uploadAvatar(request : Promise<uploadApi.UploadResult>) : void {
+		uploading.value = true
+		request.then((r : uploadApi.UploadResult) => {
+			if (r.url.length === 0) {
+				toast(isEn.value ? 'Upload failed' : '上传失败')
+				return
+			}
+			// 先只改本地预览，用户点「保存资料」才真正落库 ——
+			// 选完图就偷偷提交，会让「取消」变得没有意义。
+			pendingAvatar.value = r.url
+			avatarUrl.value = absUrl(r.url)
+			return
+		}).catch((e : any) => {
+			toast(errorMessage(e))
+		}).finally(() => {
+			uploading.value = false
+		})
+	}
+
+	// ---------------- 保存 ----------------
+	function doSave() : void {
+		if (saving.value || uploading.value) { return }
+		saving.value = true
+		errText.value = ''
+		const av : string | null = pendingAvatar.value.length > 0 ? pendingAvatar.value : null
+		authApi.updateProfile(name.value.trim(), bio.value.trim(), av).then(() => {
+			return authStore.refreshUser()
+		}).then(() => {
+			saving.value = false
+			pendingAvatar.value = ''
+			loadFromUser()
+			toast(tx.value.okSaved)
+			return
+		}).catch((e : any) => {
+			saving.value = false
+			errText.value = errorMessage(e)
+			return
+		})
+	}
+
+	// ---------------- 改密码 ----------------
+	function doChangePwd() : void {
+		if (pwdSaving.value) { return }
+		pwdMsg.value = ''
+		if (oldPwd.value.length === 0) {
+			pwdMsg.value = isEn.value ? 'Enter your current password' : '请填当前密码'
+			return
+		}
+		// 后端 10–128 位，前端先挡：否则用户填 6 位点提交，
+		// 拿回来一句「新密码长度须为 10–128 位」，会以为是网络问题。
+		if (newPwd.value.length < 10) {
+			pwdMsg.value = tx.value.pwdShort
+			return
+		}
+		pwdSaving.value = true
+		authStore.changePassword(oldPwd.value, newPwd.value).then((ok : boolean) => {
+		if (!ok) {
+			pwdSaving.value = false
+			pwdMsg.value = authStore.authState.lastError
+			return
+		}
+			pwdSaving.value = false
+			oldPwd.value = ''
+			newPwd.value = ''
+			toast(tx.value.okPwd)
+			return
+		}).catch((e : any) => {
+			pwdSaving.value = false
+			pwdMsg.value = errorMessage(e)
+			return
+		})
+	}
+
+	const authorized = authStore.usePageSession(() => {
+		setSystemBar(appState.dark)
+		if (!profileLoaded) {
+			loadFromUser()
+			profileLoaded = true
+		}
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+	.sb { width: 100%; }
+
+	.nav {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+
+	.nbtn {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.nbtn-ph { border-width: 0px; }
+	.nbtn-i { width: 16px; height: 16px; }
+
+	.nt { font-size: 16px; font-weight: bold; }
+
+	.pane { flex: 1; height: 0; }
+
+	.wrap {
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 8px;
+	}
+
+	.avatar-w {
+		align-items: center;
+		padding-top: 10px;
+		padding-bottom: 22px;
+	}
+
+	.avatar {
+		width: 84px;
+		height: 84px;
+		border-radius: 42px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+		overflow: hidden;
+	}
+
+	.avatar-i { width: 84px; height: 84px; }
+	.avatar-button { padding: 0; margin: 0; }
+
+	.avatar-h {
+		font-size: 10.5px;
+		margin-top: 10px;
+	}
+
+	.card {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding-left: 16px;
+		padding-right: 16px;
+		margin-bottom: 20px;
+	}
+
+	.row {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.row-k { font-size: 12px; }
+
+	.row-v {
+		font-size: 12.5px;
+		max-width: 60%;
+		max-lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.row-v-id { font-size: 10.5px; }
+
+	.hair { height: 1px; }
+
+	.cap {
+		font-size: 10.5px;
+		margin-bottom: 7px;
+		margin-top: 4px;
+	}
+
+	.field {
+		height: 46px;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		padding-left: 13px;
+		padding-right: 13px;
+		justify-content: center;
+		margin-bottom: 16px;
+	}
+
+	.field-tall {
+		height: 110px;
+		justify-content: flex-start;
+		padding-top: 10px;
+	}
+
+	.field-in { height: 44px; font-size: 13px; }
+
+	.field-ta { width: 100%; height: 78px; font-size: 12.5px; }
+
+	.field-count {
+		font-size: 9.5px;
+		align-self: flex-end;
+	}
+
+	.save {
+		height: 48px;
+		border-radius: 16px;
+		align-items: center;
+		justify-content: center;
+		background-color: #2B5BEA;
+		background-image: linear-gradient(118deg, #3E7BFF 0%, #2E6BFF 50%, #2FD0F2 100%);
+	}
+
+	.save-ghost {
+		background-color: transparent;
+		background-image: none;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.save-busy { opacity: 0.6; }
+
+	.save-t { color: #FFFFFF; font-size: 14px; font-weight: bold; }
+
+	.save-ghost-t { font-size: 13.5px; font-weight: bold; }
+
+	.err {
+		font-size: 10.5px;
+		margin-top: 10px;
+		line-height: 16px;
+		white-space: normal;
+	}
+
+	.sec-h {
+		margin-top: 28px;
+		margin-bottom: 12px;
+	}
+
+	.sec-t { font-size: 13px; font-weight: bold; }
+
+	.screen { background-color: #D7DFEB; }
+	.screen.th-d-screen { background-color: #101923; }
+	.nav { height: 58px; padding-left: 20px; }
+	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.nt { font-size: 18px; }
+	.wrap { padding: 12px 20px 24px; }
+	.avatar-w { margin-bottom: 17px; padding: 18px 14px 14px; border-width: 1px; border-style: solid; border-radius: 18px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.avatar { width: 78px; height: 78px; border-radius: 39px; border-color: #91A7B7; box-shadow: 0 3px 9px #26394A20; }
+	.avatar-i { width: 78px; height: 78px; }
+	.avatar-h { margin-top: 9px; font-size: 12px; }
+	.card { margin-bottom: 18px; border-radius: 17px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.row { height: 52px; }
+	.row-k { font-size: 13px; }
+	.row-v { font-size: 13px; }
+	.row-v-id { font-size: 11px; }
+	.cap { margin: 10px 2px 7px; font-size: 12px; }
+	.field { min-height: 50px; height: auto; border-radius: 13px; margin-bottom: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.th-l-screen .field { background-color: #E5EDF3; border-color: #96AABB; }
+	.th-l-screen .avatar { border-color: #91A7B7; }
+	.field-in { height: 48px; font-size: 15px; }
+	.field-tall { min-height: 116px; padding-top: 12px; }
+	.field-ta { height: 84px; font-size: 14px; }
+	.save { min-height: 50px; border-radius: 14px; background-color: #B9DAD9; background-image: linear-gradient(110deg, #D8E8E8 0%, #B9DAD9 60%, #A9CFCD 100%); box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B22; }
+	.save-t { color: #102127; font-size: 14px; }
+	.save-ghost { background-image: none; box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.err { font-size: 12px; }
+	.sec-h { margin-top: 26px; margin-bottom: 12px; }
+	.sec-t { font-size: 17px; }
+	.profile-hero { flex-direction: row; align-items: center; margin-bottom: 20px; padding: 16px; border-radius: 16px; border-width: 1px; border-style: solid; box-shadow: none; }
+	.profile-hero-copy { flex: 1; min-width: 0; margin-left: 14px; }
+	.profile-hero-name { display: block; font-size: 22px; line-height: 28px; font-weight: 600; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.profile-hero-id { display: block; margin-top: 3px; font-size: 11px; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.profile-hero-hint { display: block; margin-top: 6px; font-size: 11px; }
+	.th-d-screen .profile-hero { border-color: #40515D; box-shadow: inset 0 1px 0 #FFFFFF12, 0 3px 9px #00000026; }
+</style>

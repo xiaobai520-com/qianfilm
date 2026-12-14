@@ -1,0 +1,597 @@
+/* ==========================================================================
+   画布 v2：1:1 复刻 Toonflow 的视觉语言
+   --------------------------------------------------------------------------
+   与旧画布（canvas.css）的差别：
+
+   1. **节点没有外框卡片**。Toonflow 的节点是「裸内容 + 悬停才出现的工具条」：
+      媒体本身就是卡片（图片/视频直接铺满），提示词是浮在下面的小气泡。
+      旧画布是「带边框的白卡 + 头部工具栏」，那套更像表单，不像画布。
+   2. **连线是极细的贝塞尔曲线**，颜色随主题，选中才高亮。
+   3. **端口是半透明圆环**，未连接时几乎看不见，悬停/连线时才浮出。
+   4. 工具条全部走**浮动 pill**（圆角胶囊 + 毛玻璃），不用方角卡片。
+
+   配色沿用 canvas.css 的 --cv-* 语义变量（明暗主题同一套），
+   这样两套画布切换时不会突然换色系。
+   前缀统一 --cn-（canvas node），避免和旧画布的 .cv-* 撞车。
+   ========================================================================== */
+
+.cn-shell {
+  --cn-bg: #0d0d0d;
+  --cn-dot: rgba(255, 255, 255, 0.055);
+  --cn-node-bg: #17181a;
+  --cn-node-bg-2: #1f2124;
+  --cn-line: rgba(255, 255, 255, 0.16);
+  --cn-line-strong: rgba(255, 255, 255, 0.42);
+  --cn-text: #e8eaed;
+  --cn-muted: #9aa0a6;
+  --cn-dim: #6b7076;
+  --cn-accent: #4c8dff;
+  --cn-accent-soft: rgba(76, 141, 255, 0.16);
+  --cn-ok: #4ade80;
+  --cn-warn: #fbbf24;
+  --cn-danger: #f87171;
+  --cn-pill: rgba(28, 30, 33, 0.86);
+  --cn-pill-border: rgba(255, 255, 255, 0.1);
+  --cn-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+  --cn-shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.4);
+  --cn-radius: 14px;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  /* 必须是显式高度，不能 100%：外层 AppLayout 的 tago-root 没有定高，
+     在它下面写 height:100% 会解析成 auto → 0，整块画布被塌成一条线（实测 flowRect.h = 0）。
+     和旧画布 .cv-shell 用同一个口径：视口高减掉顶部导航。 */
+  height: calc(100dvh - 100px);
+  min-height: 480px;
+  overflow: hidden;
+  background: var(--cn-bg);
+  color: var(--cn-text);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .cn-shell {
+    height: calc(100dvh - 64px);
+  }
+}
+
+html[data-theme='light'] .cn-shell {
+  --cn-bg: #fbfbfc;
+  --cn-dot: rgba(0, 0, 0, 0.07);
+  --cn-node-bg: #ffffff;
+  --cn-node-bg-2: #f3f4f6;
+  --cn-line: rgba(0, 0, 0, 0.14);
+  --cn-line-strong: rgba(0, 0, 0, 0.4);
+  --cn-text: #1a1c1f;
+  --cn-muted: #5f6570;
+  --cn-dim: #8b9199;
+  --cn-accent: #2563eb;
+  --cn-accent-soft: rgba(37, 99, 235, 0.1);
+  --cn-pill: rgba(255, 255, 255, 0.92);
+  --cn-pill-border: rgba(0, 0, 0, 0.09);
+  --cn-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+  --cn-shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.08);
+}
+
+/* ---------- vue-flow 基础重置 ---------- */
+
+.cn-flow {
+  flex: 1;
+  min-height: 0;
+}
+
+.cn-flow .vue-flow__pane {
+  cursor: default;
+}
+
+.cn-shell.is-hand .cn-flow .vue-flow__pane {
+  cursor: grab;
+}
+
+.cn-shell.is-hand .cn-flow .vue-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+/* 节点不许被 vue-flow 的默认白底/边框盖住 */
+.cn-flow .vue-flow__node {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  box-shadow: none;
+}
+
+.cn-flow .vue-flow__node.selected {
+  box-shadow: none;
+}
+
+/* 选中框：Toonflow 用一圈很淡的蓝色光晕，不用粗边框 */
+.cn-flow .vue-flow__node.selected .cn-node-surface,
+.cn-flow .vue-flow__node.selected .cn-group-surface {
+  outline: 1.5px solid color-mix(in srgb, var(--cn-accent) 70%, transparent);
+  outline-offset: 3px;
+}
+
+/* 分组节点的选中框画在框内，避免和子节点光晕打架 */
+.cn-flow .vue-flow__node-group.selected {
+  outline: none;
+}
+
+/* 框选矩形 */
+.cn-flow .vue-flow__nodesselection-rect {
+  box-sizing: content-box;
+  padding: 6px;
+  margin: -6px;
+  border: 1px solid var(--cn-accent);
+  border-radius: 6px;
+  background: var(--cn-accent-soft);
+}
+
+/* 连线 */
+.cn-flow .vue-flow__edge-path {
+  stroke: var(--cn-line);
+  stroke-width: 1.25;
+  transition: stroke 120ms ease;
+}
+
+.cn-flow .vue-flow__edge.selected .vue-flow__edge-path,
+.cn-flow .vue-flow__edge.edge-active .vue-flow__edge-path {
+  stroke: var(--cn-accent);
+  stroke-width: 1.6;
+}
+
+.cn-flow .vue-flow__edge:hover .vue-flow__edge-path {
+  stroke: var(--cn-line-strong);
+}
+
+/* 连线标签（合成节点的拼接序号） */
+.cn-flow .vue-flow__edge-text {
+  fill: var(--cn-text);
+  font-size: 10px;
+}
+
+.cn-flow .vue-flow__edge-textbg {
+  fill: var(--cn-pill);
+}
+
+/* 连线中的临时线 */
+.cn-flow .vue-flow__connection-path {
+  stroke: var(--cn-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+/* 隐藏连线（工具条开关） */
+.cn-shell.hide-edges .cn-flow .vue-flow__edges {
+  display: none;
+}
+
+/* 端口命中区要够大，但视觉上很小 */
+.cn-flow .vue-flow__handle {
+  border: 0;
+  background: transparent;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+}
+
+/* ---------- 顶部胶囊工具条 ---------- */
+
+.cn-topbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.cn-topbar > * {
+  pointer-events: auto;
+}
+
+.cn-pill {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 12px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  backdrop-filter: blur(12px);
+}
+
+.cn-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--cn-muted);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cn-pill-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
+  color: var(--cn-text);
+}
+
+.cn-pill-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.cn-pill-btn.is-active {
+  background: var(--cn-accent-soft);
+  color: var(--cn-accent);
+}
+
+.cn-pill-btn.is-primary {
+  background: var(--cn-accent);
+  color: #fff;
+}
+
+.cn-pill-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cn-accent) 86%, #000);
+  color: #fff;
+}
+
+.cn-pill-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--cn-pill-border);
+}
+
+.cn-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 12px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  backdrop-filter: blur(12px);
+}
+
+.cn-title strong {
+  overflow: hidden;
+  max-width: 240px;
+  color: var(--cn-text);
+  font-size: 13px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cn-title span {
+  color: var(--cn-dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.cn-title em {
+  font-style: normal;
+}
+
+.cn-title em.is-saved {
+  color: var(--cn-ok);
+}
+
+.cn-title em.is-pending,
+.cn-title em.is-saving {
+  color: var(--cn-warn);
+}
+
+.cn-title em.is-error {
+  color: var(--cn-danger);
+}
+
+/* ---------- 底部左侧：小地图 + 控件 ---------- */
+
+.cn-dock {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.cn-minimap {
+  width: 168px;
+  height: 108px;
+  overflow: hidden;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 10px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  backdrop-filter: blur(12px);
+}
+
+/* ---------- 底部中间：悬浮工具（添加/搜索/缩放） ---------- */
+
+.cn-floating {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+}
+
+.cn-fab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 50%;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  color: var(--cn-muted);
+  font-size: 15px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: color 120ms ease, transform 120ms ease;
+}
+
+.cn-fab:hover {
+  color: var(--cn-text);
+  transform: translateY(-1px);
+}
+
+.cn-fab.is-primary {
+  border-color: transparent;
+  background: var(--cn-accent);
+  color: #fff;
+}
+
+.cn-zoom {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 2px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 15px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  backdrop-filter: blur(12px);
+}
+
+.cn-zoom button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--cn-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cn-zoom button:hover {
+  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
+  color: var(--cn-text);
+}
+
+.cn-zoom span {
+  min-width: 42px;
+  color: var(--cn-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ---------- 空态提示 ---------- */
+
+.cn-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  color: var(--cn-dim);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.cn-empty-cards {
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.cn-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 96px;
+  padding: 16px 10px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 12px;
+  background: var(--cn-pill);
+  color: var(--cn-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.cn-empty-card:hover {
+  border-color: var(--cn-accent);
+  color: var(--cn-text);
+  transform: translateY(-2px);
+}
+
+.cn-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--cn-accent-soft);
+  color: var(--cn-accent);
+  font-size: 15px;
+}
+
+/* ---------- 右键菜单 ---------- */
+
+.cn-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 208px;
+  padding: 5px;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 12px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow);
+  backdrop-filter: blur(16px);
+}
+
+.cn-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cn-text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cn-menu-item:hover:not(:disabled) {
+  background: var(--cn-accent);
+  color: #fff;
+}
+
+.cn-menu-item:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.cn-menu-item .cn-menu-icon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  color: currentColor;
+  opacity: 0.75;
+  font-size: 12px;
+}
+
+.cn-menu-item kbd {
+  margin-left: auto;
+  color: var(--cn-dim);
+  font-family: inherit;
+  font-size: 10.5px;
+}
+
+.cn-menu-item:hover:not(:disabled) kbd {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.cn-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--cn-pill-border);
+}
+
+.cn-menu-label {
+  padding: 5px 9px 3px;
+  color: var(--cn-dim);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* ---------- 连线中点：断开按钮 ---------- */
+
+.cn-edge-cut {
+  position: fixed;
+  z-index: 2600;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--cn-pill-border);
+  border-radius: 50%;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  color: var(--cn-danger);
+  font-size: 12px;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  backdrop-filter: blur(12px);
+}
+
+.cn-edge-cut:hover {
+  background: var(--cn-danger);
+  color: #fff;
+}
+
+/* ---------- 底部提示条 ---------- */
+
+.cn-hint-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  z-index: 15;
+  padding: 5px 12px;
+  border-radius: 20px;
+  background: var(--cn-pill);
+  box-shadow: var(--cn-shadow-sm);
+  color: var(--cn-dim);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
+}
+
+/* vue-flow 自带面板会盖住我们的工具条，统一收掉 */
+.cn-flow .vue-flow__panel {
+  display: none;
+}
+
+/* vue-flow 的 attribution 链接 */
+.cn-flow .vue-flow__attribution {
+  display: none;
+}

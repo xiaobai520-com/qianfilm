@@ -1,0 +1,1855 @@
+<template>
+	<view v-if="authorized" class="screen p-root">
+		<!-- 舞台：剧照 / 视频。这块在深浅两套主题下都一样 —— 视频画面永远是深色，
+		     所以标题、返回这些「压在画面上」的元素一律用白字，不跟主题走。
+		     浅色主题只影响下面的信息面板。 -->
+		<view class="p-stage" :style="{ height: (stageH + 40) + 'px' }">
+			<video v-if="videoUrl.length > 0" class="p-video" :style="{ height: stageH + 'px' }" :src="videoUrl" :controls="true"
+				:autoplay="true" :loop="false" :show-center-play-btn="true"
+				:show-fullscreen-btn="true" :show-play-btn="true" :show-progress="true"
+				:enable-progress-gesture="true" :show-mute-btn="true"
+				object-fit="contain" :id="vid" @timeupdate="onTime"
+				@loadedmetadata="onMeta"></video>
+			<image v-else class="p-video" :src="fallbackArt" mode="aspectFit" :style="{ height: stageH + 'px' }" />
+
+			<view class="p-top" :style="{ paddingTop: (sbh + 6) + 'px', paddingRight: (16 + capPad) + 'px' }">
+				<view class="p-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+					<text class="p-back-t">‹</text>
+				</view>
+				<text class="p-top-title">{{ headTitle }}</text>
+				<view class="p-back-ph"></view>
+			</view>
+
+			</view>
+
+		<scroll-view class="p-scroll" :scroll-y="true" :show-scrollbar="false">
+			<view class="p-body">
+				<text class="p-title">{{ displayTitle }}</text>
+				<text v-if="descText.length > 0" class="p-desc">{{ descText }}</text>
+
+				<view class="p-chips">
+					<view class="p-chip"><text class="p-chip-t">{{ ratioLabel }}</text></view>
+					<view class="p-chip"><text class="p-chip-t">{{ fmtTime(totalSec) }}</text></view>
+					<view class="p-chip"><text class="p-chip-t">1080P</text></view>
+				</view>
+
+				<text class="p-stats">{{ statsText }}</text>
+
+				<view class="p-author">
+					<view class="p-ava"><text class="p-ava-t">{{ authorInitial }}</text></view>
+					<view class="p-author-tx">
+						<text class="p-author-name">{{ authorName }}</text>
+						<text class="p-author-sub">{{ authorSub }}</text>
+					</view>
+					<view v-if="canFollow" class="p-follow" :class="followed ? 'p-follow-on' : ''"
+						hover-class="hv-pill" :hover-stay-time="80" @click="toggleFollowAuthor">
+						<text class="p-follow-t">{{ followed ? (english ? 'Following' : '已关注') : (english ? 'Follow' : '关注') }}</text>
+					</view>
+				</view>
+
+				<view class="p-script">
+					<text class="p-script-k">{{ english ? 'Short script' : '短剧本' }}</text>
+					<text v-if="scriptText.length > 0" class="p-script-t">{{ scriptText }}</text>
+					<text v-else class="p-script-t p-script-empty">{{ scriptState }}</text>
+					<text v-if="workError.length > 0" class="p-retry" @click="loadWork">{{ english ? 'Retry' : '重新加载' }}</text>
+				</view>
+
+				<view v-if="videoUrl.length > 0 && sameCanRemix" class="p-same" hover-class="hv-pill" :hover-stay-time="80" @click="makeSame">
+					<text class="p-same-i">✦</text>
+					<text class="p-same-t">{{ making ? L.plMaking : (english ? 'Make a remix' : '一键制作同款') }}</text>
+				</view>
+
+				<view v-if="projAssets.length > 0" class="p-sec">
+					<view class="p-sec-h">
+						<text class="p-sec-t">{{ english ? 'Characters & scenes' : '角色与场景' }}</text>
+						<text class="p-sec-r">{{ english ? 'All ' + projAssets.length : '全部 ' + projAssets.length + ' 个' }}</text>
+					</view>
+					<scroll-view class="p-assets" :scroll-x="true" :show-scrollbar="false">
+						<view class="p-asset-row">
+							<view v-for="(a, i) in projAssets" :key="a.id" class="p-asset"
+								aria-role="button" :aria-label="a.name" hover-class="hv-pill" :hover-stay-time="80"
+								@click="previewAsset(i)">
+								<view class="p-asset-cov">
+									<image v-if="a.image.length > 0" class="p-asset-i" :src="absUrl(a.image)" mode="aspectFill" />
+								</view>
+								<text class="p-asset-n">{{ a.name }}</text>
+							</view>
+						</view>
+					</scroll-view>
+				</view>
+
+				<view v-if="epList.length > 0" class="p-sec">
+					<view class="p-sec-h">
+						<text class="p-sec-t">{{ english ? 'Episodes' : '选集' }}</text>
+						<text class="p-sec-r">{{ english ? 'All ' + epList.length : '共 ' + epList.length + ' 集' }}</text>
+					</view>
+					<view class="p-eps">
+						<view v-for="(e, i) in epList" :key="e.id"
+							:class="'p-ep' + ((i + 1) % 3 === 0 ? ' p-ep-last' : '') + (i === epIndex ? ' p-ep-on' : '')"
+							hover-class="hv-row" :hover-stay-time="80" @click="openEpisode(e)">
+							<text class="p-ep-t">{{ english ? 'Ep ' + e.index : '第' + e.index + '集' }}</text>
+							<text class="p-ep-d">{{ epDurText(e) }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<view v-if="sameDialogOpen" class="same-mask" @click="closeSameDialog">
+			<view class="same-card" @click.stop="noopSame">
+				<text class="same-title">{{ english ? 'Create a remix' : '一键同款' }}</text>
+				<text class="same-sub">{{ sameHasScript ? (english ? 'Uses the original script. Edit it before creating.' : '直接使用原剧本，可修改后创建') : (english ? 'This work did not publish its script; a prompt is generated from its title instead.' : '该作品未公开剧本，已按标题生成提示词，可微调后创建') }}</text>
+				<view class="same-chips">
+					<view class="same-chip same-chip-on"><text class="same-chip-t-on">{{ sameEpisodeChip }}</text></view>
+					<view class="same-chip"><text class="same-chip-t">{{ sameDuration }} {{ english ? 's' : '秒' }}</text></view>
+					<view class="same-chip"><text class="same-chip-t">{{ sameRatio }} · 1080P</text></view>
+				</view>
+				<view class="same-label-row">
+					<text class="same-label">{{ sameHasScript ? (english ? 'Original script' : '原剧本') : (english ? 'Prompt' : '创作提示词') }}</text>
+					<text class="same-count">{{ sameHasScript ? (english ? 'Editable' : '可编辑') : samePromptDraft.length + '/300' }}</text>
+				</view>
+				<textarea class="same-ta" v-model="samePromptDraft" :maxlength="sameHasScript ? 50000 : 300" :auto-height="false"
+					:cursor-spacing="16" :placeholder="sameHasScript ? (english ? 'Original script' : '原剧本') : (english ? 'Describe your version' : '填写你的创作提示词')" />
+				<view class="same-actions">
+					<view class="same-cancel" hover-class="hv-pill" :hover-stay-time="80" @click="closeSameDialog">
+						<text class="same-cancel-t">{{ english ? 'Cancel' : '取消' }}</text>
+					</view>
+					<view class="same-submit" hover-class="hv-pill" :hover-stay-time="80" @click="submitSame">
+						<text class="same-submit-t">{{ english ? 'Create' : '创建' }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<view v-if="videoUrl.length > 0" class="p-acts" :style="{ paddingBottom: (tabGap + 6) + 'px' }">
+			<view class="p-act" hover-class="hv-pill" :hover-stay-time="80" @click="exportVideo">
+				<text class="p-act-i">↓</text>
+				<text class="p-act-t">{{ english ? 'Export' : '导出' }}</text>
+			</view>
+			<!-- #ifdef MP-WEIXIN -->
+			<button class="p-act p-act-last" open-type="share">
+				<text class="p-act-i">↗</text>
+				<text class="p-act-t">{{ english ? 'Share' : '转发' }}</text>
+			</button>
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+<script setup lang="uts">
+	import { themeOf } from '@/common/theme.uts'
+	import { appState, setSystemBarOnArt } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP, WIN_H, WIN_W, n2px } from '@/common/layout.uts'
+	import { dictOf, LANG_EN } from '@/common/i18n.uts'
+	import type { Dict } from '@/common/i18n.uts'
+	import type { Project, Episode, Shot, Asset as ApiAsset } from '@/common/api.uts'
+	import * as projectStore from '@/stores/project.uts'
+	import * as projectApi from '@/api/project.uts'
+	import * as authStore from '@/stores/auth.uts'
+	import * as feedApi from '@/api/feed.uts'
+	import type { FeedWorkDetail } from '@/api/feed.uts'
+	import { STYLE_DEFAULT } from '@/common/styles.uts'
+	import { absUrl, FRONT_DEFAULT, mainAssetAppearance } from '@/common/live.uts'
+	import { saveToAlbum } from '@/api/export.uts'
+	import { errorMessage } from '@/common/http.uts'
+
+	const isDark = computed(() : boolean => appState.dark)
+	const english = computed(() : boolean => appState.lang === LANG_EN)
+	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+
+	// 播放页的舞台永远是深色剧照，跟主题无关；只有下面那块信息面板跟着主题走。
+	// 文案 / 操作区标签都从字典取，切语言时整页跟着换。
+	const L = computed(() : Dict => dictOf(appState.lang))
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+
+	/**
+	 * 当前项目。stageH 要用它的 ratio 算舞台比例，所以**必须**声明在 stageH 之前：
+	 * UTS 的 const 也是块级作用域，声明前引用会直接报未定义。
+	 */
+	const qProject = ref('')
+	const qEpisode = ref('')
+	const qShot = ref('')
+	const proj = computed(() : Project | null => {
+		const p = projectStore.projectState.current
+		return p != null && p!.id === qProject.value ? p : null
+	})
+
+	/**
+	 * 广场作品的详情（剧情简介 / 比例 / 时长）。
+	 *
+	 * 为什么不在首页把简介塞进 query：后端 `description` 上限 500 字，
+	 * `encodeURIComponent` 之后能到 1500+ 字符，URL 可能被截断，
+	 * 而且截断了不报错、尾部静默丢字 —— 用户看到的是一句断掉的剧情。
+	 * 所以播放页拿着 id 自己拉 `GET /gallery/works/:id`。
+	 *
+	 * 整对象替换（而不是拆成几个 ref）：uvue 里对象替换是可靠的响应式写法，
+	 * 分开存容易出现「标题换了、简介还是上一条」这种错位。
+	 *
+	 * ⚠️ 声明位置必须在 `stageH` **之前**：舞台高度要读 `work.ratio`
+	 * 来决定 9:16 / 16:9，而 UTS 的 `const` 是块级作用域，声明前引用
+	 * 在 Web 端可能只是拿到 undefined，在 App 端（Kotlin/Swift）直接未定义。
+	 */
+	const work = ref<FeedWorkDetail | null>(null)
+	const workLoading = ref(false)
+	const workError = ref('')
+	const qRatio = ref('')
+
+	/**
+	 * 舞台高度：跟着**成片比例**走，不再写死 58% 屏高。
+	 *
+	 * 原来固定 58%，屏幕 375x812 时舞台高 471px；而 16:9 的成片在
+	 * `object-fit="contain"` 下只按宽度撑满 = 375/(16/9) ≈ 211px，
+	 * 于是舞台里凭空多出 260px 纯黑 —— 就是用户截图里画面下方那一大块黑。
+	 *
+	 * 现在用项目自己的 ratio（16:9 / 9:16 / 1:1 ...）反算舞台高度：
+	 * 画面多高，舞台就多高，黑边自然消失。
+	 *
+	 * 为什么不用 wx.getVideoInfo 探真实宽高：它的 src **只吃本地路径**，
+	 * 传网络地址直接 fail，拿不到远程视频的宽高。项目 ratio 是生成时的目标比例，
+	 * 与实际成片一致，且不用额外请求。
+	 *
+	 * ⚠️ 上限从 0.66 收到 0.52：竖屏项目（9:16）按宽度撑满要 375/0.5625 = 666px，
+	 * 旧上限截到 536px —— 用户看到的是一块**又窄又高**的画面，下面是同样高的一大片
+	 * 信息区，整体头重脚轻。这才是「播放为什么这么高」的根因。
+	 * 现在按「半屏多一点点」给上限，画面缩到中间、下面把剧情摊开，比例才像播放器。
+	 */
+	const STAGE_MAX_RATIO : number = 0.52
+
+	/** 把 "16:9" / "9:16" / "1:1" 这类字符串解析成宽高比（w/h）。0 = 解析不出来。 */
+	function ratioOf(s : string) : number {
+		const i : number = s.indexOf(':')
+		if (i <= 0) { return 0 }
+		const w : number = parseFloat(s.substring(0, i))
+		const h : number = parseFloat(s.substring(i + 1))
+		if (!(w > 0) || !(h > 0)) { return 0 }
+		return w / h
+	}
+
+	const stageH = computed(() : number => {
+		// 直链播放（广场）没有 Project，先按 16:9 兜底，但**详情拉回来之后
+		// 一定要用作品自己的 ratio**：广场里大量短剧是 9:16，
+		// 按 16:9 算出来的舞台是一条 211px 的扁条，竖屏画面被塞进去只能左右留黑，
+		// 看起来就是「播放区域比例不对」。
+		const requestedRatio : number = ratioOf(qRatio.value)
+		let ar : number = requestedRatio > 0 ? requestedRatio : 16 / 9
+		const w = work.value
+		if (w != null) {
+			const wr : number = ratioOf(w!.ratio)
+			if (wr > 0) { ar = wr }
+		}
+		const p = proj.value
+		if (p != null) {
+			const r : number = ratioOf(p!.ratio)
+			if (r > 0) { ar = r }
+		}
+		// 按宽度撑满时，画面实际渲染高度 = 屏宽 / 宽高比。
+		// 不再给下限：给下限会把 16:9 的画面「撑」到比它本身更高，凭空又造出黑边
+		// （曾经用 30% 屏高做下限，16:9 画面 211px 被抬到 244px，反而多出 33px 黑）。
+		let h : number = WIN_W / ar
+		const cap : number = WIN_H * STAGE_MAX_RATIO
+		if (h > cap) { h = cap }
+		if (h < 120) { h = 120 }
+		return h
+	})
+
+	const stageStyle = computed(() : string => 'height:' + n2px(stageH.value) + ';')
+
+	// 面板从舞台下缘贴到屏底：高度写死，不用 top+bottom 双约束。
+	const botStyle = computed(() : string => {
+		const top : number = stageH.value
+		return 'top:' + n2px(top) + ';height:' + n2px(WIN_H - top) + ';'
+	})
+
+	const vid : string = 'pv'
+
+	// 原生播放器负责播放/暂停/进度/全屏；这里只保留展示时长和片段起点。
+	const totalSec = ref(0)
+	const followed = ref(false)
+
+	function fmtTime(sec : number) : string {
+		const s : number = sec > 0 ? Math.round(sec) : 0
+		const m : number = Math.floor(s / 60)
+		const r : number = s % 60
+		return (m < 10 ? '0' + m : '' + m) + ':' + (r < 10 ? '0' + r : '' + r)
+	}
+
+	function fmtCount(n : number) : string {
+		if (n >= 10000) {
+			const v : number = Math.round(n / 1000) / 10
+			return '' + v + '万'
+		}
+		return '' + n
+	}
+
+	// 广场用作品 ID 加载详情，独立的媒体转发卡仍支持直接打开视频。
+	const qUrl = ref('')
+	const qTitle = ref('')
+	const qWork = ref('')
+	const fromGallery = computed(() : boolean => qWork.value.length > 0)
+
+	/** 剧本正文：本地项目优先使用当前分集 script；广场作品使用公开作品正文。 */
+	const scriptText = computed(() : string => {
+		const w = work.value
+		if (fromGallery.value) { return w != null ? w!.script.trim() : '' }
+		const e = curEp.value
+		if (e == null) { return '' }
+		if (e!.script.trim().length > 0) { return e!.script.trim() }
+		const paragraphs : string[] = []
+		for (let i = 0; i < e!.shots.length; i++) {
+			const s : Shot = e!.shots[i]
+			const body : string = (s.description + '\n' + s.dialogue).trim()
+			if (body.length > 0) { paragraphs.push(L.value.shotPrefix + (i + 1) + '\n' + body) }
+		}
+		return paragraphs.join('\n\n')
+	})
+
+	const scriptState = computed(() : string => {
+		if (workError.value.length > 0) { return workError.value }
+		if (fromGallery.value) {
+			return work.value == null ? L.value.feedLoading : (english.value ? 'The script was not published' : '本作品未公开剧本')
+		}
+		return english.value ? 'No script yet' : '暂无剧本'
+	})
+
+	/** 作者行：「作者 · 某某」。本地项目留空，模板用 v-if 拔掉。 */
+	const byLine = computed(() : string => {
+		const w = work.value
+		if (w == null) { return '' }
+		const name : string = w!.owner.trim()
+		if (name.length === 0) { return '' }
+		return L.value.plBy + name
+	})
+
+	const curEp = computed(() : Episode | null => {
+		const p = proj.value
+		if (p == null) { return null }
+		const list = p!.episodes
+		if (list.length === 0) { return null }
+		if (qEpisode.value.length > 0) {
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].id === qEpisode.value) { return list[i] }
+			}
+		}
+		return list[0]
+	})
+
+	const curShot = computed(() : Shot | null => {
+		const e = curEp.value
+		if (e == null) { return null }
+		const list = e!.shots
+		if (list.length === 0) { return null }
+		if (qShot.value.length > 0) {
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].id === qShot.value) { return list[i] }
+			}
+		}
+		return list[0]
+	})
+
+	/**
+	 * 播放源。
+	 *
+	 * 优先级：带配音的预览副本 → 原始视频 → 本集成片。
+	 * previewVideo 是后端 autoDubbing 产出的，直接听得到台词；
+	 * 只放 video 的话用户会以为配音没生效。
+	 */
+	const videoUrl = computed(() : string => {
+		const w = work.value
+		if (fromGallery.value) { return w != null ? w!.video : '' }
+		if (qUrl.value.length > 0) { return qUrl.value }
+		if (qShot.value.length === 0 && cutUrl.value.length > 0) { return cutUrl.value }
+		const s = curShot.value
+		if (s != null) {
+			const pv : string = s!.previewVideo
+			if (pv.length > 0) { return absUrl(pv) }
+			const v : string = s!.video
+			if (v.length > 0) { return absUrl(v) }
+		}
+		return cutUrl.value
+	})
+
+	const cutUrl = computed(() : string => {
+		const e = curEp.value
+		const ex = e != null ? e!.export : null
+		return ex != null ? absUrl(ex!.video.length > 0 ? ex!.video : ex!.url) : ''
+	})
+
+	const playingShot = computed(() : boolean => {
+		const s = curShot.value
+		return s != null && !fromGallery.value && qUrl.value.length === 0
+			&& (s!.video.length > 0 || s!.previewVideo.length > 0)
+			&& (qShot.value.length > 0 || cutUrl.value.length === 0)
+	})
+
+	/** 片段起点：分段视频多镜共用一条，必须从这里开始播。 */
+	const srcStart = computed(() : number => {
+		const s = curShot.value
+		if (s == null || !playingShot.value) { return 0 }
+		return s!.sourceStart
+	})
+
+	/** 片段时长：有镜头时长就用镜头时长，否则播到底。 */
+	const segDur = computed(() : number => {
+		const s = curShot.value
+		if (s == null || !playingShot.value) { return 0 }
+		return s!.duration
+	})
+
+	const fallbackArt = computed(() : string => {
+		const w = work.value
+		if (w != null && w!.cover.length > 0) { return w!.cover }
+		const s = curShot.value
+		if (s != null) {
+			const img : string = s!.image
+			if (img.length > 0) { return absUrl(img) }
+			const lf : string = s!.lastFrame
+			if (lf.length > 0) { return absUrl(lf) }
+		}
+		return FRONT_DEFAULT
+	})
+
+	const headTitle = computed(() : string => {
+		const w = work.value
+		if (w != null && w!.title.length > 0) { return singleLineTitle(w!.title) }
+		if (qTitle.value.length > 0) { return singleLineTitle(qTitle.value) }
+		const p = proj.value
+		if (p != null && p!.title.trim().length > 0) { return singleLineTitle(p!.title) }
+		return L.value.plTitle
+	})
+
+	const epTitle = computed(() : string => {
+		const e = curEp.value
+		if (e == null) { return '' }
+		const title : string = singleLineTitle(e!.title)
+		return title === headTitle.value ? '' : title
+	})
+
+	function singleLineTitle(title : string) : string {
+		return title.replace(new RegExp('\\s+', 'g'), ' ').trim()
+	}
+
+	const displayTitle = computed(() : string => {
+		const base : string = headTitle.value
+		const e : string = epTitle.value
+		return e.length > 0 && e !== base ? base + ' · ' + e : base
+	})
+
+	const descText = computed(() : string => {
+		const w = work.value
+		if (w != null && w!.description.trim().length > 0) { return w!.description.trim() }
+		const e = curEp.value
+		if (e != null && e!.summary.trim().length > 0) { return e!.summary.trim() }
+		const p = proj.value
+		if (p != null) { return p!.outline }
+		return ''
+	})
+
+	const ratioLabel = computed(() : string => {
+		let r : string = ''
+		const w = work.value
+		if (w != null) { r = w!.ratio }
+		if (r.length === 0) {
+			const p = proj.value
+			if (p != null) { r = p!.ratio }
+		}
+		if (r === '9:16') { return english.value ? 'Vertical' : '竖屏' }
+		if (r === '16:9') { return english.value ? 'Landscape' : '横屏' }
+		return r.length > 0 ? r : (english.value ? 'Vertical' : '竖屏')
+	})
+
+	const statsText = computed(() : string => {
+		const w = work.value
+		const like : number = w != null ? w!.likeCount : 0
+		const cm : number = w != null ? w!.commentCount : 0
+		return fmtCount(like) + (english.value ? ' likes · ' : '点赞 · ')
+			+ fmtCount(cm) + (english.value ? ' comments' : '评论')
+	})
+
+	const authorName = computed(() : string => {
+		const w = work.value
+		if (w != null && w!.owner.trim().length > 0) { return w!.owner.trim() }
+		const u = authStore.authState.user
+		if (u != null) {
+			const n : string = u!.displayName.length > 0 ? u!.displayName : u!.username
+			if (n.length > 0) { return n }
+		}
+		return english.value ? 'Creator' : '创作者'
+	})
+
+	const authorInitial = computed(() : string => {
+		const n : string = authorName.value
+		return n.length > 0 ? n.substring(0, 1) : 'Q'
+	})
+
+	const authorSub = computed(() : string => {
+		const w = work.value
+		if (w != null) {
+			return (english.value ? 'Author' : '作者') + ' · '
+				+ fmtCount(w!.authorFollowers) + (english.value ? ' followers' : ' 关注者')
+		}
+		return english.value ? 'Creator' : '创作者'
+	})
+
+	const canFollow = computed(() : boolean => {
+		const w = work.value
+		return w != null && w!.ownerId.length > 0
+	})
+
+	type PAsset = {
+		id : string
+		name : string
+		image : string
+	}
+
+	const projAssets = computed(() : PAsset[] => {
+		const out : PAsset[] = []
+		const p = proj.value
+		if (p != null) {
+			const list = p!.assets
+			for (let i = 0; i < list.length; i++) {
+				const a = list[i]
+				// 「角色与场景」不放配音和道具；角色主图为空时退回当前造型图。
+				if (a.archived || a.kind === 'voice' || a.kind === 'prop') { continue }
+				const look = mainAssetAppearance(a)
+				const image = a.image.length > 0 ? a.image : (look != null ? look!.image : '')
+				out.push({ id: a.id, name: a.name, image: image } as PAsset)
+			}
+			return out
+		}
+		const w = work.value
+		if (w != null) {
+			const list = w!.assets
+			for (let i = 0; i < list.length; i++) {
+				const a = list[i]
+				if (a.kind === 'voice' || a.kind === 'prop') { continue }
+				out.push({ id: a.id, name: a.name, image: a.image } as PAsset)
+			}
+		}
+		return out
+	})
+
+	/** 点角色 / 场景缩略图：从当前这张开始，左右可翻看全部有图的资产。 */
+	function previewAsset(index : number) : void {
+		const list = projAssets.value
+		if (index < 0 || index >= list.length) { return }
+		const urls : string[] = []
+		let current : number = -1
+		for (let i = 0; i < list.length; i++) {
+			const url = absUrl(list[i].image)
+			if (url.length === 0) { continue }
+			if (i === index) { current = urls.length }
+			urls.push(url)
+		}
+		if (current < 0) { return }
+		uni.previewImage({
+			urls: urls,
+			current: current,
+			fail: () => { toast(english.value ? 'Unable to preview this image' : '图片预览失败') }
+		})
+	}
+
+	type PEp = {
+		id : string
+		title : string
+		index : number
+		duration : number
+		workId : string
+	}
+
+	const epList = computed(() : PEp[] => {
+		const out : PEp[] = []
+		const p = proj.value
+		if (p != null) {
+			const list = p!.episodes
+			for (let i = 0; i < list.length; i++) {
+				const ex = list[i].export
+				out.push({
+					id: list[i].id,
+					title: list[i].title,
+					index: i + 1,
+					duration: ex != null ? ex!.duration : 0,
+					workId: ''
+				} as PEp)
+			}
+			return out
+		}
+		const w = work.value
+		if (w != null) {
+			const list = w!.episodes
+			for (let i = 0; i < list.length; i++) {
+				out.push({
+					id: list[i].id,
+					title: list[i].title,
+					index: list[i].index,
+					duration: list[i].duration,
+					workId: list[i].workId
+				} as PEp)
+			}
+		}
+		return out
+	})
+
+	const epIndex = computed(() : number => {
+		const list = epList.value
+		const p = proj.value
+		if (p != null) {
+			const e = curEp.value
+			if (e == null) { return -1 }
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].id === e!.id) { return i }
+			}
+			return -1
+		}
+		const w = work.value
+		if (w == null) { return -1 }
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].id === w!.episodeId) { return i }
+		}
+		return -1
+	})
+
+	function epDurText(e : PEp) : string {
+		return e.duration > 0 ? fmtTime(e.duration) : ''
+	}
+
+	function openEpisode(e : PEp) : void {
+		if (e.workId.length > 0) {
+			uni.redirectTo({ url: '/pages/player/player?work=' + encodeURIComponent(e.workId) })
+			return
+		}
+		const p = proj.value
+		if (p != null) {
+			uni.redirectTo({
+				url: '/pages/player/player?project=' + encodeURIComponent(p!.id) + '&episode=' + encodeURIComponent(e.id)
+			})
+			return
+		}
+		toast(english.value ? 'This episode is not public' : '该集暂未公开')
+	}
+
+	function toggleFollowAuthor() : void {
+		const w = work.value
+		if (w == null || w!.ownerId.length === 0) { return }
+		feedApi.toggleFollow(w!.ownerId).then((res) => {
+			if (res != null) { followed.value = res!.following }
+		}).catch((e : any) => {
+			toast(errorMessage(e))
+		})
+	}
+
+	// ==================== 播放 ====================
+	// 只留一个 video 上下文，用于「分段视频跳到本镜起点」这一件事。
+	// 播放/暂停/进度/全屏全部交给原生控件，这里只保留 totalSec 给页面时长标签，
+	// 以及分段视频的起点 seek 和段尾自动暂停。
+	const ctx = uni.createVideoContext(vid)
+
+	/**
+	 * 元数据就绪：跳到片段起点。
+	 *
+	 * 分段视频多镜共用一条片子，`sourceStart` 是本镜在片子里的起点，
+	 * 不 seek 的话每一镜都从片子第 0 秒开始播，看到的是别人的画面。
+	 * 这是**原生控件之外**唯一必须自己做的事。
+	 *
+	 * 不调 wx.getVideoInfo 探宽高：它的 src 只接受本地文件路径，
+	 * 传网络视频地址必然 fail。舞台比例用 project.ratio 算（见 stageH）。
+	 */
+	function onMeta(e : any) : void {
+		const d : number = e.detail.duration
+		if (d > 0) { totalSec.value = d }
+		if (srcStart.value > 0) {
+			ctx.seek(srcStart.value)
+			ctx.play()
+		}
+	}
+
+	/**
+	 * 播放进度回调。
+	 *
+	 * 原本这里在算自绘进度条，现在唯一的作用是：**分段视频播到本段末尾就停**，
+	 * 不能串到下一镜的画面（一条片子被多镜共用，下一镜的 `sourceStart` 更靠后）。
+	 * 原生控件只管整条片子的时长，不知道「本镜只该播这 8 秒」。
+	 */
+	function onTime(e : UniVideoTimeUpdateEvent) : void {
+		const d : number = e.detail.duration
+		if (d > 0) { totalSec.value = d }
+		const seg : number = segDur.value
+		if (seg <= 0) { return }
+		const used : number = e.detail.currentTime - srcStart.value
+		if (used >= seg) { ctx.pause() }
+	}
+
+	function exportVideo() : void {
+		// 广场作品改走 API 同源下载：真机上 COS 域名不一定在
+		// 「downloadFile 合法域名」里，视频能播但 downloadFile 会失败。
+		const w = work.value
+		if (fromGallery.value && w != null && w!.id.length > 0) {
+			saveToAlbum(feedApi.workVideoDownloadUrl(w!.id))
+			return
+		}
+		saveToAlbum(videoUrl.value)
+	}
+
+	const making = ref(false)
+	let sameProjectUrl : string = ''
+	const sameDialogOpen = ref(false)
+	const samePromptDraft = ref('')
+	const sameSourceWork = ref<FeedWorkDetail | null>(null)
+
+	const sameDuration = computed(() : number => {
+		const w = sameSourceWork.value
+		if (w == null) { return 30 }
+		const dur : number = Math.round(w!.duration)
+		return dur > 0 ? dur : 30
+	})
+
+	const sameRatio = computed(() : string => {
+		const w = sameSourceWork.value
+		if (w == null) { return '9:16' }
+		const r : string = w!.ratio
+		return r === '16:9' || r === '9:16' || r === '1:1' ? r : '9:16'
+	})
+
+	const sameEpisodeChip = computed(() : string => {
+		const n : number = epIndex.value
+		if (n >= 0) { return english.value ? ('Original · Ep ' + (n + 1)) : ('原片 · 第' + (n + 1) + '集') }
+		return english.value ? 'Original' : '原片'
+	})
+
+	// 同款优先直接复用原剧本：不拿原视频，也不让模型重新编一版。
+	const sameHasScript = computed(() : boolean => {
+		const w = sameSourceWork.value
+		return w != null && w!.script.trim().length > 0
+	})
+
+	// 只有确实有剧本时才显示「一键同款」：没有剧本的成片只能看，不能同款。
+	const sameCanRemix = computed(() : boolean => {
+		if (fromGallery.value) {
+			const w = work.value
+			return w != null && w!.script.trim().length > 0
+		}
+		return scriptText.value.trim().length > 0
+	})
+
+	function toast(msg : string) : void {
+		uni.showToast({ title: msg, icon: 'none', duration: 1800 })
+	}
+
+	function noopSame() : void { return }
+
+	// 同款项目先落到「故事大纲」：用原作品简介做大纲；没有简介就取原剧本第一段。
+	// 这样大纲页有内容，点「下一步」能正常确认并进入剧本，而不是卡在空大纲。
+	function remixOutline(w : FeedWorkDetail, script : string) : string {
+		const desc : string = w.description.trim()
+		if (desc.length > 0) { return desc }
+		const lines : string[] = script.split('\n')
+		for (let i = 0; i < lines.length; i++) {
+			const line : string = lines[i].trim()
+			if (line.length > 0) { return line.substring(0, 500) }
+		}
+		return w.title.trim()
+	}
+
+	function defaultSamePrompt(w : FeedWorkDetail) : string {
+		const source : string = epTitle.value.length > 0 ? epTitle.value : headTitle.value
+		const dur : number = sameDuration.value
+		const ratio : string = sameRatio.value
+		if (english.value) {
+			const orient : string = ratio === '16:9' ? 'landscape' : (ratio === '1:1' ? 'square' : 'vertical')
+			return 'Use “' + source + '” as the premise reference and create a ' + dur + '-second ' + orient + ' short drama.'
+		}
+		const orient : string = ratio === '16:9' ? '横屏' : (ratio === '1:1' ? '方形' : '竖屏')
+		return '以「' + source + '」为题材参考，创作一个 ' + dur + ' 秒' + orient + '短片。'
+	}
+
+	// 同款：先用参考稿弹窗让用户确认/微调提示词，再创建项目。
+	function makeSame() : void {
+		if (making.value) { return }
+		if (sameProjectUrl.length > 0) {
+			openSameProject()
+			return
+		}
+		const w = work.value
+		if (w == null) { return }
+		sameSourceWork.value = w
+		const script : string = w!.script.trim()
+		samePromptDraft.value = script.length > 0 ? script : defaultSamePrompt(w!)
+		sameDialogOpen.value = true
+	}
+
+	function closeSameDialog() : void {
+		if (making.value) { return }
+		sameDialogOpen.value = false
+	}
+
+	function submitSame() : void {
+		const w = sameSourceWork.value
+		const prompt : string = samePromptDraft.value.trim()
+		if (w == null) { return }
+		if (prompt.length === 0) {
+			toast(english.value ? 'Enter a prompt first' : '请先填写创作提示词')
+			return
+		}
+		sameDialogOpen.value = false
+		createSame(w!, prompt, sameHasScript.value ? 'script' : 'idea')
+	}
+
+	function openSameProject() : void {
+		making.value = true
+		uni.redirectTo({
+			url: sameProjectUrl,
+			fail: () => { toast(english.value ? 'Project created. Tap again to open it.' : '同款项目已创建，点一下重新打开') },
+			complete: () => { making.value = false }
+		})
+	}
+
+	function createSame(w : FeedWorkDetail, prompt : string, inputMode : string) : void {
+		if (making.value) { return }
+		making.value = true
+
+		// 标题：用原标题加个后缀，用户一眼能看出这是同款而不是原版。
+		let title : string = w.title.trim()
+		if (title.length === 0) { title = L.value.plMakeSame }
+		title = title + (appState.lang === LANG_EN ? ' (my version)' : ' · 同款')
+		if (title.length > 80) { title = title.substring(0, 80) }
+
+		// 比例：后端白名单只认 16:9 / 9:16 / 1:1，直接把广场给的值传过去，
+		// 不合法就退 9:16（短剧主流画幅），别让创建请求 400。
+		let ratio : string = w.ratio
+		if (ratio !== '16:9' && ratio !== '9:16' && ratio !== '1:1') { ratio = '9:16' }
+
+		// 时长：后端硬校验 5~600 秒，广场 duration 可能是 0（老数据没记时长）。
+		let dur : number = Math.round(w.duration)
+		if (!(dur > 0)) { dur = 30 }
+		if (dur < 5) { dur = 5 }
+		if (dur > 600) { dur = 600 }
+
+		projectStore.create({
+			title: title,
+			prompt: prompt,
+			inputMode: inputMode,
+			// 原剧本同款要直接追加第 1 集，只能走逐集模式；
+			// 没有原剧本时仍是一次规划整部片的 whole 模式。
+			creationMode: inputMode === 'script' ? 'episodic' : 'whole',
+			textModel: '',
+			imageModel: '',
+			style: STYLE_DEFAULT,
+			ratio: ratio,
+			duration: dur,
+			episodeCount: 1,
+			language: appState.lang === LANG_EN ? '英语' : '中文'
+		} as projectStore.NewProjectInput).then((p) => {
+			if (p == null) {
+				making.value = false
+				toast(projectStore.projectState.lastError)
+				return
+			}
+			const finish = (project : Project) : void => {
+				toast(L.value.plSameOk)
+				const ep : string = project.episodes.length > 0 ? project.episodes[0].id : ''
+				sameProjectUrl = '/pages/storyboard/storyboard?project=' + encodeURIComponent(project.id) + '&stage=outline'
+				if (ep.length > 0) { sameProjectUrl += '&episode=' + encodeURIComponent(ep) }
+				openSameProject()
+			}
+			if (inputMode === 'script' && prompt.length > 0) {
+				// 先把原简介写成故事大纲，再把原剧本直接落成第 1 集。
+				const fields = new Map<string, any>()
+				fields.set('outline', remixOutline(w!, prompt))
+				projectApi.patchProject(p!.id, p!.revision, fields).then((withOutline) => {
+					projectStore.apply(withOutline)
+					return projectApi.addEpisode(withOutline.id, withOutline.revision, '', prompt, 1)
+				}).then((updated) => {
+					projectStore.apply(updated)
+					finish(updated)
+				}).catch((e : any) => {
+					making.value = false
+					toast(errorMessage(e))
+				})
+				return
+			}
+			finish(p!)
+		})
+	}
+
+	// 操作图标：-white 压深底，-g（灰）压浅底。
+	// refresh / mic / export / share 的 -g 是由 _gen_icon_tint.py 从 -w 派生的，
+	// static/icons 里本来没有配套的 -s 版本。
+	function ico(key : string) : string {
+		return '/static/icons/' + key + (appState.dark ? '-w' : '-g') + '.png'
+	}
+
+	function back() {
+		if (getCurrentPages().length > 1) { uni.navigateBack(); return }
+		uni.reLaunch({ url: '/pages/index/index' })
+	}
+
+	// 进场：顶部、信息面板分层落位
+	const enter = ref(false)
+
+	onLoad((options : OnLoadOptions) => {
+		const pj = options['project']
+		if (pj != null) { qProject.value = pj as string }
+		const ep = options['episode']
+		if (ep != null) { qEpisode.value = ep as string }
+		const sh = options['shot']
+		if (sh != null) { qShot.value = sh as string }
+		// 广场直链：url + title，两条都不需要 project
+		const u = options['url']
+		if (u != null) { qUrl.value = decodeURIComponent(u as string) }
+		const tt = options['title']
+		if (tt != null) { qTitle.value = decodeURIComponent(tt as string) }
+		const wk = options['work']
+		if (wk != null) { qWork.value = decodeURIComponent(wk as string) }
+		const ratio = options['ratio']
+		if (ratio != null) { qRatio.value = decodeURIComponent(ratio as string) }
+	})
+
+	const authorized = authStore.usePageSession(() => {
+		setSystemBarOnArt()
+		if (qWork.value.length > 0) {
+			if (work.value == null) { loadWork() }
+			return
+		}
+		if (qUrl.value.length > 0) { return }
+
+		// 直接深链进来（没经过首页）时 store 是空的，得自己拉一次
+		if (qProject.value.length > 0 && proj.value == null) {
+			projectStore.open(qProject.value)
+			return
+		}
+		// 没有 project 参数 = 不是从分镜页进来的。播放页没有任何演示内容可放，
+		// 与其显示一块「第 1 集 / 剧照占位」，不如直接退回去。
+		if (qProject.value.length === 0) {
+			uni.showToast({ title: '请先打开一个项目', icon: 'none', duration: 1600 })
+			setTimeout(() => { back() }, 400)
+		}
+	})
+
+	function loadWork() : void {
+		if (workLoading.value) { return }
+		workLoading.value = true
+		workError.value = ''
+		feedApi.fetchWork(qWork.value).then((detail) => {
+			work.value = detail
+			if (detail != null) {
+				followed.value = detail!.authorFollowed
+				if (detail!.duration > 0) { totalSec.value = detail!.duration }
+			} else {
+				workError.value = english.value ? 'Could not load this work' : '未能读取作品详情'
+			}
+		}).catch((err : any) => {
+			workError.value = errorMessage(err)
+		}).finally(() => {
+			workLoading.value = false
+		})
+	}
+
+	// #ifdef MP-WEIXIN
+	onShareAppMessage(() => {
+		const w = work.value
+		if (w != null) {
+			return { title: headTitle.value, path: '/pages/player/player?work=' + encodeURIComponent(w!.id), imageUrl: w!.cover }
+		}
+		const p = proj.value
+		const ratio : string = p != null ? p!.ratio : qRatio.value
+		const path : string = '/pages/player/player?url=' + encodeURIComponent(videoUrl.value)
+			+ '&title=' + encodeURIComponent(headTitle.value) + '&ratio=' + encodeURIComponent(ratio)
+		return { title: headTitle.value, path: path, imageUrl: fallbackArt.value }
+	})
+	// #endif
+
+	onMounted(() => {
+		setTimeout(() => {
+			enter.value = true
+			if (videoUrl.value.length > 0) {
+				ctx.play()
+			}
+		}, 40)
+	})
+</script>
+
+<style>
+
+
+	/* 按下反馈（play 自带内联 transform，hover 只改底色） */
+	.hv-pill {
+		opacity: 0.72;
+		transform: scale(0.96);
+	}
+
+	/* 页面底：舞台和信息面板拼成一屏，底色只在信息面板露出来时可见。
+	   给深色值是防止首帧（深色遮罩还没画出来）闪一下白。 */
+	.screen {
+		flex: 1;
+		position: relative;
+		background-color: #05050A;
+	}
+
+	.stage {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		/* height 由 stageStyle 给（按屏高算） */
+	}
+
+	.bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	/* 顶部标题栏压一层很淡的暗角，只为让白字在亮画面上读得出来。
+	   不用整块渐变遮罩：原生播放控件自己会画上下渐变，我们再加一层会叠成双层灰。 */
+	.top {
+		position: absolute;
+		left: 0;
+		width: 100%;
+		padding-left: 20px;
+		height: 36px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		transition-property: all;
+		transition-duration: 240ms;
+		transition-timing-function: ease-out;
+	}
+
+	.nbtn {
+		width: 36px;
+		height: 36px;
+		border-radius: 18px;
+		align-items: center;
+		justify-content: center;
+		background-color: rgba(255, 255, 255, 0.12);
+		transition-property: all;
+		transition-duration: 240ms;
+		transition-timing-function: ease-out;
+	}
+
+	.nbtn-i {
+		width: 18px;
+		height: 18px;
+	}
+
+	.title-slot {
+		flex: 1;
+		width: 0;
+		min-width: 0;
+		margin-left: 10px;
+	}
+
+	.tt {
+		width: 100%;
+		color: #E9E9F5;
+		font-size: 12.5px;
+		font-weight: 500;
+		/* 单行截断：微信端不支持 max-lines（会被忽略、标题照旧溢出），
+		   必须用 lines:1 + overflow:hidden + text-overflow 这套组合 */
+		lines: 1;
+		/* #ifdef MP-WEIXIN || WEB */
+		display: block;
+		/* #endif */
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	/* 信息面板：从舞台下缘一直铺到屏底。
+	   浅色版 .sheet-l 是白雾底 + 上缘一条淡边；深色版 .sheet-d 是纯黑接续。
+	   面板用 absolute 而不是 flex 排下去，是为了让它的高度能跟着屏高走，
+	   同时不把 stage 挤变形。 */
+	.bot {
+		position: absolute;
+		left: 0;
+		width: 100%;
+		/* 内边距不能留在 .bot 上：scroll-view 的滚动内容要自己撑满整幅宽度，
+		   横滑分镜条必须能滑到屏幕最右边（贴着 padding 会被裁掉一截）。 */
+		/* uvue 的 view 默认就是 column flex，这里写明是给子级一个确定的参照。 */
+		flex-direction: column;
+		transition-property: all;
+		transition-duration: 240ms;
+		transition-timing-function: ease-out;
+	}
+
+	/* 面板内的滚动区。
+	   小程序端 scroll-view 只写 flex:1 不会收高度（会把内容顶出屏），
+	   必须 flex:1 + height:0 这一对才真正滚动。 */
+	.botscroll {
+		flex: 1;
+		height: 0;
+		padding-left: 20px;
+		padding-right: 20px;
+		padding-top: 16px;
+		padding-bottom: 14px;
+		flex-direction: column;
+	}
+
+	.eprow {
+		flex-direction: column;
+	}
+
+	.sheet-l {
+		background-color: rgba(249, 251, 252, 0.94);
+		background-image: linear-gradient(180deg, rgba(249, 251, 252, 0.55) 0%, rgba(249, 251, 252, 0.94) 16%, #F9FBFC 44%);
+	}
+
+	.sheet-d {
+		background-color: rgba(2, 2, 4, 1);
+		background-image: linear-gradient(180deg, rgba(2, 2, 4, 0.60) 0%, rgba(2, 2, 4, 0.94) 16%, rgba(2, 2, 4, 1) 44%);
+	}
+
+	.ep {
+		font-size: 15px;
+		font-weight: bold;
+		lines: 1;
+		/* #ifdef MP-WEIXIN || WEB */
+		display: block;
+		/* #endif */
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.epm {
+		font-size: 10.5px;
+		margin-top: 6px;
+	}
+
+	/* ---------- 剧情块 ---------- */
+	/* 用户原话「中间要么就把剧情显示出来」：这块原来是空的。
+	   现在做成一块极淡的卡片（不是大色块），左边一行「剧情」小标签，
+	   下面是描述正文，最多 4 行。它同时把面板中段的空白填掉了。 */
+	.story {
+		margin-top: 14px;
+	}
+
+	.story-k {
+		font-size: 14px;
+		font-weight: bold;
+		margin-bottom: 7px;
+	}
+
+	.story-t {
+		font-size: 14px;
+		line-height: 22px;
+		white-space: pre-wrap;
+		overflow-wrap: break-word;
+	}
+
+	.retry-work {
+		align-self: flex-start;
+		padding: 10px 0;
+		font-size: 13px;
+	}
+
+	/* ---------- 一键制作同款 ---------- */
+	/* 广场片子的主行动按钮。放在剧情块下面、操作区上面 ——
+	   用户看完简介正好决定「要不要也来一条」，这个位置不用滚动就能看到。
+
+	   高度写 46px：比普通胶囊（36）高一档，它就是这一页唯一的主按钮，
+	   跟下面那排 21px 小图标的次要操作拉开层级。 */
+	.same {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: 46px;
+		border-radius: 23px;
+		margin-top: 16px;
+		transition-property: all;
+		transition-duration: 240ms;
+		transition-timing-function: ease-out;
+	}
+
+	.same-i {
+		width: 16px;
+		height: 16px;
+		margin-right: 7px;
+	}
+
+	.same-t {
+		font-size: 13px;
+		font-weight: bold;
+		color: #FFFFFF;
+	}
+
+	.same-busy { opacity: 0.65; }
+
+	/* 创建中 / 不可用时的文字色：跟按钮底色配套，别留白字压浅底。 */
+	.same-t-off-d {
+		color: rgba(255, 255, 255, 0.45);
+	}
+
+	.same-t-off-l {
+		color: rgba(16, 20, 32, 0.42);
+	}
+
+	/* 创建中：保持品牌色但压暗一点，视觉上「按不动了」，
+	   不换成灰色 —— 灰色会让人以为失败了。 */
+	.same-busy-d {
+		background-color: rgba(62, 123, 255, 0.42);
+	}
+
+	.same-busy-l {
+		background-color: rgba(46, 107, 255, 0.38);
+	}
+
+	/* 没有简介：置灰。浅色主题下要真的能看出「不可用」，
+	   所以描边用淡色而不是纯白渐变。 */
+	.same-off-d {
+		background-color: rgba(255, 255, 255, 0.06);
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+
+	.same-off-l {
+		background-color: rgba(16, 20, 32, 0.045);
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(16, 20, 32, 0.09);
+	}
+
+	.acts {
+		flex-direction: row;
+		flex-shrink: 0;
+		padding: 9px 20px;
+	}
+
+	.act {
+		flex: 1;
+		height: 44px;
+		margin: 0;
+		padding: 0;
+		flex-direction: row;
+		justify-content: center;
+		align-items: center;
+		border-radius: 8px;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.act-share { margin-left: 10px; }
+
+	.act-i {
+		width: 18px;
+		height: 18px;
+		margin-right: 8px;
+	}
+
+	.act-t {
+		font-size: 13px;
+	}
+
+
+
+
+/* THEME-BEGIN 由 _work/build/_theme.py 生成，勿手改 */
+
+/* ---------- 浅色：深字浅底 ---------- */
+.th-l-screen {
+		background-color: #F9FBFC;
+	}
+.th-l-card {
+		background-color: #FFFFFF;
+	}
+.th-l-card-line {
+		border-color: rgba(16, 20, 32, 0.08);
+	}
+.th-l-panel {
+		background-color: #F4F6FA;
+	}
+.th-l-panel-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-field {
+		background-color: rgba(255, 255, 255, 0.90);
+	}
+.th-l-field-line {
+		border-color: rgba(16, 20, 32, 0.10);
+	}
+.th-l-chip {
+		background-color: rgba(16, 20, 32, 0.035);
+	}
+.th-l-chip-line {
+		border-color: rgba(16, 20, 32, 0.09);
+	}
+.th-l-chip-on {
+		background-color: rgba(46, 107, 255, 0.10);
+	}
+.th-l-chip-on-line {
+		border-color: #2F56B2;
+	}
+.th-l-seg {
+		background-color: rgba(16, 20, 32, 0.04);
+	}
+.th-l-seg-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-glass {
+		background-color: rgba(253, 255, 255, 0.90);
+	}
+.th-l-glass-line {
+		border-color: rgba(38, 78, 110, 0.10);
+	}
+.th-l-glass-blur {
+		background-color: rgba(255, 255, 255, 0.70);
+	}
+.th-l-hair {
+		background-color: rgba(16, 20, 32, 0.05);
+	}
+.th-l-inset {
+		background-color: #F2F5FA;
+	}
+.th-l-inset-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-dot-on {
+		background-color: #2F56B2;
+	}
+.th-l-track {
+		background-color: #DDE4EF;
+	}
+.th-l-under {
+		background-color: rgba(9, 13, 22, 0.16);
+	}
+.th-l-art-line {
+		border-color: rgba(16, 20, 32, 0.10);
+	}
+.th-l-art-line-on {
+		border-color: rgba(16, 20, 32, 0.18);
+	}
+.th-l-title {
+		color: #171B26;
+	}
+.th-l-body {
+		color: #2A3142;
+	}
+.th-l-sub {
+		color: #565D6F;
+	}
+.th-l-hint {
+		color: #6B7385;
+	}
+.th-l-ink {
+		color: #2F56B2;
+	}
+.th-l-ink-soft {
+		color: #3B62B8;
+}
+.th-l-sw-track {
+		background-color: rgba(16, 20, 32, 0.16);
+	}
+.th-l-sw-knob {
+		background-color: #FFFFFF;
+	}
+.th-l-ph {
+		color: #6B7385;
+	}
+
+/* ---------- 深色：浅字深底 ---------- */
+.th-d-screen {
+		background-color: #070B18;
+	}
+.th-d-card {
+		background-color: #0F1524;
+	}
+.th-d-card-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-panel {
+		background-color: #161E31;
+	}
+.th-d-panel-line {
+		border-color: rgba(255, 255, 255, 0.09);
+	}
+.th-d-field {
+		background-color: rgba(255, 255, 255, 0.05);
+	}
+.th-d-field-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-chip {
+		background-color: rgba(255, 255, 255, 0.06);
+	}
+.th-d-chip-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-chip-on {
+		background-color: rgba(62, 123, 255, 0.20);
+	}
+.th-d-chip-on-line {
+		border-color: rgba(120, 168, 255, 0.68);
+	}
+.th-d-seg {
+		background-color: rgba(255, 255, 255, 0.05);
+	}
+.th-d-seg-line {
+		border-color: rgba(255, 255, 255, 0.09);
+	}
+.th-d-glass {
+		background-color: rgba(18, 24, 40, 0.74);
+	}
+.th-d-glass-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-glass-blur {
+		background-color: rgba(14, 20, 34, 0.62);
+	}
+.th-d-hair {
+		background-color: rgba(255, 255, 255, 0.06);
+	}
+.th-d-inset {
+		background-color: #121A2B;
+	}
+.th-d-inset-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-dot-on {
+		background-color: #7FA6FF;
+	}
+.th-d-track {
+		background-color: #1B2438;
+	}
+.th-d-under {
+		background-color: rgba(0, 0, 0, 0.42);
+	}
+.th-d-art-line {
+		border-color: rgba(255, 255, 255, 0.14);
+	}
+.th-d-art-line-on {
+		border-color: rgba(255, 255, 255, 0.26);
+	}
+.th-d-title {
+		color: #F2F5FA;
+	}
+.th-d-body {
+		color: #D5DBE7;
+	}
+.th-d-sub {
+		color: #9AA3B8;
+	}
+.th-d-hint {
+		color: #838C9F;
+	}
+.th-d-ink {
+		color: #8FBBFF;
+	}
+.th-d-ink-soft {
+		color: #A8C8F5;
+}
+.th-d-sw-track {
+		background-color: rgba(255, 255, 255, 0.14);
+	}
+.th-d-sw-knob {
+		background-color: #F2F5FA;
+	}
+.th-d-ph {
+		color: #7C869B;
+	}
+
+/* ---------- 与主题无关：压在剧照 / 蓝底 / 深色块上的白字 ---------- */
+.th-on-art {
+		color: #FFFFFF;
+}
+.th-on-art-sub {
+		color: #C9D2E4;
+}
+.th-on-art-chip {
+		background-color: rgba(255, 255, 255, 0.14);
+	}
+
+/* 品牌渐变（按钮、头像、选中胶囊）—— 深浅主题共用一套，蓝色本身够亮 */
+.th-brand {
+		background-color: #2B5BEA;
+		background-image: linear-gradient(118deg, #3E7BFF 0%, #2E6BFF 50%, #35D2F2 100%);
+	}
+
+/* 底部胶囊的镜面高光 / 下缘反光：这两个是「液态玻璃」的签名，
+   跟明暗无关，只跟压在什么底色上有关 —— 浅底用白高光 + 淡黑影，
+   深底用白高光 + 更亮的白下缘（深底上黑影等于没有）。 */
+.th-l-tbhl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.20) 8%, rgba(255,255,255,0.95) 26%, rgba(255,255,255,1) 50%, rgba(255,255,255,0.90) 74%, rgba(255,255,255,0.18) 92%, rgba(255,255,255,0) 100%);
+	}
+.th-d-tbhl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.10) 8%, rgba(255,255,255,0.42) 26%, rgba(255,255,255,0.55) 50%, rgba(255,255,255,0.38) 74%, rgba(255,255,255,0.08) 92%, rgba(255,255,255,0) 100%);
+	}
+.th-l-tbfl {
+		background-image: linear-gradient(90deg, rgba(16,20,32,0) 0%, rgba(16,20,32,0.02) 14%, rgba(16,20,32,0.10) 38%, rgba(16,20,32,0.10) 62%, rgba(16,20,32,0.02) 86%, rgba(16,20,32,0) 100%);
+	}
+.th-d-tbfl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.06) 14%, rgba(255,255,255,0.16) 38%, rgba(255,255,255,0.16) 62%, rgba(255,255,255,0.06) 86%, rgba(255,255,255,0) 100%);
+	}
+
+/* ---- 下面这几条不是「换色」，而是「换掉写死的浅色渐变」 ---- */
+/* 底部胶囊在浅色版上盖了一层白色雾面（上 0.34 → 下 0.06），
+   深色主题如果照搬，会在深底上浮出一条发白的横带。这里换成极淡的白，
+   只保留「玻璃有厚度」的暗示，不参与提亮。
+   注意：这条必须写在 TOKENS 循环之后，它要覆盖 .th-d-glass 只含背景色那条。 */
+.th-d-glass {
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.025) 46%, rgba(255, 255, 255, 0) 100%);
+	}
+/* 新建卡的紫色淡染同理：深底上会泛出一层脏灰紫，直接去掉，只留底色 + 虚线边 */
+.th-d-chip {
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0) 100%);
+	}
+
+/* THEME-END */
+
+/* 参考卡片版的冷雾蓝与低饱和青灰色。 */
+.th-l-screen { background-color: #D7DFEB; }
+.th-l-card { background-color: #D9E3EC; }
+.th-l-card-line { border-color: #97AABB; }
+.th-l-panel { background-color: #CFDAE4; }
+.th-l-panel-line { border-color: #A2B4C2; }
+.th-l-field { background-color: #E5EDF3; }
+.th-l-field-line { border-color: #96AABB; }
+.th-l-chip { background-color: #E2EAF0; }
+.th-l-chip-line { border-color: #A4B6C4; }
+.th-l-chip-on { background-color: #C6D9E1; }
+.th-l-chip-on-line { border-color: #54778D; }
+.th-l-seg { background-color: #C8D5E0; }
+.th-l-seg-line { border-color: #A3B4C1; }
+.th-l-glass { background-color: rgba(222, 232, 239, 0.92); }
+.th-l-glass-line { border-color: #91A7B7; }
+.th-l-hair { background-color: #AABBC7; }
+.th-l-inset { background-color: #C9D5DF; }
+.th-l-inset-line { border-color: #A0B2C0; }
+.th-l-dot-on { background-color: #264F74; }
+.th-l-track { background-color: #B9C8D4; }
+.th-l-title { color: #18253D; }
+.th-l-body { color: #2C4053; }
+.th-l-sub { color: #50637A; }
+.th-l-hint { color: #5B6F80; }
+.th-l-ink { color: #264F74; }
+.th-l-ink-soft { color: #355F78; }
+.th-d-screen { background-color: #101923; }
+.th-d-card { background-color: #192630; }
+.th-d-card-line { border-color: #40515D; }
+.th-d-panel { background-color: #1B2A35; }
+.th-d-panel-line { border-color: #40515D; }
+.th-d-field { background-color: #16232D; }
+.th-d-field-line { border-color: #43535F; }
+.th-d-chip { background-color: #1D2B36; }
+.th-d-chip-line { border-color: #40515D; }
+.th-d-chip-on { background-color: #29434B; }
+.th-d-chip-on-line { border-color: #8FBAB9; }
+.th-d-seg { background-color: #182630; }
+.th-d-seg-line { border-color: #3B4B56; }
+.th-d-glass { background-color: rgba(24, 37, 47, 0.94); }
+.th-d-glass-line { border-color: #40515D; }
+.th-d-hair { background-color: #34434D; }
+.th-d-inset { background-color: #17242E; }
+.th-d-inset-line { border-color: #3D4D58; }
+.th-d-dot-on { background-color: #B9DAD9; }
+.th-d-track { background-color: #2B3A44; }
+.th-d-title { color: #E5E9EC; }
+.th-d-body { color: #CFD8DD; }
+.th-d-sub { color: #ABB8C0; }
+.th-d-hint { color: #8E9DA6; }
+.th-d-ink { color: #A9CFCD; }
+.th-d-ink-soft { color: #B9DAD9; }
+.th-brand { background-color: #B9DAD9; background-image: linear-gradient(110deg, #D8E8E8 0%, #B9DAD9 58%, #A9CFCD 100%); }
+
+/* 播放器保持深色画面，信息区与导出操作采用参考稿的卡片表面。 */
+.screen { background-color: #0B111A; }
+.stage { background-color: #0B1118; }
+.top { padding-left: 16px; }
+.nbtn { width: 44px; height: 44px; border-radius: 14px; background-color: rgba(20, 31, 42, 0.76); border: 1px solid #71818B88; }
+.bot { border-top-left-radius: 20px; border-top-right-radius: 20px; overflow: hidden; }
+.sheet-l { background-color: rgba(215, 223, 235, 0.97); background-image: linear-gradient(180deg, #D7DFEB 0%, #DDE5EC 20%, #D7DFEB 100%); }
+.sheet-d { background-color: #101923; background-image: linear-gradient(180deg, #17242E 0%, #101923 28%, #101923 100%); }
+.botscroll { padding: 17px 18px 14px; }
+.ep { font-size: 17px; font-weight: 600; }
+.epm { font-size: 12px; margin-top: 5px; }
+.story { margin-top: 16px; padding: 15px; border-radius: 15px; background-color: #F5F8F9; border: 1px solid rgba(23,38,46,0.08); box-shadow: none; }
+.sheet-d .story { background-color: #101822; border-color: rgba(220,234,240,0.09); }
+.story-k { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.story-t { font-size: 14px; line-height: 23px; }
+.same { height: 48px; border-radius: 14px; background-color: #B9DAD9; background-image: linear-gradient(110deg, #D8E8E8 0%, #B9DAD9 60%, #A9CFCD 100%); box-shadow: inset 0 1px 0 #FFFFFFC7; }
+.same-t { color: #102127; }
+.acts { padding: 10px 18px; gap: 9px; }
+.act { height: 46px; border-radius: 13px; background-color: #D9E3EC; border-color: #95A9B8; box-shadow: inset 0 1px 0 #FFFFFFC7; }
+.th-d-screen .act { background-color: #1B2A35; border-color: #40515D; }
+.act-share { margin-left: 0; }
+
+/* ==================== 播放页（参考稿版式） ==================== */
+.p-root { flex-direction: column; background-color: #0A0A0A; }
+.p-stage { position: relative; width: 100%; flex-shrink: 0; background-color: #000000; }
+.p-video { width: 100%; background-color: #000000; }
+.p-top {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  flex-direction: row;
+  align-items: center;
+}
+.p-back {
+  width: 34px;
+  height: 34px;
+  margin-left: 14px;
+  border-radius: 17px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255,255,255,0.22);
+  background-color: rgba(7,7,7,0.55);
+  align-items: center;
+  justify-content: center;
+}
+.p-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+.p-back-ph { width: 34px; height: 34px; margin-right: 14px; }
+.p-top-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  color: #F5F5F5;
+  font-size: 12px;
+  line-height: 16px;
+  lines: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.p-ctrl {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 4px;
+  height: 34px;
+  flex-direction: row;
+  align-items: center;
+}
+.p-play { width: 26px; height: 26px; align-items: center; justify-content: center; }
+.p-play-t { color: #F5F5F5; font-size: 13px; line-height: 15px; }
+.p-time { margin-left: 8px; color: #9A9A9A; font-size: 10px; line-height: 14px; }
+.p-slider { flex: 1; min-width: 0; margin-left: 8px; margin-right: 0; }
+
+.p-scroll { flex: 1; height: 0; }
+.p-body { padding: 14px 16px 16px 16px; }
+.p-title { display: block; color: #F5F5F5; font-size: 17px; line-height: 24px; font-weight: 700; lines: 2; text-overflow: ellipsis; overflow: hidden; }
+.p-desc { display: block; margin-top: 6px; color: #9A9A9A; font-size: 12px; line-height: 19px; lines: 2; text-overflow: ellipsis; overflow: hidden; }
+
+.p-chips { margin-top: 10px; flex-direction: row; align-items: center; }
+.p-chip {
+  min-height: 20px;
+  margin-right: 6px;
+  padding-left: 7px;
+  padding-right: 7px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #2A2A2A;
+  background-color: #1A1A1A;
+}
+.p-chip-t { color: #9A9A9A; font-size: 9.5px; line-height: 12px; }
+.p-stats { display: block; margin-top: 8px; color: #6F6F6F; font-size: 10px; line-height: 14px; }
+
+.p-author { margin-top: 14px; flex-direction: row; align-items: center; }
+.p-ava {
+  width: 38px;
+  height: 38px;
+  margin-right: 10px;
+  border-radius: 19px;
+  align-items: center;
+  justify-content: center;
+  background-image: radial-gradient(circle at 34% 26%, #F3D28C 0%, #DDA94C 56%, #A9762B 100%);
+}
+.p-ava-t { color: #FFFFFF; font-size: 16px; line-height: 19px; font-weight: 600; }
+.p-author-tx { flex: 1; min-width: 0; }
+.p-author-name { display: block; color: #F5F5F5; font-size: 13px; line-height: 18px; font-weight: 600; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+.p-author-sub { display: block; margin-top: 2px; color: #7A7A7A; font-size: 10px; line-height: 13px; }
+.p-follow {
+  min-width: 62px;
+  height: 30px;
+  margin-left: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 15px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #3A3A3A;
+  background-color: #1A1A1A;
+}
+.p-follow-on { border-color: #F3C84B; background-color: rgba(243, 200, 75, 0.10); }
+.p-follow-t { color: #E8E8E8; font-size: 11px; line-height: 14px; }
+.p-follow-on .p-follow-t { color: #F3C84B; }
+
+.p-script {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #2A2A2A;
+  background-color: #141414;
+}
+.p-script-k { display: block; color: #F5F5F5; font-size: 12px; line-height: 16px; font-weight: 600; }
+.p-script-t { display: block; margin-top: 5px; color: #9A9A9A; font-size: 11.5px; line-height: 18px; lines: 2; text-overflow: ellipsis; overflow: hidden; }
+.p-script-empty { color: #6F6F6F; }
+.p-retry { display: block; margin-top: 6px; color: #F3C84B; font-size: 11px; line-height: 15px; }
+
+.p-same {
+  margin-top: 12px;
+  height: 46px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #2A2A2A;
+  background-color: #1A1A1A;
+}
+.p-same-i { margin-right: 6px; color: #F3C84B; font-size: 14px; line-height: 16px; }
+.p-same-t { color: #F5F5F5; font-size: 13px; line-height: 17px; font-weight: 600; }
+
+.p-sec { margin-top: 20px; }
+.p-sec-h { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.p-sec-t { color: #F5F5F5; font-size: 15px; line-height: 20px; font-weight: 600; }
+.p-sec-r { color: #7A7A7A; font-size: 10px; line-height: 14px; }
+.p-assets { width: 100%; display: block; }
+/* inline-flex + width:auto 才会让行宽跟着内容长出去，否则 scroll-view 里的行被压成 100% 宽，左右滑不动 */
+.p-asset-row { display: inline-flex; flex-direction: row; width: auto; }
+.p-asset { width: 76px; flex-shrink: 0; margin-right: 8px; }
+.p-asset-cov { width: 76px; height: 76px; border-radius: 8px; overflow: hidden; background-color: #1A1A1A; }
+.p-asset-i { width: 76px; height: 76px; }
+.p-asset-n { display: block; margin-top: 6px; color: #B8B8B8; font-size: 10px; line-height: 14px; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+
+.p-eps { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+/* 一行 3 个：31.5%×3 + 2%×2 = 98.5%，留一点余量避免小数像素把第 3 个挤到下一行；
+   border-box 让左内边距和描边算进宽度 */
+.p-ep {
+  width: 31.5%;
+  height: 46px;
+  box-sizing: border-box;
+  margin-right: 2%;
+  margin-bottom: 8px;
+  padding-left: 10px;
+  justify-content: center;
+  border-radius: 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #2A2A2A;
+  background-color: #141414;
+}
+.p-ep-last { margin-right: 0; }
+.p-ep-on { border-color: #F3C84B; background-color: rgba(243, 200, 75, 0.08); }
+.p-ep-t { display: block; color: #F5F5F5; font-size: 11px; line-height: 14px; }
+.p-ep-d { display: block; margin-top: 3px; color: #7A7A7A; font-size: 9px; line-height: 12px; }
+
+.p-acts {
+  padding: 10px 16px;
+  flex-direction: row;
+  align-items: center;
+  background-color: #0A0A0A;
+}
+.p-act {
+  flex: 1;
+  height: 46px;
+  margin-right: 10px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #2A2A2A;
+  background-color: #141414;
+}
+.p-act { padding: 0; }
+.p-act-last { margin-right: 0; }
+.p-act-i { margin-right: 6px; color: #F5F5F5; font-size: 15px; line-height: 17px; }
+.p-act-t { color: #F5F5F5; font-size: 12px; line-height: 15px; }
+
+/* ==================== 一键同款确认弹窗 ==================== */
+.same-mask {
+	position: fixed;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	z-index: 90;
+	background-color: rgba(0, 0, 0, 0.64);
+	align-items: center;
+	justify-content: center;
+}
+.same-card {
+	width: 86%;
+	box-sizing: border-box;
+	padding: 18px;
+	border-radius: 16px;
+	border-width: 1px;
+	border-style: solid;
+	border-color: #2C2C2C;
+	background-color: #171717;
+}
+.same-title { display: block; text-align: center; color: #F5F5F5; font-size: 20px; line-height: 27px; font-weight: 700; }
+.same-sub { display: block; margin-top: 6px; text-align: center; color: #8A8A8A; font-size: 10px; line-height: 15px; }
+.same-chips { flex-direction: row; align-items: center; justify-content: center; margin-top: 14px; }
+.same-chip {
+	height: 26px;
+	padding-left: 9px;
+	padding-right: 9px;
+	margin-right: 7px;
+	align-items: center;
+	justify-content: center;
+	border-radius: 7px;
+	border-width: 1px;
+	border-style: solid;
+	border-color: #2E2E2E;
+	background-color: #202020;
+}
+.same-chip:last-child { margin-right: 0; }
+.same-chip-on { border-color: #8A6D2F; background-color: #2A2418; }
+.same-chip-t { color: #B0B0B0; font-size: 10px; line-height: 13px; }
+.same-chip-t-on { color: #F3C84B; font-size: 10px; line-height: 13px; font-weight: 600; }
+.same-label-row { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 16px; margin-bottom: 7px; }
+.same-label { color: #BDBDBD; font-size: 11px; line-height: 15px; }
+.same-count { color: #7A7A7A; font-size: 9.5px; line-height: 13px; }
+.same-ta {
+	width: 100%;
+	height: 112px;
+	box-sizing: border-box;
+	padding: 10px 11px;
+	border-radius: 10px;
+	border-width: 1px;
+	border-style: solid;
+	border-color: #8A6D2F;
+	background-color: #1B1B1B;
+	color: #E8E8E8;
+	font-size: 12px;
+	line-height: 19px;
+}
+.same-actions { flex-direction: row; margin-top: 16px; }
+.same-cancel {
+	width: 96px;
+	height: 42px;
+	flex-shrink: 0;
+	margin-right: 10px;
+	align-items: center;
+	justify-content: center;
+	border-radius: 10px;
+	border-width: 1px;
+	border-style: solid;
+	border-color: #2E2E2E;
+	background-color: #202020;
+}
+.same-cancel-t { color: #E5E5E5; font-size: 13px; line-height: 18px; }
+.same-submit {
+	flex: 1;
+	height: 42px;
+	align-items: center;
+	justify-content: center;
+	border-radius: 10px;
+	background-image: linear-gradient(90deg, #E7C777 0%, #D9B25C 55%, #C9A24E 100%);
+}
+.same-submit-t { color: #1A1204; font-size: 13px; line-height: 18px; font-weight: 700; }
+
+</style>

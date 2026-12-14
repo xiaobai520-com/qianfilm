@@ -1,0 +1,133 @@
+/**
+ * 全局状态：只放「跨页面 / 跨重启」需要保留的东西。
+ *
+ * uni-app x 不支持 Pinia / Vuex，官方推荐做法就是一个 uts 模块里放 reactive，
+ * 谁 import 谁共享同一份实例。
+ */
+import { reactive } from 'vue'
+import { LANG_ZH, LANG_EN } from './i18n.uts'
+
+// ---------------- 主题 / 语言 ----------------
+const KEY_THEME = 'qian_theme_dark'
+const KEY_LANG = 'qian_lang'
+
+export type AppState = {
+	/** true = 深色，false = 浅色 */
+	dark : boolean,
+	/** 'zh' | 'en'，取值见 common/i18n.uts */
+	lang : string
+}
+
+function readSaved() : boolean {
+	let v : string = ''
+	try {
+		v = uni.getStorageSync(KEY_THEME) as string
+	} catch (e) {
+		v = ''
+	}
+	if (v === '0') { return false }
+	// 参考卡片版以深色为默认；用户显式选过浅色才保持浅色。
+	return true
+}
+
+/**
+ * 语言：用户选过就以存储为准；没选过就跟系统。
+ * `uni.getLocale()` 在 App / 小程序端返回 'zh-Hans' / 'en' 这类标签，只判断前缀就够 ——
+ * 这里只有两种语言，不做完整 BCP-47 匹配。
+ */
+function readLang() : string {
+	let v : string = ''
+	try {
+		v = uni.getStorageSync(KEY_LANG) as string
+	} catch (e) {
+		v = ''
+	}
+	if (v === LANG_ZH || v === LANG_EN) {
+		return v
+	}
+	let sys : string = 'zh'
+	try {
+		sys = uni.getLocale()
+	} catch (e) {
+		sys = 'zh'
+	}
+	return sys.length > 1 && sys.substring(0, 2) === 'en' ? LANG_EN : LANG_ZH
+}
+
+export const appState = reactive({ dark: readSaved(), lang: readLang() } as AppState)
+
+export function isDark() : boolean {
+	return appState.dark
+}
+
+export function setDark(v : boolean) : void {
+	appState.dark = v
+	try {
+		uni.setStorageSync(KEY_THEME, v ? '1' : '0')
+	} catch (e) {
+		// 存不进就算了，不影响本次会话
+	}
+	setSystemBar(v)
+}
+
+export function toggleDark() : void {
+	setDark(!appState.dark)
+}
+
+// ---------------- 语言 ----------------
+export function isEn() : boolean {
+	return appState.lang === LANG_EN
+}
+
+export function setLang(v : string) : void {
+	appState.lang = v === LANG_EN ? LANG_EN : LANG_ZH
+	try {
+		uni.setStorageSync(KEY_LANG, appState.lang)
+	} catch (e) {
+		// 存不进就算了
+	}
+}
+
+export function toggleLang() : void {
+	setLang(appState.lang === LANG_EN ? LANG_ZH : LANG_EN)
+}
+
+/**
+ * 状态栏文字明暗。custom navigationStyle 下这是唯一能影响状态栏的入口，
+ * 三个页面进来都要各自调一次（onShow），因为页面间会互相覆盖。
+ */
+export function setSystemBar(dark : boolean) : void {
+	// #ifdef APP-ANDROID || MP-WEIXIN
+	uni.setNavigationBarColor({
+		frontColor: dark ? '#ffffff' : '#000000',
+		backgroundColor: dark ? '#070B18' : '#FFFFFF'
+	})
+	// 自定义导航下，状态栏 / 胶囊后面露出的其实是 window 底色。
+	// 不一起换的话，亮色页顶部会留一条黑带（小程序真机尤其明显）。
+	try {
+		uni.setBackgroundColor({
+			backgroundColor: dark ? '#070B18' : '#FFFFFF',
+			backgroundColorTop: dark ? '#070B18' : '#FFFFFF',
+			backgroundColorBottom: dark ? '#070B18' : '#FFFFFF'
+		})
+	} catch (e) {
+		// 部分基础库没有这个 API，忽略即可
+	}
+	// #endif
+}
+
+/**
+ * 状态栏压在图上的页面（播放页）专用：不管什么主题，字都得是白的。
+ *
+ * 两种情况不能混用：普通页面状态栏坐在页面底色上，浅色主题必须黑字；
+ * 播放页的状态栏坐在一张深色剧照上，浅色主题下如果跟着切黑字，
+ * 就变成黑字压深图 —— 直接看不见。
+ */
+export function setSystemBarOnArt() : void {
+	// #ifdef APP-ANDROID || MP-WEIXIN
+	uni.setNavigationBarColor({
+		frontColor: '#ffffff',
+		backgroundColor: '#05050A'
+	})
+	// #endif
+}

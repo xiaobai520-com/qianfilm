@@ -1,0 +1,687 @@
+[
+  {
+    "name": "邵氏电影风格",
+    "image": "/reference/style-001.webp",
+    "category": "真人"
+  },
+  {
+    "name": "胡金铨武侠风格",
+    "image": "/reference/style-002.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D精致国漫",
+    "image": "/reference/style-003.webp",
+    "category": "2D"
+  },
+  {
+    "name": "真人复古港片",
+    "image": "/reference/style-004.webp",
+    "category": "真人"
+  },
+  {
+    "name": "真人复古武侠",
+    "image": "/reference/style-005.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D日式动画",
+    "image": "/reference/style-006.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D西方漫画书风格",
+    "image": "/reference/style-007.webp",
+    "category": "2D"
+  },
+  {
+    "name": "中国神话风格",
+    "image": "/reference/style-008.webp",
+    "category": "真人"
+  },
+  {
+    "name": "现代写实",
+    "image": "/reference/style-009.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D国风高清渲染风格",
+    "image": "/reference/style-010.webp",
+    "category": "3D"
+  },
+  {
+    "name": "国漫二次元常用风格",
+    "image": "/reference/style-011.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D中国奇幻动画",
+    "image": "/reference/style-012.webp",
+    "category": "3D"
+  },
+  {
+    "name": "真人古装",
+    "image": "/reference/style-013.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D玄幻",
+    "image": "/reference/style-014.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D美式",
+    "image": "/reference/style-015.webp",
+    "category": "3D"
+  },
+  {
+    "name": "90年代写实电影风格",
+    "image": "/reference/style-016.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3DQ版",
+    "image": "/reference/style-017.webp",
+    "category": "3D"
+  },
+  {
+    "name": "复古叙事电影风格",
+    "image": "/reference/style-018.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D写实",
+    "image": "/reference/style-019.webp",
+    "category": "3D"
+  },
+  {
+    "name": "美式复古影棚电影风格",
+    "image": "/reference/style-020.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D球面",
+    "image": "/reference/style-021.webp",
+    "category": "3D"
+  },
+  {
+    "name": "霓虹赛博电影风格",
+    "image": "/reference/style-022.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D方块世界",
+    "image": "/reference/style-023.webp",
+    "category": "3D"
+  },
+  {
+    "name": "90年代中国农村电影风格",
+    "image": "/reference/style-024.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D手游",
+    "image": "/reference/style-025.webp",
+    "category": "3D"
+  },
+  {
+    "name": "中式暖调蓝辉风格",
+    "image": "/reference/style-026.webp",
+    "category": "真人"
+  },
+  {
+    "name": "老式工业影视风格",
+    "image": "/reference/style-027.webp",
+    "category": "真人"
+  },
+  {
+    "name": "日本黑白胶片摄影风格",
+    "image": "/reference/style-028.webp",
+    "category": "真人"
+  },
+  {
+    "name": "韩国冷淡风电影风格",
+    "image": "/reference/style-029.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D渲染2D",
+    "image": "/reference/style-030.webp",
+    "category": "2D"
+  },
+  {
+    "name": "荒野电影风格",
+    "image": "/reference/style-031.webp",
+    "category": "真人"
+  },
+  {
+    "name": "日式3D渲染2D",
+    "image": "/reference/style-032.webp",
+    "category": "2D"
+  },
+  {
+    "name": "橙黄色电影风格",
+    "image": "/reference/style-033.webp",
+    "category": "真人"
+  },
+  {
+    "name": "复古战争电影风格",
+    "image": "/reference/style-034.webp",
+    "category": "真人"
+  },
+  {
+    "name": "恐怖电影风格",
+    "image": "/reference/style-035.webp",
+    "category": "真人"
+  },
+  {
+    "name": "复古电影摄影风格",
+    "image": "/reference/style-036.webp",
+    "category": "真人"
+  },
+  {
+    "name": "美式复古怪异影视风格",
+    "image": "/reference/style-037.webp",
+    "category": "真人"
+  },
+  {
+    "name": "荒诞高调白色电影风格",
+    "image": "/reference/style-038.webp",
+    "category": "真人"
+  },
+  {
+    "name": "蓝橙色调影视风格",
+    "image": "/reference/style-039.webp",
+    "category": "真人"
+  },
+  {
+    "name": "工业电影风格",
+    "image": "/reference/style-040.webp",
+    "category": "真人"
+  },
+  {
+    "name": "美式经济上行风格",
+    "image": "/reference/style-041.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D动画",
+    "image": "/reference/style-042.webp",
+    "category": "2D"
+  },
+  {
+    "name": "90年代香港片风格",
+    "image": "/reference/style-043.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D电影",
+    "image": "/reference/style-044.webp",
+    "category": "2D"
+  },
+  {
+    "name": "科技感电影风格",
+    "image": "/reference/style-045.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D奇幻动画",
+    "image": "/reference/style-046.webp",
+    "category": "2D"
+  },
+  {
+    "name": "悬疑电影风格",
+    "image": "/reference/style-047.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D复古动画",
+    "image": "/reference/style-048.webp",
+    "category": "2D"
+  },
+  {
+    "name": "希腊神话电影风格",
+    "image": "/reference/style-049.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D热血动画",
+    "image": "/reference/style-050.webp",
+    "category": "2D"
+  },
+  {
+    "name": "美式复古影视风格",
+    "image": "/reference/style-051.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2DQ版",
+    "image": "/reference/style-052.webp",
+    "category": "2D"
+  },
+  {
+    "name": "黑白经典电影风格",
+    "image": "/reference/style-053.webp",
+    "category": "真人"
+  },
+  {
+    "name": "紫色色调电影风格",
+    "image": "/reference/style-054.webp",
+    "category": "真人"
+  },
+  {
+    "name": "2D美式动画",
+    "image": "/reference/style-055.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D吉卜力动画",
+    "image": "/reference/style-056.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D韩式动画",
+    "image": "/reference/style-057.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D美式漫画",
+    "image": "/reference/style-058.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D鸟山明",
+    "image": "/reference/style-059.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D哆小啦",
+    "image": "/reference/style-060.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D藤本木",
+    "image": "/reference/style-061.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D乔乔风",
+    "image": "/reference/style-062.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D日式侦探",
+    "image": "/reference/style-063.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D篮球高手",
+    "image": "/reference/style-064.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D手冢治虫",
+    "image": "/reference/style-065.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D灵怪都市",
+    "image": "/reference/style-066.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D死亡之神",
+    "image": "/reference/style-067.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D粗线条",
+    "image": "/reference/style-068.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D复古少女",
+    "image": "/reference/style-069.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D少女漫画",
+    "image": "/reference/style-070.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D诡异惊悚",
+    "image": "/reference/style-071.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D橡皮管动画",
+    "image": "/reference/style-072.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D像素",
+    "image": "/reference/style-073.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D工笔风",
+    "image": "/reference/style-074.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D水彩",
+    "image": "/reference/style-075.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D简笔画",
+    "image": "/reference/style-076.webp",
+    "category": "2D"
+  },
+  {
+    "name": "2D简单线条",
+    "image": "/reference/style-077.webp",
+    "category": "2D"
+  },
+  {
+    "name": "手办定格动画",
+    "image": "/reference/style-078.webp",
+    "category": "真人"
+  },
+  {
+    "name": "粘土定格动画",
+    "image": "/reference/style-079.webp",
+    "category": "真人"
+  },
+  {
+    "name": "积木定格动画",
+    "image": "/reference/style-080.webp",
+    "category": "真人"
+  },
+  {
+    "name": "毛绒定格动画",
+    "image": "/reference/style-081.webp",
+    "category": "真人"
+  },
+  {
+    "name": "真人电影",
+    "image": "/reference/style-082.webp",
+    "category": "真人"
+  },
+  {
+    "name": "真实光影（体积雾 HDRI）",
+    "image": "/reference/style-083.webp",
+    "category": "真人"
+  },
+  {
+    "name": "二次元概念艺术风格",
+    "image": "/reference/style-084.webp",
+    "category": "真人"
+  },
+  {
+    "name": "美国游戏概念艺术风格",
+    "image": "/reference/style-085.webp",
+    "category": "真人"
+  },
+  {
+    "name": "日系平涂插画风格",
+    "image": "/reference/style-086.webp",
+    "category": "真人"
+  },
+  {
+    "name": "插画蒸汽波风格",
+    "image": "/reference/style-087.webp",
+    "category": "真人"
+  },
+  {
+    "name": "赛博朋克数字插画风格",
+    "image": "/reference/style-088.webp",
+    "category": "真人"
+  },
+  {
+    "name": "游戏概念艺术风格",
+    "image": "/reference/style-089.webp",
+    "category": "真人"
+  },
+  {
+    "name": "达利风格",
+    "image": "/reference/style-090.webp",
+    "category": "真人"
+  },
+  {
+    "name": "黑白水墨风格",
+    "image": "/reference/style-091.webp",
+    "category": "真人"
+  },
+  {
+    "name": "美国漫画动画插画风格",
+    "image": "/reference/style-092.webp",
+    "category": "真人"
+  },
+  {
+    "name": "复古肌理迷幻插画风格",
+    "image": "/reference/style-093.webp",
+    "category": "真人"
+  },
+  {
+    "name": "儿童蜡笔手绘插画风格",
+    "image": "/reference/style-094.webp",
+    "category": "真人"
+  },
+  {
+    "name": "黑白二维漫画动画风格",
+    "image": "/reference/style-095.webp",
+    "category": "2D"
+  },
+  {
+    "name": "高质量2D热血漫风格",
+    "image": "/reference/style-096.webp",
+    "category": "2D"
+  },
+  {
+    "name": "大友克洋风格",
+    "image": "/reference/style-097.webp",
+    "category": "真人"
+  },
+  {
+    "name": "暗色调厚涂风格插画",
+    "image": "/reference/style-098.webp",
+    "category": "真人"
+  },
+  {
+    "name": "手冢治虫时代卡通画风",
+    "image": "/reference/style-099.webp",
+    "category": "真人"
+  },
+  {
+    "name": "上美画风",
+    "image": "/reference/style-100.webp",
+    "category": "真人"
+  },
+  {
+    "name": "二维卡通插画风格",
+    "image": "/reference/style-101.webp",
+    "category": "2D"
+  },
+  {
+    "name": "黑暗原画概念风格",
+    "image": "/reference/style-102.webp",
+    "category": "真人"
+  },
+  {
+    "name": "皮影戏插画风格",
+    "image": "/reference/style-103.webp",
+    "category": "真人"
+  },
+  {
+    "name": "美式黑暗插画风格",
+    "image": "/reference/style-104.webp",
+    "category": "真人"
+  },
+  {
+    "name": "黑暗奇幻插画风格",
+    "image": "/reference/style-105.webp",
+    "category": "真人"
+  },
+  {
+    "name": "暗黑漫画风格",
+    "image": "/reference/style-106.webp",
+    "category": "真人"
+  },
+  {
+    "name": "简洁插画风格",
+    "image": "/reference/style-107.webp",
+    "category": "真人"
+  },
+  {
+    "name": "复古半色调暗色调漫画风格",
+    "image": "/reference/style-108.webp",
+    "category": "真人"
+  },
+  {
+    "name": "东方水墨画风",
+    "image": "/reference/style-109.webp",
+    "category": "真人"
+  },
+  {
+    "name": "像素风",
+    "image": "/reference/style-110.webp",
+    "category": "真人"
+  },
+  {
+    "name": "高品质动画渲染风格",
+    "image": "/reference/style-111.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D风格化渲染",
+    "image": "/reference/style-112.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D卡通微缩景观",
+    "image": "/reference/style-113.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D西方卡通风格的绘制",
+    "image": "/reference/style-114.webp",
+    "category": "3D"
+  },
+  {
+    "name": "欧美风格化3D渲染",
+    "image": "/reference/style-115.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D数字雕刻风格",
+    "image": "/reference/style-116.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D美式卡通游戏美术",
+    "image": "/reference/style-117.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D盲盒涂装风",
+    "image": "/reference/style-118.webp",
+    "category": "3D"
+  },
+  {
+    "name": "动漫三渲二风格",
+    "image": "/reference/style-119.webp",
+    "category": "3D"
+  },
+  {
+    "name": "超现实3D渲染风格",
+    "image": "/reference/style-120.webp",
+    "category": "3D"
+  },
+  {
+    "name": "UE5写实渲染",
+    "image": "/reference/style-121.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D卡通渲染风格",
+    "image": "/reference/style-122.webp",
+    "category": "3D"
+  },
+  {
+    "name": "美国卡通3D渲染风格",
+    "image": "/reference/style-123.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D厚涂风格",
+    "image": "/reference/style-124.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D真实感PBR渲染风格",
+    "image": "/reference/style-125.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D游戏渲染风格",
+    "image": "/reference/style-126.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D人物简约卡通风",
+    "image": "/reference/style-127.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D卡通动画风格",
+    "image": "/reference/style-128.webp",
+    "category": "3D"
+  },
+  {
+    "name": "复古Y2K奇幻风格",
+    "image": "/reference/style-129.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D魔幻角色扮演游戏",
+    "image": "/reference/style-130.webp",
+    "category": "3D"
+  },
+  {
+    "name": "粘土动画风格",
+    "image": "/reference/style-131.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D加强版卡通渲染风格",
+    "image": "/reference/style-132.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D光泽乳胶渲染风格",
+    "image": "/reference/style-133.webp",
+    "category": "3D"
+  },
+  {
+    "name": "3D果冻状塑料风格",
+    "image": "/reference/style-134.webp",
+    "category": "3D"
+  },
+  {
+    "name": "定格动画风格",
+    "image": "/reference/style-135.webp",
+    "category": "真人"
+  },
+  {
+    "name": "3D西方卡通风格",
+    "image": "/reference/style-136.webp",
+    "category": "3D"
+  },
+  {
+    "name": "高清3D真实渲染风格",
+    "image": "/reference/style-137.webp",
+    "category": "3D"
+  }
+]

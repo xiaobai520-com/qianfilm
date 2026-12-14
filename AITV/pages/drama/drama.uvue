@@ -1,0 +1,17 @@
+<template>
+	<DramaBrowser v-if="authorized" :active="visible" @back="back" />
+</template>
+
+<script setup lang="uts">
+	import DramaBrowser from '@/components/DramaBrowser.uvue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+
+	const visible = ref(false)
+	const authorized = usePageSession(() => {
+		visible.value = true
+		setSystemBar(appState.dark)
+	})
+	onHide(() => { visible.value = false })
+	function back() : void { uni.navigateBack() }
+</script>

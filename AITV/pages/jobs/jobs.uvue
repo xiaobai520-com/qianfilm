@@ -1,0 +1,898 @@
+<template>
+	<!-- 任务中心：对齐网页端 JobsView 的核心信息
+	     网页端是一张表格（任务 / 项目 / 状态 / 创建时间 + 操作）；
+	     小程序没有横向空间放表格，改成「一张卡一条任务」：
+	       ① 顶部三格统计（运行与排队 / 已完成 / 失败或取消）
+	       ② 任务卡：任务名 + 状态 badge + 进度条 + 项目名 + 时间 + 操作
+	     数据全部来自 GET /jobs，没有任何演示兜底 —— 空就是空。 -->
+	<view v-if="authorized" class="screen jobs-dark" :class="appState.dark ? '' : 'theme-light'">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="jb-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="jb-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="jb-back-t">‹</text>
+			</view>
+			<text class="jb-nav-t">{{ tx.title }}</text>
+			<view class="jb-back-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false" @scrolltolower="loadMore">
+			<view class="jb-wrap" :style="{ paddingBottom: (tabGap + 28) + 'px' }">
+
+				<!-- 统计：三格。数字全部由 jobs 现算，不写死。 -->
+				<view class="jb-stats">
+					<view class="jb-stat">
+						<text class="jb-num">{{ runningCount }}</text>
+						<text class="jb-lbl">{{ tx.sRunning }}</text>
+					</view>
+					<view class="jb-vline"></view>
+					<view class="jb-stat">
+						<text class="jb-num jb-num-done">{{ doneCount }}</text>
+						<text class="jb-lbl">{{ tx.sDone }}</text>
+					</view>
+					<view class="jb-vline"></view>
+					<view class="jb-stat">
+						<text class="jb-num">{{ failedCount }}</text>
+						<text class="jb-lbl">{{ tx.sFailed }}</text>
+					</view>
+				</view>
+
+				<scroll-view class="jb-filters" :scroll-x="true" :show-scrollbar="false">
+					<view class="jb-filter-row">
+						<view v-for="(f, i) in jobFilterLabels" :key="'jf' + i"
+							class="jb-filter" :class="i === jobFilter ? 'jb-filter-on' : ''"
+							hover-class="hv-chip" :hover-stay-time="80" @click="jobFilter = i">
+							<text :class="i === jobFilter ? 'jb-filter-t-on' : 'jb-filter-t'">{{ f }}</text>
+						</view>
+					</view>
+				</scroll-view>
+
+				<!-- 空态 / 加载态 / 错误态，三者互斥 -->
+				<view v-if="loading && jobs.length === 0" class="jb-empty">
+					<text class="jb-empty-t">{{ tx.loading }}</text>
+				</view>
+				<view v-else-if="errText.length > 0 && jobs.length === 0" class="jb-empty">
+					<text class="jb-empty-t">{{ errText }}</text>
+				</view>
+				<view v-else-if="filteredJobs.length === 0" class="jb-empty">
+					<text class="jb-empty-t">{{ tx.empty }}</text>
+				</view>
+
+				<view v-for="j in filteredJobs" :key="j.id" class="jb-card">
+					<view class="jb-card-h">
+						<text class="jb-title">{{ kindName(j.kind) }}</text>
+						<view class="jb-badge" :class="badgeCls(j.status)"
+							hover-class="hv-pill" :hover-stay-time="80" @click="onStatusTap(j)">
+							<view class="jb-dot" :class="dotCls(j.status)"></view>
+							<text class="jb-badge-t" :class="badgeTextCls(j.status)">{{ statusText(j.status) }}</text>
+						</view>
+					</view>
+
+					<view class="jb-proj-row">
+						<image class="jb-proj-i" :src="appState.dark ? '/static/icons/layers-b2.png' : '/static/icons/layers-s.png'" />
+						<text class="jb-proj">{{ projectName(j) }}</text>
+					</view>
+
+					<view class="jb-foot">
+						<view class="jb-foot-l">
+							<text class="jb-time">{{ fmtTime(j.createdAt) }}</text>
+						</view>
+						<view class="jb-view" hover-class="hv-pill" :hover-stay-time="80" @click="openProject(j)">
+							<text class="jb-view-t">{{ tx.open }}</text>
+						</view>
+					</view>
+				</view>
+
+				<view v-if="jobs.length > 0 && hasMore" class="jb-more" hover-class="hv-pill" :hover-stay-time="80"
+					@click="loadMore">
+					<text class="jb-more-t">{{ loading ? tx.loading : tx.more }}</text>
+				</view>
+			</view>
+		</scroll-view>
+
+		<JobQuoteDialog v-if="quotePrompt.page === 'pages/jobs/jobs'" />
+	</view>
+</template>
+
+<script setup lang="uts">
+	import JobQuoteDialog from '@/components/JobQuoteDialog.uvue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { jobStatusLabel } from '@/common/i18n.uts'
+	import * as jobApi from '@/api/job.uts'
+	import * as billingApi from '@/api/billing.uts'
+	import { confirmQuote, quotePrompt, resolveQuote } from '@/stores/job.uts'
+	import * as projectStore from '@/stores/project.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+	import type { JobInfo } from '@/common/api.uts'
+	import { errorMessage } from '@/common/http.uts'
+
+	const isEn = computed(() : boolean => appState.lang === 'en')
+	let pageVisible = false
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+
+	// ---------------- 文案 ----------------
+	type Tx = {
+		title : string
+		sRunning : string
+		sDone : string
+		sFailed : string
+		loading : string
+		empty : string
+		cancel : string
+		retry : string
+		open : string
+		more : string
+	}
+
+	const ZH : Tx = {
+		title: '任务中心', sRunning: '运行与排队', sDone: '已完成', sFailed: '失败或取消',
+		loading: '加载中…',
+		empty: '还没有任务记录。在工作台里生成大纲、分镜或视频后，任务会留在这里。',
+		cancel: '取消', retry: '重试', open: '查看', more: '加载更多'
+	}
+	const EN : Tx = {
+		title: 'Task center', sRunning: 'Running & queued', sDone: 'Completed', sFailed: 'Failed / cancelled',
+		loading: 'Loading…',
+		empty: 'No tasks yet. Jobs you start in the workspace show up here.',
+		cancel: 'Cancel', retry: 'Retry', open: 'View', more: 'Load more'
+	}
+
+	const tx = computed(() : Tx => isEn.value ? EN : ZH)
+
+	// ---------------- 任务名 / 状态名 ----------------
+	// 与网页端 utils/format.ts::jobNames / statusNames 同一套中文文案。
+	function kindName(kind : string) : string {
+		const zh : boolean = !isEn.value
+		if (kind === 'outline') { return zh ? '生成故事大纲' : 'Story outline' }
+		if (kind === 'shots') { return zh ? '生成分镜' : 'Storyboard' }
+		if (kind === 'shot-layout') { return zh ? '重排分镜' : 'Arrange storyboard' }
+		if (kind === 'assets') { return zh ? '识别本集资产' : 'Detect assets' }
+		if (kind === 'image') { return zh ? '生成形象图' : 'Asset image' }
+		if (kind === 'shot-image') { return zh ? '生成分镜图' : 'Storyboard image' }
+		if (kind === 'shot-links') { return zh ? '识别镜头资产' : 'Link shot assets' }
+		if (kind === 'video') { return zh ? '生成分段视频' : 'Segment video' }
+		if (kind === 'batch') { return zh ? '批量生成' : 'Batch' }
+		if (kind === 'render') { return zh ? '合成成片' : 'Render' }
+		if (kind === 'speech') { return zh ? 'AI 配音生成' : 'Voice-over' }
+		if (kind === 'rewrite') { return zh ? 'AI 剧本建议' : 'Script revision' }
+		if (kind === 'subtitle-align') { return zh ? '识别人声字幕' : 'Subtitle align' }
+		if (kind === 'summary') { return zh ? '提炼故事概要' : 'Summary' }
+		if (kind === 'canvas-node') { return zh ? '画布生成任务' : 'Canvas task' }
+		return zh ? '生成任务' : 'Generation task'
+	}
+
+	// 状态色：运行中=金、完成=绿、失败/取消=红。
+	function badgeCls(s : string) : string {
+		if (s === 'completed') { return 'jb-b-done' }
+		if (s === 'failed' || s === 'cancelled') { return 'jb-b-bad' }
+		return 'jb-b-run'
+	}
+
+	function badgeTextCls(s : string) : string {
+		if (s === 'completed') { return 'jb-t-done' }
+		if (s === 'failed' || s === 'cancelled') { return 'jb-t-bad' }
+		return 'jb-t-run'
+	}
+
+	function dotCls(s : string) : string {
+		if (s === 'completed') { return 'jb-d-done' }
+		if (s === 'failed' || s === 'cancelled') { return 'jb-d-bad' }
+		return 'jb-d-run'
+	}
+
+	function statusText(s : string) : string {
+		if (!isEn.value) { return jobStatusLabel(s) }
+		if (s === 'queued') { return 'Queued' }
+		if (s === 'running') { return 'Running' }
+		if (s === 'completed') { return 'Completed' }
+		if (s === 'failed') { return 'Failed' }
+		if (s === 'cancelled') { return 'Cancelled' }
+		return 'Unknown'
+	}
+
+	// 时间：后端给 RFC3339（"2026-11-24T10:10:54+08:00"）。
+	// 小程序不需要完整日期格式，取 "MM-DD HH:mm" 就够分辨「刚才 / 昨天」。
+	function fmtTime(s : string) : string {
+		if (s.length < 16) { return s }
+		const mon : string = s.substring(5, 7)
+		const day : string = s.substring(8, 10)
+		const hh : string = s.substring(11, 13)
+		const mm : string = s.substring(14, 16)
+		return mon + '-' + day + ' ' + hh + ':' + mm
+	}
+
+	function projectName(j : JobInfo) : string {
+		if (j.library) { return isEn.value ? 'Global library' : '全局资产库' }
+		const id : string = j.projectId
+		if (id.length === 0) { return isEn.value ? 'Global library' : '全局资产库' }
+		const list = projectStore.projectState.list
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].id === id) { return list[i].title }
+		}
+		return id.length > 10 ? (id.substring(0, 10) + '…') : id
+	}
+
+	// ---------------- 数据 ----------------
+	// ⚠️ 不要写 `ref<JobInfo[]>(... as JobInfo[])`：uvue 的 SFC 编译器把 `<` 当 JSX，
+	// 会报 `Unexpected token`（224:26）。泛型只能落在左侧的类型标注上。
+	const jobs : Ref<JobInfo[]> = ref([] as JobInfo[])
+	const loading = ref(false)
+	const hasMore = ref(false)
+	const errText = ref('')
+	const total = ref(0)
+	const jobFilter = ref(0)
+	const allCount = computed(() : number => total.value > 0 ? total.value : jobs.value.length)
+	const jobFilterLabels = computed(() : string[] => {
+		const all : number = allCount.value
+		const run : number = runningCount.value
+		const done : number = doneCount.value
+		const bad : number = failedCount.value
+		if (isEn.value) {
+			return ['All ' + all, 'Active ' + run, 'Done ' + done, 'Failed ' + bad]
+		}
+		return ['全部 ' + all, '进行中 ' + run, '已完成 ' + done, '失败 ' + bad]
+	})
+	const filteredJobs = computed(() : JobInfo[] => {
+		const f : number = jobFilter.value
+		if (f === 0) { return jobs.value }
+		const out : JobInfo[] = []
+		for (let i = 0; i < jobs.value.length; i++) {
+			const s : string = jobs.value[i].status
+			if (f === 1 && (s === 'running' || s === 'queued')) { out.push(jobs.value[i]) }
+			if (f === 2 && s === 'completed') { out.push(jobs.value[i]) }
+			if (f === 3 && (s === 'failed' || s === 'cancelled')) { out.push(jobs.value[i]) }
+		}
+		return out
+	})
+
+	const PAGE : number = 20
+	let offset : number = 0
+	let offEvents : (() => void) | null = null
+
+	function upsertJob(job : JobInfo) : void {
+		const list : JobInfo[] = jobs.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].id === job.id) {
+				list[i] = job
+				jobs.value = list.slice()
+				return
+			}
+		}
+		jobs.value = [job].concat(list)
+	}
+
+	function mergePage(page : jobApi.JobPage) : JobInfo[] {
+		const out : JobInfo[] = []
+		for (let i = 0; i < page.active.length; i++) { out.push(page.active[i]) }
+		for (let i = 0; i < page.jobs.length; i++) {
+			let seen = false
+			for (let k = 0; k < out.length; k++) {
+				if (out[k].id === page.jobs[i].id) { seen = true; break }
+			}
+			if (!seen) { out.push(page.jobs[i]) }
+		}
+		return out
+	}
+
+	const runningCount = computed(() : number => {
+		let n : number = 0
+		for (let i = 0; i < jobs.value.length; i++) {
+			const s : string = jobs.value[i].status
+			if (s === 'running' || s === 'queued') { n++ }
+		}
+		return n
+	})
+
+	const doneCount = computed(() : number => {
+		let n : number = 0
+		for (let i = 0; i < jobs.value.length; i++) {
+			if (jobs.value[i].status === 'completed') { n++ }
+		}
+		return n
+	})
+
+	const failedCount = computed(() : number => {
+		let n : number = 0
+		for (let i = 0; i < jobs.value.length; i++) {
+			const s : string = jobs.value[i].status
+			if (s === 'failed' || s === 'cancelled') { n++ }
+		}
+		return n
+	})
+
+	function reload() : void {
+		if (loading.value) { return }
+		offset = 0
+		errText.value = ''
+		loading.value = true
+		// projectId 传空 = 全部项目的任务（后端 GET /jobs 不带 project 就是全量）
+		jobApi.listJobs('', PAGE, 0).then((page : jobApi.JobPage) => {
+			loading.value = false
+			jobs.value = mergePage(page)
+			total.value = page.total
+			hasMore.value = page.hasMore
+			offset = page.jobs.length
+			return
+		}).catch((e : any) => {
+			loading.value = false
+			errText.value = errorMessage(e)
+			return
+		})
+	}
+
+	function loadMore() : void {
+		if (loading.value || !hasMore.value) { return }
+		loading.value = true
+		jobApi.listJobs('', PAGE, offset).then((page : jobApi.JobPage) => {
+			loading.value = false
+			jobs.value = jobs.value.concat(page.jobs)
+			hasMore.value = page.hasMore
+			offset = offset + page.jobs.length
+			return
+		}).catch((e : any) => {
+			loading.value = false
+			errText.value = errorMessage(e)
+			return
+		})
+	}
+
+	function toast(msg : string) : void {
+		uni.showToast({ title: msg, icon: 'none', duration: 2000 })
+	}
+
+	function doCancel(j : JobInfo) : void {
+		jobApi.cancelJob(j.id).then((_r) => {
+			reload()
+			return
+		}).catch((e : any) => {
+			toast(errorMessage(e))
+			return
+		})
+	}
+
+	function doRetry(j : JobInfo) : void {
+		if (!pageVisible) { return }
+		const pages = getCurrentPages()
+		const origin = pages.length > 0 ? pages[pages.length - 1] : null
+		billingApi.quoteRetry(j.id).then((quote) => {
+			const current = getCurrentPages()
+			if (!pageVisible || origin == null || current.length === 0 || current[current.length - 1] !== origin) { return }
+			const confirmed = quote.required ? confirmQuote(quote.total, quote.items) : Promise.resolve(true)
+			return confirmed.then((ok) => {
+				if (!ok) { return }
+				return jobApi.retryJob(j.id, quote.hash).then((_result) => { reload() })
+			})
+		}).catch((e : any) => {
+			toast(errorMessage(e))
+			return
+		})
+	}
+
+	function showJobError(j : JobInfo) : void {
+		if (j.error.length === 0) { return }
+		uni.showModal({
+			title: statusText(j.status),
+			content: j.error,
+			showCancel: false,
+			confirmText: isEn.value ? 'OK' : '知道了'
+		})
+	}
+
+	/** 状态徽章点开：运行中可取消，失败可重试；卡片本身保持参考稿的干净布局。 */
+	function onStatusTap(j : JobInfo) : void {
+		const s : string = j.status
+		if (s === 'running' || s === 'queued') {
+			uni.showActionSheet({
+				itemList: [isEn.value ? 'Cancel task' : '取消任务'],
+				success: (res) => {
+					if (res.tapIndex === 0) { doCancel(j) }
+				}
+			})
+			return
+		}
+		if (s === 'failed' || s === 'cancelled') {
+			const items : string[] = [isEn.value ? 'Retry' : '重试']
+			if (j.error.length > 0) { items.push(isEn.value ? 'View error' : '查看失败原因') }
+			uni.showActionSheet({
+				itemList: items,
+				success: (res) => {
+					if (res.tapIndex === 0) {
+						doRetry(j)
+						return
+					}
+					showJobError(j)
+				}
+			})
+			return
+		}
+		showJobError(j)
+	}
+
+	function openProject(j : JobInfo) : void {
+		if (j.library) {
+			uni.reLaunch({
+				url: '/pages/index/index?tab=2&asset=' + encodeURIComponent(j.projectId)
+			})
+			return
+		}
+		if (j.projectId.length === 0) {
+			toast(isEn.value ? 'This job has no project' : '任务没有关联项目')
+			return
+		}
+		uni.navigateTo({
+			url: '/pages/storyboard/storyboard?project=' + encodeURIComponent(j.projectId)
+		})
+	}
+
+	function back() : void {
+		uni.navigateBack({ delta: 1 })
+	}
+
+	const authorized = usePageSession(() => {
+		setSystemBar(appState.dark)
+		// 项目名要能显示出来，先把项目列表拉到内存（没拉过才拉）
+		if (!projectStore.projectState.loaded) {
+			projectStore.loadList('', '')
+		}
+		if (offEvents == null) {
+			offEvents = jobApi.onJobEvent((job : JobInfo) => { upsertJob(job) })
+		}
+		reload()
+	})
+
+	function dismissQuote() : void {
+		pageVisible = false
+		if (quotePrompt.page === 'pages/jobs/jobs') { resolveQuote(false) }
+	}
+
+	onShow(() => { pageVisible = true })
+	onHide(dismissQuote)
+	onUnload(() => {
+		dismissQuote()
+		if (offEvents != null) {
+			offEvents!()
+			offEvents = null
+		}
+	})
+</script>
+
+<style>
+	.screen {
+		flex: 1;
+	}
+
+	.sb {
+		width: 100%;
+	}
+
+	.nav {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+
+	.nbtn {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.nbtn-i {
+		width: 16px;
+		height: 16px;
+	}
+
+	.nt {
+		font-size: 16px;
+		font-weight: bold;
+	}
+
+	.pane {
+		flex: 1;
+		height: 0;
+	}
+
+	.wrap {
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 6px;
+	}
+
+	.stats {
+		height: 68px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		margin-bottom: 14px;
+	}
+
+	.stat {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.statv {
+		font-size: 19px;
+		font-weight: bold;
+	}
+
+	.statl {
+		font-size: 10px;
+		margin-top: 4px;
+	}
+
+	.empty {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 22px 18px;
+	}
+
+	.empty-s {
+		font-size: 12px;
+		line-height: 19px;
+		white-space: normal;
+	}
+
+	.jcard {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 14px;
+		margin-bottom: 10px;
+	}
+
+	.jhead {
+		flex-direction: row;
+		align-items: flex-start;
+		justify-content: space-between;
+	}
+
+	.jhead-l {
+		flex: 1;
+	}
+
+	.jtitle {
+		font-size: 13.5px;
+		font-weight: bold;
+	}
+
+	.jproj {
+		font-size: 10.5px;
+		margin-top: 4px;
+		max-lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.jbadge {
+		height: 22px;
+		padding-left: 9px;
+		padding-right: 9px;
+		border-radius: 11px;
+		align-items: center;
+		justify-content: center;
+		margin-left: 10px;
+	}
+
+	.jb-run {
+		background-color: rgba(63, 111, 112, 0.14);
+	}
+
+	.jb-queue {
+		background-color: rgba(120, 132, 160, 0.14);
+	}
+
+	.jb-done {
+		background-color: rgba(24, 160, 96, 0.14);
+	}
+
+	.jb-bad {
+		background-color: rgba(214, 62, 62, 0.14);
+	}
+
+	.jbadge-t {
+		font-size: 10px;
+		font-weight: bold;
+	}
+
+	.jbadge-t-run {
+		color: #2F6F73;
+	}
+
+	.jbadge-t-done {
+		color: #18A060;
+	}
+
+	.jbadge-t-bad {
+		color: #D63E3E;
+	}
+
+	.jtrack {
+		height: 4px;
+		border-radius: 2px;
+		margin-top: 12px;
+		overflow: hidden;
+	}
+
+	.jfill {
+		height: 4px;
+		border-radius: 2px;
+		background-color: #2B5BEA;
+		background-image: linear-gradient(118deg, #3E7BFF 0%, #2E6BFF 50%, #2FD0F2 100%);
+	}
+
+	.jfoot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 12px;
+	}
+
+	.jtime {
+		font-size: 10px;
+	}
+
+	.jacts {
+		flex-direction: row;
+	}
+
+	.jact {
+		height: 26px;
+		padding-left: 12px;
+		padding-right: 12px;
+		border-radius: 13px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+		margin-left: 8px;
+	}
+
+	.jact-t {
+		font-size: 10.5px;
+	}
+
+	.jerr {
+		font-size: 10px;
+		margin-top: 8px;
+		line-height: 15px;
+		white-space: normal;
+	}
+
+	.more {
+		height: 42px;
+		align-items: center;
+		justify-content: center;
+		margin-top: 4px;
+	}
+
+	.more-t {
+		font-size: 11.5px;
+	}
+
+	.screen { background-color: #D7DFEB; }
+	.screen.th-d-screen { background-color: #101923; }
+	.nav { height: 58px; padding-left: 20px; }
+	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.nt { font-size: 18px; }
+	.wrap { padding: 12px 20px 24px; }
+	.stats { height: 82px; margin: 6px 0 16px; border-radius: 17px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.statv { font-size: 23px; }
+	.statl { font-size: 11px; margin-top: 5px; }
+	.jcard { border-radius: 17px; padding: 16px; margin-bottom: 12px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.jtitle { font-size: 15px; }
+	.jproj { font-size: 12px; margin-top: 5px; }
+	.jbadge { min-height: 28px; height: 28px; border-radius: 14px; padding-left: 11px; padding-right: 11px; }
+	.jbadge-t { font-size: 11px; }
+	.jtrack { height: 6px; border-radius: 3px; margin-top: 14px; }
+	.jfill { height: 6px; background-color: #6F9AAB; background-image: linear-gradient(100deg, #88B6C0, #5F879C); }
+	.jfoot { margin-top: 14px; }
+	.jtime { font-size: 11px; }
+	.jact { min-height: 36px; height: 36px; border-radius: 12px; }
+	.jact-t { font-size: 12px; }
+	.jerr { font-size: 12px; line-height: 18px; }
+	.job-filters { height: 44px; margin-bottom: 13px; white-space: nowrap; }
+	.job-filter-row { display: inline-flex; flex-direction: row; align-items: center; height: 44px; }
+	.job-filter { min-height: 40px; height: 40px; padding: 0 16px; margin-right: 8px; border-radius: 10px; align-items: center; justify-content: center; background-color: rgba(16,20,32,0.045); border-width: 1px; border-style: solid; border-color: transparent; }
+	.job-filter-on { background-color: #B9DAD9; border-color: #8EAEB5; }
+	.job-filter-t { font-size: 12px; }
+	.job-filter-t-on { color: #102127; font-size: 12px; font-weight: 700; }
+	.th-d-screen .job-filter { background-color: #1D2B36; }
+	.th-d-screen .job-filter-on { background-color: #29434B; border-color: #8FBAB9; }
+	.th-d-screen .job-filter-t-on { color: #B9DAD9; }
+
+	/* ==================== 任务中心（参考稿版式） ==================== */
+	.jobs-dark { background-color: #0A0A0A !important; background-image: none !important; }
+
+	.jb-nav {
+		height: 56px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+	.jb-back {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.jb-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.jb-back-ph { width: 34px; height: 34px; }
+	.jb-nav-t { color: #F5F5F5; font-size: 15px; line-height: 20px; font-weight: 600; }
+
+	.jb-wrap { padding-left: 16px; padding-right: 16px; padding-top: 2px; }
+
+	.jb-stats {
+		height: 82px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.jb-stat { flex: 1; align-items: center; justify-content: center; }
+	.jb-num { color: #FFFFFF; font-size: 24px; line-height: 30px; font-weight: 700; }
+	.jb-num-done { color: #3FBF7F; }
+	.jb-lbl { margin-top: 2px; color: #7A7A7A; font-size: 9px; line-height: 12px; }
+	.jb-vline { width: 1px; height: 34px; background-color: #2A2A2A; }
+
+	.jb-filters { height: 34px; margin-top: 8px; margin-bottom: 10px; white-space: nowrap; }
+	.jb-filter-row { display: inline-flex; flex-direction: row; align-items: center; height: 34px; }
+	.jb-filter {
+		height: 30px;
+		margin-right: 8px;
+		padding-left: 12px;
+		padding-right: 12px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.jb-filter-on { background-color: #F5F5F5; border-color: #F5F5F5; }
+	.jb-filter-t { color: #B8B8B8; font-size: 10px; line-height: 14px; }
+	.jb-filter-t-on { color: #0A0A0A; font-size: 10px; line-height: 14px; font-weight: 600; }
+
+	.jb-card {
+		padding: 11px 14px;
+		margin-bottom: 10px;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.jb-card-h { flex-direction: row; align-items: flex-start; justify-content: space-between; }
+	.jb-title {
+		flex: 1;
+		min-width: 0;
+		color: #F5F5F5;
+		font-size: 13px;
+		line-height: 17px;
+		font-weight: 600;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.jb-badge {
+		height: 20px;
+		margin-left: 8px;
+		padding-left: 8px;
+		padding-right: 8px;
+		border-radius: 10px;
+		flex-direction: row;
+		align-items: center;
+	}
+	.jb-b-done { background-color: rgba(63, 191, 127, 0.10); }
+	.jb-b-run { background-color: rgba(243, 200, 75, 0.10); }
+	.jb-b-bad { background-color: rgba(214, 62, 62, 0.12); }
+	.jb-dot { width: 5px; height: 5px; margin-right: 5px; border-radius: 3px; }
+	.jb-d-done { background-color: #3FBF7F; }
+	.jb-d-run { background-color: #F3C84B; }
+	.jb-d-bad { background-color: #E05A5A; }
+	.jb-badge-t { font-size: 9px; line-height: 12px; }
+	.jb-t-done { color: #3FBF7F; }
+	.jb-t-run { color: #F3C84B; }
+	.jb-t-bad { color: #E05A5A; }
+
+	.jb-proj-row { margin-top: 7px; flex-direction: row; align-items: center; }
+	.jb-proj-i { width: 11px; height: 11px; margin-right: 6px; opacity: 0.45; }
+	.jb-proj {
+		flex: 1;
+		min-width: 0;
+		color: #8A8A8A;
+		font-size: 9.5px;
+		line-height: 12px;
+		lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.jb-foot { margin-top: 7px; flex-direction: row; align-items: center; justify-content: space-between; }
+	.jb-foot-l { flex: 1; flex-direction: row; align-items: center; }
+	.jb-time { color: #6F6F6F; font-size: 9px; line-height: 12px; }
+	.jb-link { margin-left: 10px; color: #B8B8B8; font-size: 9px; line-height: 12px; }
+	.jb-link-gold { color: #D9B25C; }
+	.jb-view {
+		width: 50px;
+		height: 24px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #3A3A3A;
+		background-color: #1A1A1A;
+		align-items: center;
+		justify-content: center;
+	}
+	.jb-view-t { color: #B8B8B8; font-size: 9.5px; line-height: 13px; }
+
+	.jb-empty {
+		padding: 22px 16px;
+		border-radius: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.jb-empty-t { color: #8A8A8A; font-size: 12px; line-height: 19px; text-align: center; white-space: normal; }
+	.jb-more { height: 42px; align-items: center; justify-content: center; margin-top: 4px; }
+	.jb-more-t { color: #8A8A8A; font-size: 11.5px; }
+
+	/* ==================== 亮色主题：白底 ==================== */
+	.theme-light.jobs-dark { background-color: #FFFFFF !important; }
+	.theme-light .jb-nav { background-color: #FFFFFF; }
+	.theme-light .jb-back { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .jb-back-t { color: #111111; }
+	.theme-light .jb-nav-t { color: #111111; }
+
+	.theme-light .jb-stats { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .jb-num { color: #111111; }
+	.theme-light .jb-lbl { color: #666666; }
+	.theme-light .jb-vline { background-color: #F0F0F0; }
+
+	.theme-light .jb-filter { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .jb-filter-on { background-color: #111111; border-color: #111111; }
+	.theme-light .jb-filter-t { color: #666666; }
+	.theme-light .jb-filter-t-on { color: #FFFFFF; }
+
+	.theme-light .jb-card { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .jb-title { color: #111111; }
+	.theme-light .jb-proj { color: #666666; }
+	.theme-light .jb-time { color: #999999; }
+	.theme-light .jb-link { color: #666666; }
+	.theme-light .jb-link-gold { color: #A8791F; }
+	.theme-light .jb-view { background-color: #F5F5F5; border-color: #E8E8E8; }
+	.theme-light .jb-view-t { color: #222222; }
+	.theme-light .jb-b-done { background-color: rgba(47, 145, 95, 0.10); }
+	.theme-light .jb-b-run { background-color: rgba(168, 121, 31, 0.10); }
+	.theme-light .jb-b-bad { background-color: rgba(194, 75, 75, 0.10); }
+	.theme-light .jb-t-run { color: #A8791F; }
+
+	.theme-light .jb-empty { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .jb-empty-t { color: #666666; }
+	.theme-light .jb-more-t { color: #666666; }
+</style>

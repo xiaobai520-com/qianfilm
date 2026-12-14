@@ -1,0 +1,3176 @@
+/* ==========================================================================
+   QianFilm 覆盖层（styles/index.ts 里最后引入）
+   --------------------------------------------------------------------------
+   原版样式文件（styles/original/*.css）按「设计稿」对待，不改里面的规则；
+   这里做五件事：
+     1. 全站字族换成思源黑体 SourceHanSansCN-Normal；
+     2. 顶部导航重新排版：品牌 → 主导航 → 右侧操作区，控件统一 34px 高，
+        原生 select 换成 details 弹层与分段控件；
+     3. 首页标题改为纯文字排版（不再用字标图片）；
+     4. 项目中心配色与首页统一，并加轻量动效；
+     5. 资产中心重排版（统计条 / 独立搜索行 / 卡片网格），同一套冷蓝语言。
+   选择器都带 .tago-nav / .home-creation / .tago-projects / .tago-assets 前缀，
+   避免影响登录页、弹窗里的同名类。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   0. AssetCard 操作区分层容器的默认行为
+   --------------------------------------------------------------------------
+   AssetCard.vue 把 .actions 拆成 .actions-primary / .actions-secondary 两层，
+   目的是让资产中心的卡片能排成「主操作 / 元操作」两行。
+   但同一个组件也被工作台 stage-2 和资产库弹窗复用，那两处必须保持原版的
+   单行铺排（原版快照一比一）。所以这两个容器默认 display:contents ——
+   等于「不存在」，里面的按钮仍然直接参与 .actions 的 flex 排布。
+   只有资产中心（.tago-assets）把它们真正变成盒子（见第 10 节）。
+   -------------------------------------------------------------------------- */
+.asset-card .actions-primary,
+.asset-card .actions-secondary {
+  display: contents;
+}
+
+.billing-qr .payment-countdown,
+.billing-page td [role='timer'] {
+  color: #d8ad4a;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------------------
+   1. 全站字族换成思源黑体 SourceHanSansCN-Normal（2026-11-11 客户指定）
+   --------------------------------------------------------------------------
+   原本 :root 是 Inter + 系统中文回退，拉丁字形好但中文靠系统字体、跨机器不一致。
+   现在统一到打包进项目的思源黑体（brand-font.css 注册），汉字与拉丁都齐，
+   全端观感一致。只有 Normal(400) 一个字重，600/700 由浏览器合成加粗 ——
+   中文合成加粗的效果完全可以接受，且省掉 900KB×3 的字体体积。
+   注意：:root 是 html、body 有自己的 font-family，两处都要覆盖，否则 body 会顶掉。
+   -------------------------------------------------------------------------- */
+:root,
+body,
+#app {
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'Noto Sans SC', 'PingFang SC',
+    'Microsoft YaHei', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 等宽场景（剧本编辑器、时间码、诊断日志）保持等宽，不能被上面覆盖 */
+.editor,
+.editor.script,
+textarea.editor,
+code,
+pre,
+.mono,
+[class*='mono' i] {
+  font-family: 'SourceHanSansCN', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+/* --------------------------------------------------------------------------
+   1. 导航外壳
+   -------------------------------------------------------------------------- */
+.tago-nav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 64px;
+  padding: 0 clamp(16px, 2vw, 28px);
+  background:
+    radial-gradient(120% 240% at 8% -80%, rgba(96, 165, 250, 0.16), transparent 62%),
+    linear-gradient(180deg, rgba(10, 14, 22, 0.94), rgba(8, 11, 17, 0.8));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.9);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(165%);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+/* 品牌：原字标是 665×120 的白字透明图，之前被压成 150×34 的 cover 框，
+   Q 的左半边被裁掉才出现「ianFilm」。这里按原始比例 contain，图像不换。 */
+.tago-nav .tago-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 2px;
+}
+.tago-nav .tago-brand > img {
+  width: auto;
+  height: 30px;
+  max-width: none;
+  object-fit: contain;
+  object-position: 50% 50%;
+  border-radius: 0;
+  background: transparent;
+  filter: none;
+  mix-blend-mode: normal;
+  transition: filter 0.25s ease, transform 0.25s ease;
+}
+.tago-nav .tago-brand:hover > img {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+.tago-nav .tago-brand > strong {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   2. 主导航：紧贴品牌，左侧成组；不再是撑满全宽、间距飘忽的散点
+   -------------------------------------------------------------------------- */
+.tago-nav .tago-main-links {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: visible;
+}
+.tago-nav .tago-main-links > a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  width: auto;
+  max-width: none;
+  padding: 0 13px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: none;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: #96a4b9;
+  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+.tago-nav .tago-main-links > a:hover {
+  color: #f2f7ff;
+  background: rgba(255, 255, 255, 0.055);
+}
+.tago-nav .tago-main-links > a.active {
+  color: #f4f8ff;
+  background: linear-gradient(180deg, rgba(96, 165, 250, 0.26), rgba(96, 165, 250, 0.1));
+  box-shadow:
+    inset 0 0 0 1px rgba(129, 183, 255, 0.38),
+    0 8px 20px -12px rgba(59, 130, 246, 0.8);
+}
+.tago-nav .tago-main-links > a.active::after {
+  display: none;
+}
+/* 只在窄屏出现的「购买积分」：桌面端必须彻底隐藏，别和右侧 CTA 重复 */
+.tago-nav .tago-main-links > a.membership-mobile-entry {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   3. 右侧操作区：34px 控件、8px 间距，视觉重量从右往左递减
+   -------------------------------------------------------------------------- */
+.tago-nav .tago-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* 「购买积分」CTA：保留暖金色，压成和其余控件同高的胶囊 */
+@media (min-width: 601px) {
+  .tago-nav .tago-account .membership-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0 15px;
+    border: 1px solid rgba(255, 232, 178, 0.45);
+    border-radius: 999px;
+    background: linear-gradient(135deg, #ffe7b3, #e9bf74);
+    color: #2a1d07;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.5),
+      0 8px 18px -12px rgba(233, 191, 116, 0.9);
+    transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.18s ease;
+  }
+  .tago-nav .tago-account .membership-entry:hover {
+    filter: brightness(1.05);
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 12px 22px -12px rgba(233, 191, 116, 0.95);
+  }
+  .tago-nav .tago-account .membership-entry .icon {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/* 语言/空间/账号三处 details 弹层的共同触发态 */
+.tago-nav .space-menu,
+.tago-nav .account-menu {
+  position: relative;
+  z-index: 45;
+  font-size: 12.5px;
+}
+.tago-nav .space-menu > summary,
+.tago-nav .account-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #c4cfdf;
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  list-style: none;
+  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+}
+.tago-nav details > summary::-webkit-details-marker {
+  display: none;
+}
+.tago-nav .space-menu > summary:hover,
+.tago-nav .account-menu > summary:hover,
+.tago-nav .space-menu[open] > summary,
+.tago-nav .account-menu[open] > summary {
+  color: #f2f7ff;
+  border-color: rgba(129, 183, 255, 0.45);
+  background: rgba(96, 165, 250, 0.12);
+}
+.tago-nav .space-menu > summary .icon,
+.tago-nav .account-menu > summary .icon {
+  width: 14px;
+  height: 14px;
+  opacity: 0.8;
+}
+.tago-nav .nav-caret {
+  width: 11px !important;
+  height: 11px !important;
+  opacity: 0.5 !important;
+  transition: transform 0.2s ease;
+}
+.tago-nav details[open] > summary .nav-caret {
+  transform: rotate(180deg);
+}
+.tago-nav .nav-menu-label {
+  display: block;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 账号按钮：头像 + 名字 */
+.tago-nav .account-menu > summary.account-trigger {
+  gap: 8px;
+  padding: 0 11px 0 4px;
+}
+.tago-nav .account-avatar {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #8dbcff, #3f6fbd);
+  color: #06101f;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+.tago-nav .account-menu[open] .account-avatar {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 0 0 3px rgba(96, 165, 250, 0.2);
+}
+/* 头像图片必须自己服从容器尺寸：只给 .account-avatar 定 26px 是不够的，
+   <img> 没有 width/height 时会按图片原始像素排版，一张 512×512 的肖像
+   直接把导航栏撑到几百像素高、把右侧按钮全挤走。
+   用百分比 + object-fit 让图片在 26px（导航）/ 36px（弹层头部）里都能铺满裁切，
+   未来改容器尺寸也不用再改这里。 */
+.tago-nav .account-avatar > img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+/* --------------------------------------------------------------------------
+   4. 语言分段控件 / 图标按钮
+   -------------------------------------------------------------------------- */
+.tago-nav .nav-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.tago-nav .nav-lang button {
+  width: 27px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: #8d9bb0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+.tago-nav .nav-lang button:hover {
+  color: #e7effc;
+}
+.tago-nav .nav-lang button.active {
+  background: rgba(96, 165, 250, 0.24);
+  color: #eef5ff;
+  box-shadow: inset 0 0 0 1px rgba(129, 183, 255, 0.4);
+}
+
+.tago-nav .nav-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: #9ba9bd;
+  cursor: pointer;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+}
+.tago-nav .nav-icon:hover {
+  color: #f2f7ff;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+.tago-nav .nav-icon .icon {
+  width: 16px;
+  height: 16px;
+}
+.tago-nav .nav-badge {
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ef5350;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 0 0 2px #0b0f16;
+}
+
+/* --------------------------------------------------------------------------
+   5. 弹层（工作空间 / 账号）
+   -------------------------------------------------------------------------- */.tago-nav .nav-pop {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  z-index: 60;
+  min-width: 232px;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 16px;
+  background: linear-gradient(180deg, #161d29, #0c1119);
+  box-shadow:
+    0 30px 70px -22px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  animation: nav-pop-in 0.16s ease-out;
+}
+.tago-nav .space-pop {
+  min-width: 224px;
+}
+@keyframes nav-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.tago-nav .nav-pop-title {
+  margin: 4px 8px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #74839a;
+}
+.tago-nav .nav-pop-item,
+.tago-nav .nav-pop-list a,
+.tago-nav .nav-pop-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: #c2ccdb;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.tago-nav .nav-pop-item > span,
+.tago-nav .nav-pop-list a > span {
+  flex: 1;
+  min-width: 0;
+}
+.tago-nav .nav-pop-item small {
+  color: #d9a579;
+}
+.tago-nav .nav-pop-item:hover,
+.tago-nav .nav-pop-list a:hover,
+.tago-nav .nav-pop-list button:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+.tago-nav .nav-pop-item.active {
+  color: #eaf3ff;
+  background: rgba(96, 165, 250, 0.14);
+}
+.tago-nav .nav-pop-item .icon,
+.tago-nav .nav-pop-list .icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+.tago-nav .nav-pop-check {
+  margin-left: auto;
+  opacity: 1;
+  color: #8dbdff;
+}
+
+.tago-nav .account-pop {
+  min-width: 250px;
+  padding: 8px;
+}
+.tago-nav .account-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 9px 12px;
+}
+.tago-nav .account-head .account-avatar {
+  width: 36px;
+  height: 36px;
+  font-size: 14px;
+}
+.tago-nav .account-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tago-nav .account-head-text strong {
+  overflow: hidden;
+  color: #eef4ff;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tago-nav .account-head-text small {
+  color: #7f8da1;
+  font-size: 10.5px;
+}
+.tago-nav .nav-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+/* 账号弹层里的语言行：移动端顶栏放不下时，仍能在这里切换 */
+.tago-nav .account-lang {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  color: #8d9bb0;
+  font-size: 11px;
+}
+.tago-nav .account-lang .nav-lang {
+  padding: 2px;
+}
+.tago-nav .nav-pop-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.22);
+  color: #a9ceff;
+  font-size: 10px;
+  line-height: 17px;
+}
+.tago-nav .account-logout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: #ef9aa1;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.tago-nav .account-logout:hover {
+  color: #ffc3c8;
+  background: rgba(239, 83, 80, 0.12);
+}
+.tago-nav .account-logout .icon {
+  width: 15px;
+  height: 15px;
+  opacity: 0.8;
+}
+.tago-nav .account-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 9px 9px 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  color: #6f7d92;
+  font-size: 10.5px;
+}
+
+/* --------------------------------------------------------------------------
+   6. 响应式：先收标签，再折成两行（品牌/操作一行，导航一行）
+   -------------------------------------------------------------------------- */
+@media (max-width: 1180px) {
+  .tago-nav {
+    gap: 14px;
+  }
+  .tago-nav .tago-main-links > a {
+    padding: 0 11px;
+  }
+  .tago-nav .nav-menu-label {
+    max-width: 84px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .tago-nav .account-name {
+    display: none;
+  }
+  .tago-nav .nav-tutorial {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  /* 原版在这一档会隐藏 .account-menu，重排后账号入口必须保留 */
+  .tago-nav .account-menu {
+    display: block;
+  }
+  .tago-nav .tago-main-links > a {
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+}
+
+/* 单行放不下（品牌 + 六个入口 + 右侧操作区）时折成两行：
+   第一行品牌与操作区，第二行可横向滚动的导航。
+   阈值定在 1260：1261 起中文单行仍然放得下，英文则走下面的 nav-en 紧凑档。 */
+@media (max-width: 1260px) {
+  .tago-nav {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'brand account'
+      'links links';
+    align-items: center;
+    height: auto;
+    min-height: 0;
+    row-gap: 2px;
+    padding: 8px 14px 0;
+    gap: 8px;
+  }
+  .tago-nav .tago-brand {
+    grid-area: brand;
+    height: 42px;
+  }
+  .tago-nav .tago-account {
+    grid-area: account;
+    gap: 6px;
+  }
+  .tago-nav .tago-main-links {
+    grid-area: links;
+    width: 100%;
+    margin-left: 0;
+    padding: 2px 0 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tago-nav .tago-main-links::-webkit-scrollbar {
+    display: none;
+  }
+  .tago-nav .tago-main-links > a {
+    height: 32px;
+  }
+  /* 这一档弹层挂在第一行，往下让出第二条导航行的高度，避免盖住链接 */
+  .tago-nav .nav-pop {
+    top: calc(100% + 54px);
+  }
+  /* 折成两行后横向空间充足，工作空间重新显示名字，避免只剩一个看不懂的图标 */
+  .tago-nav .space-menu > summary .nav-menu-label {
+    display: block;
+    max-width: 96px;
+  }
+}
+
+/* 平板上语言切换收进两行导航的第一行右侧，仍放不下时隐藏（账号弹层里仍有） */
+@media (max-width: 750px) {
+  .tago-nav .tago-account > .nav-lang {
+    display: none;
+  }
+}
+
+/* 英文标签更长：1261–1499 之间收掉「使用教程」图标和顶部语言切换
+   （两者都在账号弹层里保留了入口），同时缩小间距与字号，避免挤压购买积分。
+   中文在这一档用不着瘦身，仍然保持完整单行。 */
+@media (min-width: 1261px) and (max-width: 1499px) {
+  .tago-nav.nav-en {
+    gap: 18px;
+  }
+  .tago-nav.nav-en .tago-main-links {
+    gap: 0;
+  }
+  .tago-nav.nav-en .tago-main-links > a {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .tago-nav.nav-en .tago-account {
+    gap: 8px;
+  }
+  .tago-nav.nav-en .nav-tutorial {
+    display: none;
+  }
+  .tago-nav.nav-en .tago-account > .nav-lang {
+    display: none;
+  }
+}
+
+/* 1341 起英文也放得下顶部语言切换，重新显示（教程图标仍留在账号弹层） */
+@media (min-width: 1341px) and (max-width: 1499px) {
+  .tago-nav.nav-en .tago-account > .nav-lang {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 600px) {
+  .tago-nav {
+    padding: 6px 12px 0;
+    gap: 6px;
+  }
+  /* 手机端导航必须「换行铺开」，不能再靠横滑。
+     实测：8 个入口（购买积分 + 首页/项目中心/资产中心/小说库/短剧/创作模板/推广中心）
+     内容宽 517px，而 390px 屏的可视宽只有 366px —— 横滑 + 上面那条
+     `scrollbar-width: none` 的结果是「短剧、创作模板、推广中心」被裁在视口外，
+     既看不到也滑不到（用户根本不知道能滑）。加短剧入口后这条彻底不可接受：
+     手机上等于没有短剧模块。改为 flex-wrap 折成两行，全部可见。 */
+  .tago-nav .tago-main-links {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 6px;
+    padding: 2px 0 6px;
+    overflow-x: visible;
+  }
+  .tago-nav .tago-main-links > a {
+    height: 32px;
+    padding: 0 10px;
+  }
+  .tago-nav .tago-brand > img {
+    height: 25px;
+  }
+  .tago-nav .account-menu > summary.account-trigger {
+    padding: 0 9px 0 4px;
+  }
+  .tago-nav .nav-bell {
+    display: none;
+  }
+  .tago-nav .nav-pop {
+    min-width: 0;
+    width: min(86vw, 272px);
+    top: calc(100% + 50px);
+  }
+  .tago-nav .space-pop {
+    min-width: 0;
+    width: min(78vw, 236px);
+  }
+  /* 窄屏「购买积分」走主导航里的 membership-mobile-entry（原版行为） */
+  .tago-nav .tago-main-links > a.membership-mobile-entry {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    color: #f6d48d;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .tago-nav .tago-main-links > a.membership-mobile-entry:hover {
+    background: rgba(246, 212, 141, 0.12);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. 首页标题
+   --------------------------------------------------------------------------
+   2026-11-11 起首页标题改为纯文字排版（思源黑体 Normal），字标图片不再使用。
+   具体字号/字距/动画都写在 HomeView.vue 的 scoped 样式里（scoped 会带
+   [data-v-*] 属性选择器，特异性高于原版 `.home-creation>h1`，无需在此重复覆盖）。
+   -------------------------------------------------------------------------- */
+
+/* --------------------------------------------------------------------------
+   8. 键盘可达性 / 减少动效
+   -------------------------------------------------------------------------- */
+.tago-nav .tago-main-links > a:focus-visible,
+.tago-nav .nav-lang button:focus-visible,
+.tago-nav .nav-icon:focus-visible,
+.tago-nav details > summary:focus-visible,
+.tago-nav .nav-pop-item:focus-visible,
+.tago-nav .nav-pop-list a:focus-visible,
+.tago-nav .nav-pop-list button:focus-visible,
+.tago-nav .account-logout:focus-visible {
+  outline: 2px solid rgba(129, 183, 255, 0.8);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tago-nav .nav-pop {
+    animation: none;
+  }
+  .tago-nav .nav-caret,
+  .tago-nav .nav-lang button,
+  .tago-nav .nav-icon,
+  .tago-nav .tago-main-links > a,
+  .tago-nav .tago-brand > img {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   9. 项目中心：左侧新建面板 + 右侧项目列表
+   --------------------------------------------------------------------------
+   配色与首页同源（背景光带是冷蓝，所以强调色也从薄荷绿换成冷蓝 #7cb0ff）：
+     #04060a 页面底   #0a0f18 面板   #0f1622 面板高光
+     #e8eff8 主文字   #8b99ad 次文字   #7cb0ff 唯一强调色
+   标题（我的项目 / 创建新项目）用思源黑体 + 宽字距，与首页片名同族，
+   其余仍是 UI 字族 —— 层级靠「字体家族」区分，不靠加粗。
+   项目用「行」而不是大卡片：缩略图 86px，标题一行，动作永远在右侧。
+   动效只做三处：行入场错峰上浮、悬停左侧光条点亮、左侧面板一道慢扫光。
+   ========================================================================== */
+.tago-projects.page {
+  position: relative;
+  min-height: calc(100dvh - var(--qf-chrome-height, 64px));
+  padding: clamp(22px, 2.6vw, 34px) max(20px, calc((100% - 1280px) / 2)) 80px;
+  background:
+    radial-gradient(120% 62% at 50% -16%, rgba(58, 118, 214, 0.16), transparent 62%),
+    radial-gradient(80% 50% at 100% 0%, rgba(120, 92, 220, 0.09), transparent 60%),
+    #04060a;
+  color: #e8eff8;
+}
+
+/* 与首页同一手法：一层极淡的冷蓝扫光，让整页有「放映机还亮着」的感觉 */
+.tago-projects.page::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(60% 40% at 18% 4%, rgba(96, 165, 250, 0.07), transparent 70%),
+    radial-gradient(50% 36% at 88% 12%, rgba(160, 130, 255, 0.05), transparent 70%);
+  pointer-events: none;
+  animation: pl-ambient 16s ease-in-out infinite;
+}
+
+@keyframes pl-ambient {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.pl-layout {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 40px;
+  align-items: start;
+}
+
+/* ---- 左：新建项目 ---- */
+.pl-create {
+  position: sticky;
+  top: calc(var(--qf-chrome-height, 64px) + 24px);
+}
+
+.pl-create h2 {
+  margin: 0 0 12px;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.26em;
+  color: #c3d2e6;
+}
+
+/* 空面板不再是一块灰色虚线框：给它「片门」的意象 ——
+   内层一圈细框 + 一道极慢上下扫的光线。动态只有一处，而且很轻，
+   目的是让人看出这里是有生命的入口，而不是一个空槽。 */
+.pl-create-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 300px;
+  padding: 44px 24px 32px;
+  border: 1px solid rgba(124, 176, 255, 0.16);
+  border-radius: 16px;
+  background:
+    radial-gradient(70% 50% at 50% 22%, rgba(88, 148, 246, 0.12), transparent 70%),
+    linear-gradient(180deg, rgba(14, 21, 34, 0.9), rgba(8, 12, 20, 0.92));
+  text-align: center;
+  overflow: hidden;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+/* 内层细框：比外框再缩 12px，制造「取景区」的双层边 */
+.pl-create-panel::before {
+  content: '';
+  position: absolute;
+  inset: 12px;
+  border: 1px solid rgba(124, 176, 255, 0.09);
+  border-radius: 11px;
+  pointer-events: none;
+}
+
+/* 扫光：一条 1px 的横向亮线，7 秒从上部滑到底部再回来 */
+.pl-create-panel::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 12px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(124, 176, 255, 0.55) 22%,
+    rgba(190, 220, 255, 0.75) 50%,
+    rgba(124, 176, 255, 0.55) 78%,
+    transparent
+  );
+  pointer-events: none;
+  animation: pl-scan 7s ease-in-out infinite;
+}
+
+@keyframes pl-scan {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  50% {
+    transform: translateY(246px);
+    opacity: 1;
+  }
+  88% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+}
+
+.pl-create-panel:hover {
+  border-color: rgba(124, 176, 255, 0.4);
+  box-shadow: 0 24px 60px -34px rgba(72, 138, 240, 0.85);
+}
+
+.pl-create-panel strong {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: #dde8f7;
+}
+
+.pl-create-panel p {
+  margin: 0 0 8px;
+  color: #7e8da1;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ---- 右：标题栏 ---- */
+.pl-main {
+  min-width: 0;
+}
+
+.pl-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pl-head-title {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* 页面主标题：思源黑体 + 0.14em 字距，与首页「千影」同族，
+   让两个页面一眼是同一个品牌。
+   入场用「横向揭开」（clip-path）而不是字距收紧 —— 字距动画会把右侧的
+   搜索框和按钮一路推着走，这里标题左边、动作在右边，抖一下很明显。 */
+.pl-head h1 {
+  margin: 0;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: 0.14em;
+  color: #f0f6ff;
+  white-space: nowrap;
+  text-shadow: 0 10px 34px rgba(58, 122, 232, 0.28);
+  animation: pl-title-in 1s cubic-bezier(0.16, 0.84, 0.28, 1) both;
+}
+
+@keyframes pl-title-in {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  55% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+/* 右侧的计数、搜索、按钮：比标题晚半拍淡入，顺序是「先看标题再看工具」 */
+.pl-count,
+.pl-head .pl-search,
+.pl-head .pl-btn {
+  animation: pl-fade-in 0.7s ease-out both;
+}
+
+.pl-count {
+  animation-delay: 0.34s;
+}
+.pl-head .pl-search {
+  animation-delay: 0.4s;
+}
+.pl-head .pl-btn:nth-of-type(1) {
+  animation-delay: 0.46s;
+}
+.pl-head .pl-btn:nth-of-type(2) {
+  animation-delay: 0.52s;
+}
+
+@keyframes pl-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pl-count {
+  color: #7f8da1;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.pl-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 240px;
+  height: 34px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(10, 16, 26, 0.86);
+  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.pl-search:focus-within {
+  border-color: rgba(124, 176, 255, 0.55);
+  background: rgba(14, 22, 36, 0.94);
+  box-shadow: 0 0 0 3px rgba(124, 176, 255, 0.12);
+}
+
+.pl-search > .icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: #6f7f93;
+}
+
+.pl-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #e8eff8;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.pl-search input::placeholder {
+  color: #66748a;
+}
+
+.pl-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.pl-search-clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(124, 176, 255, 0.16);
+  color: #a9bcd6;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.pl-search-clear:hover {
+  background: rgba(124, 176, 255, 0.32);
+  color: #fff;
+}
+
+.pl-search-clear .icon {
+  width: 9px;
+  height: 9px;
+}
+
+/* ---- 按钮 ---- */
+.pl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.24s ease,
+    transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.pl-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 主操作：冷蓝渐变，阴影是同色的，所以看起来像在发光而不是画了个框 */
+.pl-btn.mint {
+  background: linear-gradient(135deg, #8cc0ff, #5a92e8);
+  color: #04101f;
+  font-weight: 600;
+  box-shadow: 0 10px 26px -14px rgba(96, 165, 250, 0.9);
+}
+
+.pl-btn.mint:hover {
+  background: linear-gradient(135deg, #a6d0ff, #6fa3f0);
+  box-shadow: 0 14px 32px -14px rgba(96, 165, 250, 1);
+  transform: translateY(-1px);
+}
+
+.pl-btn.mint:active {
+  transform: translateY(0);
+}
+
+.pl-btn.ghost {
+  border: 1px solid rgba(124, 176, 255, 0.16);
+  background: rgba(12, 19, 31, 0.8);
+  color: #b9c8dc;
+}
+
+.pl-btn.ghost:hover {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(18, 27, 43, 0.9);
+  color: #f0f6ff;
+}
+
+.pl-btn.lg {
+  height: 38px;
+  padding: 0 20px;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+}
+
+.pl-btn.icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(124, 176, 255, 0.12);
+  background: transparent;
+  color: #9aabc2;
+}
+
+.pl-btn.icon:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(124, 176, 255, 0.1);
+  color: #f0f6ff;
+}
+
+.pl-btn.icon .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.pl-btn.icon.danger {
+  color: #d98a8a;
+}
+
+.pl-btn.icon.danger:hover:not(:disabled) {
+  border-color: rgba(217, 107, 107, 0.5);
+  background: rgba(217, 107, 107, 0.12);
+  color: #ffb4b4;
+}
+
+.pl-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---- 分类 / 排序 ---- */
+.pl-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(124, 176, 255, 0.09);
+}
+
+.pl-chips {
+  display: flex;
+  gap: 2px;
+}
+
+.pl-chips button {
+  position: relative;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: #8593a8;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.pl-chips button:hover {
+  background: rgba(124, 176, 255, 0.07);
+  color: #d8e4f5;
+}
+
+.pl-chips button.active {
+  border-color: rgba(124, 176, 255, 0.28);
+  background: rgba(124, 176, 255, 0.12);
+  color: #eaf3ff;
+}
+
+/* 选中态下面一小段发光线，比整块高亮更克制 */
+.pl-chips button.active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  width: 16px;
+  height: 1px;
+  margin-left: -8px;
+  background: #7cb0ff;
+  box-shadow: 0 0 8px rgba(124, 176, 255, 0.9);
+}
+
+.pl-sort {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 24px 0 10px;
+  border-radius: 7px;
+  color: #8593a8;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease;
+}
+
+.pl-sort:hover {
+  background: rgba(124, 176, 255, 0.07);
+}
+
+.pl-sort select {
+  border: 0;
+  background: none;
+  color: #b9c8dc;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.pl-sort select option {
+  background: #0c121c;
+  color: #e8eff8;
+}
+
+.pl-sort > .icon {
+  position: absolute;
+  right: 8px;
+  width: 10px;
+  height: 10px;
+  color: #6f7f93;
+  pointer-events: none;
+}
+
+/* ---- 项目行 ---- */
+.pl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pl-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 12px 9px 9px;
+  border: 1px solid rgba(124, 176, 255, 0.09);
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(13, 19, 30, 0.86), rgba(8, 12, 20, 0.9));
+  transition:
+    border-color 0.24s ease,
+    background-color 0.24s ease,
+    box-shadow 0.3s ease,
+    transform 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* 入场：每行从下方 10px 浮起。行是分帧渲染的（useChunkedRender），
+     所以新插入的行也会各自播一次，不会「后面几行突然出现」。 */
+  animation: pl-row-in 0.5s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+/* 左侧一道 2px 的光条，只在悬停时点亮 —— 比整行发光安静得多 */
+.pl-row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 0;
+  border-radius: 0 2px 2px 0;
+  background: linear-gradient(180deg, #9ec8ff, #5a92e8);
+  transform: translateY(-50%);
+  transition: height 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+  pointer-events: none;
+}
+
+.pl-row:hover {
+  border-color: rgba(124, 176, 255, 0.34);
+  background: linear-gradient(180deg, rgba(17, 25, 39, 0.94), rgba(11, 16, 26, 0.96));
+  box-shadow: 0 18px 40px -26px rgba(72, 138, 240, 0.9);
+  transform: translateY(-2px);
+}
+
+.pl-row:hover::before {
+  height: 62%;
+}
+
+.pl-row.is-archived {
+  opacity: 0.66;
+}
+
+.pl-row.is-archived:hover {
+  opacity: 1;
+}
+
+@keyframes pl-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 前 8 行错峰（每帧正好铺 8 行）；更后面的行不用再排，
+   否则滚到第 40 行时会有一次莫名的长等待 */
+.pl-row:nth-child(1) {
+  animation-delay: 0.04s;
+}
+.pl-row:nth-child(2) {
+  animation-delay: 0.075s;
+}
+.pl-row:nth-child(3) {
+  animation-delay: 0.11s;
+}
+.pl-row:nth-child(4) {
+  animation-delay: 0.145s;
+}
+.pl-row:nth-child(5) {
+  animation-delay: 0.18s;
+}
+.pl-row:nth-child(6) {
+  animation-delay: 0.215s;
+}
+.pl-row:nth-child(7) {
+  animation-delay: 0.25s;
+}
+.pl-row:nth-child(8) {
+  animation-delay: 0.285s;
+}
+.pl-row:nth-child(n + 9) {
+  animation-delay: 0.16s;
+}
+
+.pl-thumb {
+  position: relative;
+  display: block;
+  width: 86px;
+  aspect-ratio: 16 / 9;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #0f1622;
+  box-shadow: inset 0 0 0 1px rgba(124, 176, 255, 0.1);
+}
+
+.pl-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.42s cubic-bezier(0.22, 0.61, 0.36, 1), filter 0.3s ease;
+}
+
+.pl-row:hover .pl-thumb img {
+  transform: scale(1.07);
+  filter: brightness(1.06) saturate(1.05);
+}
+
+/* 无封面时用首字：冷蓝渐变底 + 思源黑体，别让空位看起来像加载失败 */
+.pl-thumb-mono {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: linear-gradient(150deg, rgba(124, 176, 255, 0.22), rgba(90, 146, 232, 0.06) 60%, rgba(160, 130, 255, 0.12));
+  color: #d3e2f7;
+  font-size: 21px;
+  font-weight: 400;
+}
+
+.pl-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pl-title {
+  overflow: hidden;
+  color: #e8eff8;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.pl-title:hover {
+  color: #fff;
+}
+
+.pl-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  color: #78879b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pl-meta > span:not(.pl-badge) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-meta i {
+  width: 2px;
+  height: 2px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: rgba(124, 176, 255, 0.3);
+}
+
+.pl-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid;
+  border-radius: 5px;
+  font-size: 10px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* 创作中：冷蓝；已归档：中性灰 —— 一眼分得出「活的」和「收起来的」 */
+.pl-badge.is-on {
+  border-color: rgba(124, 176, 255, 0.34);
+  background: rgba(124, 176, 255, 0.12);
+  color: #9cc6ff;
+}
+
+.pl-badge.is-off {
+  border-color: rgba(124, 176, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: #8391a5;
+}
+
+.pl-mode,
+.pl-date {
+  color: #66748a;
+}
+
+.pl-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* ---- 空状态 / 加载更多 ---- */
+.projects-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 50px 24px;
+  border: 1px solid rgba(124, 176, 255, 0.12);
+  border-radius: 14px;
+  background:
+    radial-gradient(64% 48% at 50% 8%, rgba(88, 148, 246, 0.1), transparent 72%),
+    linear-gradient(180deg, rgba(13, 19, 30, 0.86), rgba(8, 12, 20, 0.9));
+  text-align: center;
+  animation: pl-row-in 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.projects-empty > .icon {
+  width: 24px;
+  height: 24px;
+  margin-bottom: 4px;
+  color: #6f8dad;
+}
+
+.projects-empty > strong {
+  color: #dde8f7;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.projects-empty > p {
+  margin: 0 0 6px;
+  color: #7e8da1;
+  font-size: 12px;
+}
+
+.list-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 22px;
+}
+
+.tago-projects .list-more .btn {
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(11, 17, 27, 0.86);
+  color: #b9c8dc;
+  font-size: 12px;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.tago-projects .list-more .btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(18, 27, 43, 0.92);
+  color: #fff;
+  transform: translateY(-1px);
+}
+
+.list-more-hint {
+  font-size: 12px;
+  color: #7e8da1;
+}
+
+/* ---- 键盘可达性 ---- */
+.tago-projects .pl-btn:focus-visible,
+.tago-projects .pl-chips button:focus-visible,
+.tago-projects .pl-search input:focus-visible,
+.tago-projects .pl-sort select:focus-visible,
+.tago-projects .pl-title:focus-visible,
+.tago-projects .pl-thumb:focus-visible {
+  outline: 2px solid rgba(124, 176, 255, 0.8);
+  outline-offset: 2px;
+}
+
+/* ---- 响应式 ---- */
+@media (max-width: 1024px) {
+  /* 窄屏先收掉左侧新建面板：报头里的「新建项目」还在 */
+  .pl-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .pl-create {
+    display: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .pl-search {
+    order: 5;
+    width: 100%;
+    margin-left: 0;
+  }
+  .pl-head {
+    gap: 10px;
+  }
+  .pl-head h1 {
+    font-size: 22px;
+    letter-spacing: 0.1em;
+  }
+  .pl-import-label {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .tago-projects.page {
+    padding: 18px 14px 60px;
+  }
+  .pl-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px;
+  }
+  .pl-thumb {
+    width: 76px;
+  }
+  .pl-info {
+    flex: 1 1 calc(100% - 90px);
+  }
+  .pl-meta {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    white-space: normal;
+  }
+  .pl-meta i {
+    display: none;
+  }
+  .pl-actions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+  .pl-filters {
+    margin: 14px 0 12px;
+  }
+  .pl-chips button.active::after {
+    bottom: -13px;
+  }
+}
+
+/* 系统开了「减少动态效果」时，去掉循环动画与位移，保留一次淡入 */
+@media (prefers-reduced-motion: reduce) {
+  .tago-projects.page::before,
+  .pl-create-panel::after {
+    animation: none;
+  }
+  .pl-row,
+  .projects-empty {
+    animation-duration: 0.01s;
+  }
+  .pl-head h1 {
+    animation: pl-fade-in 0.4s ease-out both;
+  }
+  .pl-count,
+  .pl-head .pl-search,
+  .pl-head .pl-btn {
+    animation-duration: 0.3s;
+  }
+  .pl-row:hover {
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   10. 资产中心：与首页/项目中心同一套冷蓝语言
+   --------------------------------------------------------------------------
+   原来的问题：搜索框、「搜索资产」按钮、「查看已归档」三个控件各占一行，
+   从左上角一路排到下面，像三张便利贴；右边六颗「+新建…」并排，没有任何主次；
+   文件夹重命名是跟条目并排的实体按钮，把侧栏撑得很长。
+   重排之后：
+     标题 + 右侧可点的统计条 → 搜索独占一行（清空按钮内嵌）→
+     类型 tab / 新建动作分列两侧 → 卡片网格
+   配色沿用 #04060a 底、rgba 面板、#7cb0ff 唯一强调色。
+   动效三处：标题横向揭开、分组错峰入场、卡片悬停封面推近 + 操作浮起。
+   ========================================================================== */
+.tago-assets {
+  position: relative;
+  /* 原版 tago.css 把资产页钉成 `height:calc(100dvh - 106px)` + overflow:hidden，
+     侧栏和主区各自内部滚动；而 106 是按「57 公告条 + 49 旧导航」算的，
+     我们的导航是 64 且没有公告条 → 页面比视口高 42px，出现「整页一条滚动条 +
+     两个内部滚动条」。这里解开固定高度，回到正常翻页流程。 */
+  display: block;
+  height: auto;
+  min-height: calc(100dvh - var(--qf-chrome-height, 64px));
+  overflow: visible;
+  padding: clamp(22px, 2.4vw, 32px) max(20px, calc((100% - 1360px) / 2)) 40px;
+  background:
+    radial-gradient(110% 58% at 50% -14%, rgba(58, 118, 214, 0.14), transparent 62%),
+    #04060a;
+}
+
+/* ---- 标题区 ---- */
+.assets-page-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.assets-heading-title h1 {
+  margin: 0 0 6px;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: 0.14em;
+  color: #f0f6ff;
+  text-shadow: 0 10px 34px rgba(58, 122, 232, 0.3);
+  animation: assets-title-in 1s cubic-bezier(0.16, 0.84, 0.28, 1) both;
+}
+
+@keyframes assets-title-in {
+  from {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  55% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.assets-heading-title p {
+  margin: 0;
+  color: #7e8da1;
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+
+/* 统计条：数字是衬线以外唯一「放大」的元素，字形走思源黑体，
+   和标题同族；点击等于切换 tab，所以它既是信息也是控件。 */
+.assets-stats {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid rgba(124, 176, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(10, 16, 26, 0.7);
+  animation: assets-fade-in 0.8s ease-out 0.3s both;
+}
+
+.assets-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: #8593a8;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.assets-stat:hover {
+  background: rgba(124, 176, 255, 0.07);
+  color: #d8e4f5;
+}
+
+.assets-stat.active {
+  border-color: rgba(124, 176, 255, 0.28);
+  background: rgba(124, 176, 255, 0.12);
+  color: #eaf3ff;
+}
+
+.assets-stat em {
+  font-style: normal;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+  color: #9cc6ff;
+}
+
+.assets-stat span {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.assets-stat.active em {
+  color: #cfe4ff;
+}
+
+/* ---- 布局 ---- */
+.asset-center-layout {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  min-height: calc(100vh - 240px);
+}
+
+/* ---- 左侧文件夹 ---- */
+.folder-sidebar {
+  padding: 14px 12px;
+  border: 1px solid rgba(124, 176, 255, 0.1);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(13, 19, 30, 0.82), rgba(8, 12, 20, 0.86));
+}
+
+.folder-sidebar > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.folder-sidebar > div > strong {
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-weight: 400;
+  letter-spacing: 0.22em;
+  color: #c3d2e6;
+}
+
+/* 「＋」从一颗裸图标按钮变成描边小方块，位置感明确 */
+.folder-sidebar > div .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(124, 176, 255, 0.18);
+  border-radius: 7px;
+  background: rgba(124, 176, 255, 0.06);
+  color: #a9c3e2;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.folder-sidebar > div .icon-btn:hover {
+  border-color: rgba(124, 176, 255, 0.5);
+  background: rgba(124, 176, 255, 0.14);
+  color: #eaf3ff;
+}
+
+.folder-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+
+.folder-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: #97a6ba;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.folder-item .icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: #6f87a3;
+  transition: color 0.2s ease;
+}
+
+.folder-item > span,
+.folder-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-item:hover {
+  border-color: rgba(124, 176, 255, 0.16);
+  background: rgba(124, 176, 255, 0.07);
+  color: #e3ecf8;
+}
+
+.folder-item.active {
+  border-color: rgba(124, 176, 255, 0.34);
+  background: rgba(124, 176, 255, 0.14);
+  color: #f0f6ff;
+}
+
+.folder-item.active .icon {
+  color: #9cc6ff;
+}
+
+/* 重命名：只在悬停/聚焦文件夹行时出现的小铅笔，不再常驻一行 */
+.folder-rename {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #8395ad;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.folder-rename .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.folder-row:hover .folder-rename,
+.folder-rename:focus-visible {
+  opacity: 1;
+}
+
+.folder-rename:hover {
+  background: rgba(124, 176, 255, 0.16);
+  color: #eaf3ff;
+}
+
+.folder-sidebar > p {
+  margin: 18px 0 6px;
+  color: #5f6d80;
+  font-size: 11.5px;
+  text-align: center;
+}
+
+/* ---- 右侧主区 ---- */
+.asset-center-main {
+  min-width: 0;
+  padding: 16px 18px 22px;
+  border: 1px solid rgba(124, 176, 255, 0.1);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(12, 18, 28, 0.78), rgba(7, 11, 18, 0.86));
+}
+
+/* ---- 搜索行 ---- */
+.assets-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.assets-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(8, 13, 22, 0.8);
+  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.assets-search:focus-within {
+  border-color: rgba(124, 176, 255, 0.55);
+  background: rgba(12, 19, 31, 0.94);
+  box-shadow: 0 0 0 3px rgba(124, 176, 255, 0.12);
+}
+
+.assets-search .icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: #6f87a3;
+}
+
+.assets-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #e8eff8;
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.assets-search input::placeholder {
+  color: #66748a;
+}
+
+.assets-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.assets-search-clear {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(124, 176, 255, 0.16);
+  color: #a9bcd6;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.assets-search-clear:hover {
+  background: rgba(124, 176, 255, 0.34);
+  color: #fff;
+}
+
+.assets-search-clear .icon {
+  width: 9px;
+  height: 9px;
+}
+
+/* 归档开关：常驻但低调；开启时整颗变亮，一眼知道自己在看归档 */
+.assets-archive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  flex-shrink: 0;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(12, 19, 31, 0.7);
+  color: #9aa9bd;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.assets-archive-toggle .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.assets-archive-toggle:hover {
+  border-color: rgba(124, 176, 255, 0.4);
+  color: #eaf3ff;
+}
+
+.assets-archive-toggle.on {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(124, 176, 255, 0.14);
+  color: #cfe4ff;
+}
+
+/* ---- tab + 动作 ---- */
+.tago-assets .asset-center-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(124, 176, 255, 0.09);
+}
+
+.tago-assets .asset-tabs {
+  display: flex;
+  gap: 2px;
+  /* 原版在 900px 断点里写 width:100% + space-between，四颗按钮被均分到整行，
+     间距大得像四个独立分组。它们是同一组分段控件，任何宽度都该左对齐。 */
+  justify-content: flex-start;
+  padding: 3px;
+  border: 1px solid rgba(124, 176, 255, 0.1);
+  border-radius: 9px;
+  background: rgba(8, 13, 22, 0.7);
+}
+
+.tago-assets .asset-tabs button {
+  position: relative;
+  padding: 6px 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: #8593a8;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.tago-assets .asset-tabs button:hover {
+  background: rgba(124, 176, 255, 0.07);
+  color: #d8e4f5;
+}
+
+.tago-assets .asset-tabs button.active {
+  border-color: rgba(124, 176, 255, 0.3);
+  background: rgba(124, 176, 255, 0.14);
+  color: #eaf3ff;
+}
+
+/* 「+ 新建…」四颗并排时没有主次：第一颗（角色，最常用）用实心冷蓝，
+   其余是描边幽灵按钮；批量整理放在分隔线之后，视觉上归到「工具」一组。 */
+.tago-assets .asset-center-toolbar .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 生图模型是「整页生效」的生成设置，不是普通按钮：做成细长胶囊，
+   放在「新建」组前面，避免和批量整理抢视觉主次。 */
+.tago-assets .asset-center-toolbar .asset-model-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid rgba(124, 176, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(12, 19, 31, 0.72);
+  color: #8fa3bb;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.tago-assets .asset-center-toolbar .asset-model-picker span {
+  flex: none;
+}
+
+.tago-assets .asset-center-toolbar .asset-model-picker select {
+  max-width: 180px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  color: #dbe8fa;
+  font-family: inherit;
+  font-size: 11.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.tago-assets .asset-center-toolbar .asset-model-picker select option {
+  background: #0c131f;
+  color: #dbe8fa;
+}
+
+.tago-assets .asset-center-toolbar .asset-model-picker:focus-within {
+  border-color: rgba(124, 176, 255, 0.45);
+}
+
+.tago-assets .asset-center-toolbar .btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 7px;
+  background: rgba(12, 19, 31, 0.72);
+  color: #b0c0d4;
+  font-size: 11.5px;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.tago-assets .asset-center-toolbar .btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(18, 27, 43, 0.9);
+  color: #f0f6ff;
+  transform: translateY(-1px);
+}
+
+.tago-assets .asset-center-toolbar .actions > .btn:first-of-type {
+  border-color: transparent;
+  background: linear-gradient(135deg, #8cc0ff, #5a92e8);
+  color: #04101f;
+  font-weight: 600;
+  box-shadow: 0 8px 22px -14px rgba(96, 165, 250, 0.9);
+}
+
+.tago-assets .asset-center-toolbar .actions > .btn:first-of-type:hover:not(:disabled) {
+  background: linear-gradient(135deg, #a6d0ff, #6fa3f0);
+  color: #04101f;
+  transform: translateY(-1px);
+}
+
+.tago-assets .asset-center-toolbar .actions i {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(124, 176, 255, 0.16);
+}
+
+/* ---- 整理工具条 ---- */
+.tago-assets .organize-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: -8px 0 18px;
+  padding: 10px 12px;
+  border: 1px solid rgba(124, 176, 255, 0.22);
+  border-radius: 9px;
+  background: rgba(124, 176, 255, 0.1);
+  color: #cfe4ff;
+  font-size: 12px;
+  animation: assets-fade-in 0.35s ease-out both;
+}
+
+.tago-assets .organize-toolbar select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(124, 176, 255, 0.22);
+  border-radius: 7px;
+  background: rgba(8, 13, 22, 0.8);
+  color: #dceaf9;
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+
+/* 工具条里的两颗按钮原版是黑灰底，压在冷蓝条上像两块脏补丁；
+   这里改成「透冷蓝底 + 亮描边」，和 tool 条同一族。 */
+.tago-assets .organize-toolbar .btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid rgba(124, 176, 255, 0.28);
+  border-radius: 7px;
+  background: rgba(124, 176, 255, 0.12);
+  color: #d6e8ff;
+  font-size: 11.5px;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.tago-assets .organize-toolbar .btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.55);
+  background: rgba(124, 176, 255, 0.22);
+  color: #fff;
+}
+
+.tago-assets .organize-toolbar .btn:disabled {
+  border-color: rgba(124, 176, 255, 0.14);
+  background: rgba(124, 176, 255, 0.05);
+  color: #6c7d92;
+}
+
+/* ---- 分组 ---- */
+.tago-assets .asset-group {
+  margin: 0 0 26px;
+}
+
+.tago-assets .asset-group > h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 14px;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  color: #c8d8ec;
+}
+
+/* 计数做成一颗小胶囊，而不是裸数字 */
+.tago-assets .asset-group > h3 > span {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid rgba(124, 176, 255, 0.2);
+  border-radius: 5px;
+  background: rgba(124, 176, 255, 0.1);
+  color: #9cc6ff;
+  font-size: 10.5px;
+  letter-spacing: 0;
+}
+
+/* ---- 卡片网格 ----
+   185px 一档在 1360 容器里会切出 5 列（每张仅 205px），卡片上的六颗按钮
+   被迫折成 3 行，把封面压成配角。抬到 240px 后落成 4 列（每张约 259px），
+   按钮回到 2 行，图片和文字的呼吸感才对。 */
+.tago-assets .asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+/* 行入场：分组的卡片按顺序浮起，第一张开始往后的 8 张错峰 */
+.tago-assets .asset-select-wrap {
+  position: relative;
+  min-width: 0;
+  animation: assets-card-in 0.5s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.tago-assets .asset-select-wrap:nth-child(1) {
+  animation-delay: 0.05s;
+}
+.tago-assets .asset-select-wrap:nth-child(2) {
+  animation-delay: 0.09s;
+}
+.tago-assets .asset-select-wrap:nth-child(3) {
+  animation-delay: 0.13s;
+}
+.tago-assets .asset-select-wrap:nth-child(4) {
+  animation-delay: 0.17s;
+}
+.tago-assets .asset-select-wrap:nth-child(5) {
+  animation-delay: 0.21s;
+}
+.tago-assets .asset-select-wrap:nth-child(6) {
+  animation-delay: 0.25s;
+}
+.tago-assets .asset-select-wrap:nth-child(n + 7) {
+  animation-delay: 0.29s;
+}
+
+@keyframes assets-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes assets-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---- 卡片本体 ----（.asset-card 由 AssetCard.vue 渲染，三处共用，所以带 .tago-assets 限定） */
+.tago-assets .asset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid rgba(124, 176, 255, 0.11);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(15, 22, 34, 0.92), rgba(9, 13, 21, 0.95));
+  transition:
+    border-color 0.24s ease,
+    box-shadow 0.3s ease,
+    transform 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.tago-assets .asset-card:hover {
+  border-color: rgba(124, 176, 255, 0.38);
+  box-shadow: 0 22px 44px -26px rgba(72, 138, 240, 0.95);
+  transform: translateY(-3px);
+}
+
+/* 封面：固定高度，图片 cover；没有图时用类型图标 + 冷蓝底，
+   不用原来那个灰扑扑的方块 */
+.tago-assets .asset-card .asset-image {
+  position: relative;
+  height: 152px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 80% at 50% 0%, rgba(124, 176, 255, 0.14), transparent 70%),
+    rgba(9, 14, 22, 0.9);
+}
+
+.tago-assets .asset-card .asset-image > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1), filter 0.3s ease;
+}
+
+.tago-assets .asset-card:hover .asset-image > img {
+  transform: scale(1.06);
+  filter: brightness(1.05) saturate(1.04);
+}
+
+.tago-assets .asset-card .asset-image > .icon {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  color: #7ba4d4;
+  opacity: 0.9;
+}
+
+/* 角标：默认是「类型」，挂在左上角；用半透明深底 + 冷蓝字，
+   不抢封面 */
+.tago-assets .asset-card .asset-image .badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid rgba(124, 176, 255, 0.28);
+  border-radius: 5px;
+  background: rgba(6, 11, 19, 0.72);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: #b8d4f2;
+  font-size: 10px;
+  line-height: 1;
+}
+
+/* 无图时的封面：只有一个小图标漂在中间太空。这里画一圈很淡的内框
+   （inset 描边，四边完整），把空白读成「还没装画面的画幅」而不是缺图。
+   有图时不画，所以用 :has(> .icon) 限定。 */
+.tago-assets .asset-card .asset-image:has(> .icon)::before {
+  content: '';
+  position: absolute;
+  inset: 16px;
+  border: 1px solid rgba(124, 176, 255, 0.13);
+  border-radius: 8px;
+  pointer-events: none;
+  transition: border-color 0.3s ease;
+}
+
+.tago-assets .asset-card:hover .asset-image:has(> .icon)::before {
+  border-color: rgba(124, 176, 255, 0.28);
+}
+
+/* 图标坐在一圈很淡的光晕上，不再是一个孤零零的线条 */
+.tago-assets .asset-card .asset-image > .icon {
+  width: 30px;
+  height: 30px;
+}
+
+.tago-assets .asset-card .asset-image:has(> .icon) {
+  box-shadow: inset 0 0 60px -18px rgba(124, 176, 255, 0.28);
+}
+
+/* 封面底部渐隐：图片与文字之间不再有硬切线（无图时也不该压住角标，
+   所以只给有图的情况留这条） */
+.tago-assets .asset-card .asset-image::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  background: linear-gradient(180deg, transparent, rgba(9, 13, 21, 0.82));
+  pointer-events: none;
+}
+
+.tago-assets .asset-card .asset-card-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 11px 12px 12px;
+}
+
+.tago-assets .asset-card .asset-card-body h3 {
+  overflow: hidden;
+  color: #e8eff8;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tago-assets .asset-card .asset-card-body p {
+  display: -webkit-box;
+  min-height: 32px;
+  margin: 6px 0 10px;
+  overflow: hidden;
+  color: #7c8b9f;
+  font-size: 11px;
+  line-height: 1.6;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* 操作区：卡片本来就有 5–6 颗按钮，全铺开会把「图」压成配角。
+   这里拆成上下两层 —— 上层 primary（编辑 / 生成 / 打开），下层 secondary（元操作）。
+   注意 .actions-primary / .actions-secondary 默认 display:contents（见下一条），
+   否则会改掉工作台 stage-2 与资产库弹窗的既有排版。 */
+.tago-assets .asset-card .asset-card-body .actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.tago-assets .asset-card .asset-card-body .actions-primary,
+.tago-assets .asset-card .asset-card-body .actions-secondary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* secondary 那一行略暗：文字色降一档，视觉上退到第二层 */
+.tago-assets .asset-card .asset-card-body .actions-secondary {
+  padding-top: 6px;
+  border-top: 1px solid rgba(124, 176, 255, 0.08);
+}
+
+.tago-assets .asset-card .asset-card-body .actions .btn {
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(12, 19, 31, 0.8);
+  color: #adbfd5;
+  font-size: 10.5px;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(124, 176, 255, 0.14);
+  color: #eaf3ff;
+}
+
+/* 「生成 / 重绘」是这张卡的核心动作，单独给冷蓝描边 */
+.tago-assets .asset-card .asset-card-body .actions .btn.soft {
+  border-color: rgba(124, 176, 255, 0.3);
+  background: rgba(124, 176, 255, 0.12);
+  color: #a8cdff;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .btn.soft:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.6);
+  background: rgba(124, 176, 255, 0.2);
+  color: #eaf3ff;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .btn.soft:disabled {
+  border-color: rgba(124, 176, 255, 0.12);
+  background: rgba(124, 176, 255, 0.05);
+  color: #6c7d92;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid rgba(124, 176, 255, 0.12);
+  border-radius: 6px;
+  background: transparent;
+  color: #93a5bc;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .icon-btn .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.tago-assets .asset-card .asset-card-body .actions .icon-btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.42);
+  background: rgba(124, 176, 255, 0.12);
+  color: #eaf3ff;
+}
+
+/* 「可复制到项目」原来是 .badge，在操作区里与按钮混在一起；
+   这里把文字按次要信息处理，压在最右侧 */
+.tago-assets .asset-card .asset-card-body .actions .badge {
+  border-color: rgba(124, 176, 255, 0.16);
+  background: rgba(124, 176, 255, 0.07);
+  color: #8fa6c1;
+  font-size: 9.5px;
+}
+
+/* 来源项目：原版是一行裸文字，这里加一根竖线做引子，读起来像注释 */
+.tago-assets .asset-card .asset-card-body .section-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+  color: #6f7f93;
+  font-size: 10px;
+}
+
+.tago-assets .asset-card .asset-card-body .section-note::before {
+  content: '';
+  width: 10px;
+  height: 1px;
+  flex-shrink: 0;
+  background: rgba(124, 176, 255, 0.5);
+}
+
+/* ---- 勾选框（整理模式） ---- */
+.tago-assets .asset-checkbox {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgba(124, 176, 255, 0.3);
+  border-radius: 6px;
+  background: rgba(6, 11, 19, 0.8);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+/* 原生 checkbox 未选中时是一块系统白方块，在深色封面上像贴纸。
+   这里自绘：深底 + 冷蓝描边，选中后填冷蓝并叠一枚白勾（用内联 SVG 做背景）。 */
+.tago-assets .asset-checkbox input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid rgba(124, 176, 255, 0.42);
+  border-radius: 4px;
+  background: rgba(8, 13, 22, 0.9);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.tago-assets .asset-checkbox input:hover {
+  border-color: rgba(124, 176, 255, 0.75);
+}
+
+.tago-assets .asset-checkbox input:checked {
+  border-color: #7cb0ff;
+  background-color: #7cb0ff;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.4 6.2 4.7 8.5 9.6 3.6' fill='none' stroke='%230a1626' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 12px;
+}
+
+.tago-assets .asset-checkbox input:focus-visible {
+  outline: 2px solid rgba(124, 176, 255, 0.8);
+  outline-offset: 2px;
+}
+
+/* ---- 空状态 ---- */
+.tago-assets .empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 24px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 14px;
+  background:
+    radial-gradient(64% 48% at 50% 6%, rgba(88, 148, 246, 0.11), transparent 72%),
+    rgba(9, 13, 21, 0.8);
+  text-align: center;
+  animation: assets-card-in 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.tago-assets .empty .icon {
+  width: 26px;
+  height: 26px;
+  margin-bottom: 2px;
+  color: #7ba4d4;
+}
+
+.tago-assets .empty h3 {
+  margin: 0;
+  font-family: 'SourceHanSansCN', 'Source Han Sans CN', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  color: #dde8f7;
+}
+
+.tago-assets .empty p {
+  margin: 0;
+  max-width: 420px;
+  color: #7e8da1;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.tago-assets .empty .btn {
+  margin-top: 6px;
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #8cc0ff, #5a92e8);
+  color: #04101f;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 10px 26px -14px rgba(96, 165, 250, 0.9);
+  cursor: pointer;
+  transition: transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 0.24s ease;
+}
+
+.tago-assets .empty .btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px -14px rgba(96, 165, 250, 1);
+}
+
+/* ---- 加载更多 ---- */
+.tago-assets .list-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.tago-assets .list-more .btn {
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid rgba(124, 176, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(11, 17, 27, 0.86);
+  color: #b9c8dc;
+  font-size: 12px;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.tago-assets .list-more .btn:hover:not(:disabled) {
+  border-color: rgba(124, 176, 255, 0.45);
+  background: rgba(18, 27, 43, 0.9);
+  color: #fff;
+  transform: translateY(-1px);
+}
+
+/* ---- 键盘可达性 ---- */
+.tago-assets .folder-item:focus-visible,
+.tago-assets .folder-rename:focus-visible,
+.tago-assets .assets-stat:focus-visible,
+.tago-assets .asset-tabs button:focus-visible,
+.tago-assets .assets-archive-toggle:focus-visible,
+.tago-assets .assets-search input:focus-visible,
+.tago-assets .asset-card .actions button:focus-visible,
+.tago-assets .asset-card .actions a:focus-visible {
+  outline: 2px solid rgba(124, 176, 255, 0.8);
+  outline-offset: 2px;
+}
+
+/* ---- 响应式 ---- */
+@media (max-width: 1080px) {
+  .asset-center-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* 窄屏文件夹栏改成横向滚动条，不再吃掉一整列 */
+  .folder-sidebar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px;
+    overflow-x: auto;
+  }
+  .folder-sidebar > div {
+    margin: 0;
+    flex-shrink: 0;
+  }
+  .folder-sidebar > div > strong {
+    display: none;
+  }
+  .folder-row {
+    margin: 0;
+  }
+  .folder-item {
+    flex: 0 0 auto;
+    width: auto;
+  }
+  .folder-rename {
+    display: none;
+  }
+  .folder-sidebar > p {
+    margin: 0 10px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .tago-assets {
+    padding: 16px 14px 32px;
+  }
+  .assets-page-heading {
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .assets-heading-title h1 {
+    font-size: 22px;
+    letter-spacing: 0.1em;
+  }
+  .assets-stats {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .assets-toolbar {
+    flex-wrap: wrap;
+  }
+  .assets-search {
+    flex: 1 1 100%;
+  }
+  .assets-archive-toggle {
+    width: 100%;
+    justify-content: center;
+  }
+  .tago-assets .asset-center-toolbar {
+    gap: 10px;
+  }
+  .tago-assets .asset-tabs {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .tago-assets .asset-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .tago-assets .asset-card .asset-image {
+    height: 124px;
+  }
+}
+
+/* 减少动态效果：关循环动画、卡片入场压到瞬时、悬停不上浮 */
+@media (prefers-reduced-motion: reduce) {
+  .tago-assets .asset-select-wrap,
+  .tago-assets .empty,
+  .tago-assets .organize-toolbar {
+    animation-duration: 0.01s;
+  }
+  .tago-assets .assets-heading-title h1 {
+    animation: assets-fade-in 0.4s ease-out both;
+  }
+  .tago-assets .asset-card:hover {
+    transform: none;
+  }
+  .tago-assets .asset-card:hover .asset-image > img {
+    transform: none;
+  }
+}
+
+/* ---- 解掉原版「独占整屏」那套规则（tago.css 第 21 行） ----
+   原版把资产页做成一张定高画布：卡片固定 182px，操作区绝对定位在封面下沿、
+   默认 opacity:0，只在悬停时浮出。这套玩法在「一屏看完、双栏各自滚动」时没问题，
+   但我们要的是正常翻页 + 卡片自适应内容，所以必须把它按回去。 */
+.tago-assets .asset-center-layout {
+  /* 原版 flex:1 + min-height:0 是给 height:100dvh 的容器做分配的 */
+  flex: none;
+  min-height: 0;
+}
+
+.tago-assets .folder-sidebar,
+.tago-assets .asset-center-main {
+  /* 双栏内部滚动取消：整页一条滚动条，侧栏跟着内容走 */
+  overflow-y: visible;
+}
+
+.tago-assets .asset-center-main {
+  /* 原版 border:0 是因为它直接贴在窗口边缘；我们是一张卡片，边框和圆角要留着
+     （本节开头已声明，这里重复一次是为了明确覆盖意图，避免后人误删） */
+  padding: 16px 18px 22px;
+  border: 1px solid rgba(124, 176, 255, 0.1);
+  border-radius: 14px;
+}
+
+/* 操作区回到文档流：不再是「悬停才出现、绝对定位压在封面下」的浮层 */
+.tago-assets .asset-card .asset-card-body .actions {
+  position: static;
+  right: auto;
+  top: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  opacity: 1;
+  /* 原版把 .actions 挂在 top:91px、opacity:0，悬停才亮；
+     现在常驻显示，只保留一点点视觉退让：悬停时整体提亮。 */
+  filter: none;
+}
+
+/* 卡片不再固定 182px（原版 .asset-center-main .asset-card{height:182px}），
+   交给内容与网格行高决定；封面图也回到 152px 的自适应比例。 */
+.tago-assets .asset-card {
+  height: 100%;
+  min-height: 0;
+  border-radius: 12px;
+}
+
+/* 原版在资产中心隐藏了描述与来源项目，是我们需要的两条信息 */
+.tago-assets .asset-card .asset-card-body p {
+  display: -webkit-box;
+}
+
+.tago-assets .asset-card .asset-card-body .section-note {
+  display: flex;
+}
+
+/* --------------------------------------------------------------------------
+   图片预览（components/ImageViewer.vue + composables/imagePreview.ts）
+   --------------------------------------------------------------------------
+   .image-lightbox / .image-viewer-stage 的全部视觉规则都在
+   original/style.css 里（随设计稿引入），这里只补三处设计稿没写的部分：
+   光标、预览触发器的焦点环、以及「这张图能点」的可发现性。
+   -------------------------------------------------------------------------- */
+
+/* 能点的图必须显示放大镜，否则用户根本不知道可以点（这是本次问题的根源之一：
+   原来卡片的封面完全是 <img> 的默认箭头，看起来就是一张贴图）。 */
+.asset-image.is-previewable {
+  cursor: zoom-in;
+}
+
+.asset-image.is-previewable:hover {
+  /* 极轻的提亮，只作为「可交互」的暗示，不改动封面本身的观感 */
+  filter: brightness(1.06);
+}
+
+/* 详情弹窗主图的按钮壳：原版 .image-preview-trigger 是 display:block + cursor:zoom-in，
+   但没给焦点环；键盘走到这里时需要可见的落点。 */
+.image-preview-trigger:focus-visible,
+.asset-image.is-previewable:focus-visible {
+  outline: 2px solid rgba(124, 176, 255, 0.9);
+  outline-offset: 2px;
+}
+
+/* 资产编辑弹窗（角色/场景/道具）：左右两栏工作台。
+   沿用 generation-settings-dialog 的骨架（弹窗定高 + 正文 flex 撑满），
+   这样左栏「形象选择」和右栏「资料」各自滚动，长表单不会把头部顶出屏幕。
+   正文内边距清零：两栏自己负责 padding，左侧要有自己的底色。 */
+#dialog:has(.asset-editor) {
+  width: min(1180px, 96vw);
+  max-width: 1180px;
+  height: min(90vh, 900px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#dialog:has(.asset-editor) > .dialog-head {
+  flex: 0 0 auto;
+}
+#dialog:has(.asset-editor) > .dialog-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+@media (max-width: 720px) {
+  #dialog:has(.asset-editor) {
+    width: 96vw;
+    height: 92vh;
+  }
+}
+
+/* 「模型与密钥 → 音色」的快捷追加按钮组。
+   音色 id 全靠手敲太容易错（错一个字母后端就 409「请选择已配置的配音音色」），
+   这里把常用音色做成一行 chips，点一下追加到逗号串末尾；
+   已加入的置灰并打勾，表示当前生效。 */
+.voice-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.voice-presets .btn.small {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+.voice-presets .btn.small:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 口音快捷标签：结构同音色 chip，选中态给一点强调色 */
+.accent-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.accent-presets .btn.small {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+.accent-presets .btn.small.active {
+  border-color: var(--accent, #b8860b);
+  color: var(--accent, #b8860b);
+  font-weight: 600;
+}
+
+
+/* ---- 分镜脚本：分段页签 ----
+   原版把整集所有分段一起铺在脚本列表里，点「分段 2」列表毫无变化，
+   用户分不清自己在改哪一段。这里加一排页签，点哪段就只显示那一段。 */
+.sv-seg-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 1px 2px;
+}
+.sv-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid rgba(124, 176, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(124, 176, 255, 0.05);
+  color: #a9c3e2;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+.sv-seg-tab > span {
+  color: #8191a8;
+  font-size: 10px;
+}
+.sv-seg-tab:hover {
+  border-color: rgba(124, 176, 255, 0.45);
+  color: #eaf3ff;
+}
+.sv-seg-tab.is-active {
+  border-color: var(--accent, #60a5fa);
+  background: rgba(96, 165, 250, 0.16);
+  color: #eaf3ff;
+  font-weight: 600;
+}
+.sv-seg-tab.is-active > span {
+  color: #cfe4ff;
+}
+
+/* 段标题可点：只看这一段 */
+.sv-segment-title {
+  cursor: pointer;
+  border-bottom: 1px dashed transparent;
+}
+.sv-segment-title:hover {
+  border-bottom-color: currentColor;
+}
+
+/* ==========================================================================
+   原生 <select> 展开项的统一兜底
+   --------------------------------------------------------------------------
+   音色下拉（画布音频节点、角色编辑弹窗、配音工作台）都是原生 <select>。
+   下拉展开的那一层面板由**操作系统/内核**绘制，只认 `option` 自己声明的
+   color/background —— 不继承触发元素的任何样式。
+
+   踩过的坑：某处把 option 写成固定深色字（#1d1d1f），暗色主题下就变成
+   「深底 + 深字」，整列音色看不见。反过来只写 color 不写 background 时，
+   内核会回落到系统白底，亮色主题下又变成「白底 + 浅字」。
+
+   所以这里成对声明：文字用主题正文色，底色用主题面板色。
+   跟随 --text / --panel（= 暗色 #eef0f6/#191c26，亮色由 theme-light 派生器翻转），
+   保证任何主题下「字比底亮/暗」的关系始终成立。
+   特定组件里更精确的规则（如 .n3-aud-params option）优先级更高，不会被盖掉。
+   ========================================================================== */
+select option,
+select optgroup {
+  background-color: var(--panel, #191c26);
+  color: var(--text, #eef0f6);
+}
+
+/* 分组标题弱化一档即可，别用更浅的字 —— 分组标题看不见同样等于音色选不了 */
+select optgroup {
+  color: var(--muted, #939bab);
+}
+
+/* ==========================================================================
+   画布全屏（对齐 libtv）：/canvas/:id 不显示站点导航，画布自己占满 100dvh
+   ========================================================================== */
+.tago-shell.canvas-shell {
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+.tago-shell.canvas-shell .tago-nav {
+  display: none;
+}
+
+.tago-shell.canvas-shell .cn-shell {
+  height: 100dvh;
+  min-height: 0;
+}

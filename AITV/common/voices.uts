@@ -1,0 +1,46 @@
+/**
+ * 音色 id → 中文名。
+ *
+ * 后端 /config 的 speechVoices 只返回 voice_id（如 female-yujie），
+ * 直接塞进操作面板会显示一串英文。这里跟网页端 config/voices.ts 用同一套中文名，
+ * 未收录的自定义音色回落显示原 id。
+ *
+ * 新增音色时 web/src/config/voices.ts 与这里一起补。
+ */
+const VOICE_IDS : string[] = [
+	'male-qn-qingse', 'male-qn-jingying', 'male-qn-badao', 'male-qn-daxuesheng',
+	'junlang_nanyou', 'chunzhen_xuedi', 'lengdan_xiongzhang', 'badao_shaoye',
+	'female-yujie', 'female-shaonv', 'female-chengshu', 'female-tianmei',
+	'qiaopi_mengmei', 'wumei_yujie', 'tianxin_xiaoling', 'diadia_xuemei',
+	'Chinese (Mandarin)_Gentleman', 'Chinese (Mandarin)_Gentle_Youth',
+	'Chinese (Mandarin)_Unrestrained_Young_Man', 'Chinese (Mandarin)_Southern_Young_Man',
+	'Chinese (Mandarin)_Male_Announcer', 'Chinese (Mandarin)_News_Anchor',
+	'Chinese (Mandarin)_Reliable_Executive', 'Chinese (Mandarin)_Stubborn_Friend',
+	'Chinese (Mandarin)_Sincere_Adult', 'Chinese (Mandarin)_Humorous_Elder',
+	'Chinese (Mandarin)_Warm_Girl', 'Chinese (Mandarin)_Sweet_Lady',
+	'Chinese (Mandarin)_Soft_Girl', 'Chinese (Mandarin)_Mature_Woman',
+	'Chinese (Mandarin)_Wise_Women', 'Chinese (Mandarin)_IntellectualGirl',
+	'Chinese (Mandarin)_Cute_Spirit', 'Chinese (Mandarin)_Warm_Bestie',
+	'Chinese (Mandarin)_Crisp_Girl', 'Chinese (Mandarin)_Kind-hearted_Antie',
+	'Chinese (Mandarin)_Gentle_Senior',
+	'clever_boy', 'cute_boy', 'lovely_girl'
+]
+
+const VOICE_NAMES : string[] = [
+	'青年男声', '沉稳男声', '霸道青年', '青年大学生',
+	'俊朗男友', '纯真学弟', '冷淡学长', '霸道少爷',
+	'成熟女声', '少女音色', '成熟女性', '甜美女性',
+	'俏皮萌妹', '妩媚御姐', '甜心小玲', '嗲嗲学妹',
+	'绅士', '温润青年', '不羁青年', '南方青年',
+	'男播音', '新闻主播', '稳重高管', '倔强兄弟',
+	'朴实成年', '幽默长辈', '温柔女孩', '甜美女士',
+	'轻柔女孩', '成熟女士', '知性女性', '文艺少女',
+	'俏皮精灵', '贴心闺蜜', '清脆少女', '热心阿姨',
+	'慈祥长辈',
+	'聪明男童', '可爱男童', '萌萌女童'
+]
+
+export function voiceLabel(id : string) : string {
+	const index : number = VOICE_IDS.indexOf(id)
+	return index >= 0 ? VOICE_NAMES[index] : id
+}

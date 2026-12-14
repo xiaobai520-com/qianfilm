@@ -1,0 +1,39 @@
+/* ==========================================================================
+   theme-ripple.css —— 明暗切换的圆形扩散（View Transitions）
+   --------------------------------------------------------------------------
+   对应 composables/theme.ts::toggleThemeFrom()。
+
+   原理：startViewTransition 会把当前页面整页快照成 ::view-transition-old(root)，
+   再把切换后的新界面快照成 ::view-transition-new(root)，两层叠在一起做过渡。
+   我们关掉两层自带的淡入淡出，只让「新界面」这一层用 clip-path: circle()
+   从按钮圆心向外长出来 —— 边缘扫过的地方直接是新主题的排版与配色。
+
+   ⚠ 这两条规则必须放在**全局**样式里：
+     克隆给 scoped 组件会因 data-v hash 匹配不到 ::view-transition-* 而失效。
+   ⚠ 不要给 ::view-transition-new(root) 写 transition/animation：
+     JS 侧用 Web Animations 直接驱动 clip-path，两者会互相覆盖。
+   ⚠ 默认 clip-path 是 circle(0)：
+     万一动画没跑起来（浏览器中途取消），页面停在旧主题上再瞬间换掉，
+     总比先闪一帧完整的新主题再播动画要好。
+   ========================================================================== */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  /* 旧界面始终在底层，不需要额外动效；显式写出来避免浏览器默认淡出 */
+  opacity: 1;
+}
+
+::view-transition-new(root) {
+  clip-path: circle(0px at var(--qf-theme-x, 50%) var(--qf-theme-y, 50%));
+  will-change: clip-path;
+}
+
+/* 注意：这里**不要**给 prefers-reduced-motion 写 display:none。
+   Windows 关掉「显示动画」时 Chromium 会把该媒体特性报成 reduce，
+   若在这里隐藏两层快照，切换会变成硬切 —— 正是「看不到过渡」的成因之一。
+   动效时长由 JS 控制（reduce 时 320ms，正常 620ms）。 */

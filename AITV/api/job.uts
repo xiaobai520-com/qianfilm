@@ -1,0 +1,361 @@
+/** 任务接口与基于 wx.request chunked 的 SSE 事件流。 */
+import { get, post, getToken, interceptRequest, interceptResponse } from '@/common/http.uts'
+import { parseJob } from './parse.uts'
+import { API_BASE } from '@/common/env.uts'
+import { JOB_POLL_MS, JOB_POLL_MAX_MS } from '@/common/env.uts'
+import { isTerminal } from '@/common/api.uts'
+import type { JobInfo } from '@/common/api.uts'
+
+// ---------------- 入队 ----------------
+
+/**
+ * 入队参数。
+ *
+ * input 里的字段随 kind 而变，这里不枚举 —— 枚举一份前端副本，
+ * 服务端加字段时就会漂移。真正的校验在服务端 validateJob。
+ */
+export type EnqueueInput = {
+	kind : string
+	input : UTSJSONObject
+	/** 计价哈希（/billing/quote 返回）。免费/管理员可不传 */
+	quoteHash : string
+	/** 幂等键：同一个 key 重复提交返回原任务，不会重复扣费 */
+	idempotencyKey : string
+}
+
+/**
+ * POST /projects/:id/jobs
+ *
+ * revision 只放在 input 里：web 端是 `{ revision: undefined, ...body, input: {revision, ...input} }`，
+ * 顶层那个 undefined 序列化时会被丢掉。这里只传 input，避免多一个顶层 revision。
+ */
+export function enqueueJob(projectId : string, body : EnqueueInput) : Promise<JobInfo> {
+	const req = new UTSJSONObject()
+	req['kind'] = body.kind
+	req['input'] = body.input
+	if (body.quoteHash.length > 0) { req['quoteHash'] = body.quoteHash }
+	if (body.idempotencyKey.length > 0) { req['idempotencyKey'] = body.idempotencyKey }
+	return post('/projects/' + projectId + '/jobs', req).then((res) => {
+		return parseJob(res)
+	})
+}
+
+/** 素材库任务：POST /assets/:id/jobs（资产不属于任何项目时走这条）。 */
+export function enqueueLibraryJob(assetId : string, body : EnqueueInput) : Promise<JobInfo> {
+	const req = new UTSJSONObject()
+	req['kind'] = body.kind
+	req['input'] = body.input
+	if (body.quoteHash.length > 0) { req['quoteHash'] = body.quoteHash }
+	if (body.idempotencyKey.length > 0) { req['idempotencyKey'] = body.idempotencyKey }
+	return post('/assets/' + assetId + '/jobs', req).then((res) => {
+		return parseJob(res)
+	})
+}
+
+// ---------------- 查询 / 控制 ----------------
+
+export function getJob(jobId : string) : Promise<JobInfo> {
+	return get('/jobs/' + jobId, null, 20000).then((res) => {
+		return parseJob(res)
+	})
+}
+
+export function cancelJob(jobId : string) : Promise<JobInfo> {
+	return post('/jobs/' + jobId + '/cancel').then((res) => {
+		return parseJob(res)
+	})
+}
+
+export function retryJob(jobId : string, quoteHash : string = '') : Promise<JobInfo> {
+	const body = new UTSJSONObject()
+	body['quoteHash'] = quoteHash
+	return post('/jobs/' + jobId + '/retry', body).then((res) => {
+		return parseJob(res)
+	})
+}
+
+/** GET /jobs 的一页。active 是全部进行中任务（不分页）。 */
+export type JobPage = {
+	jobs : JobInfo[]
+	active : JobInfo[]
+	total : number
+	hasMore : boolean
+}
+
+export function listJobs(projectId : string, limit : number, offset : number) : Promise<JobPage> {
+	const m = new Map<string, string>()
+	if (projectId.length > 0) { m.set('project', projectId) }
+	m.set('limit', '' + limit)
+	m.set('offset', '' + offset)
+	return get('/jobs', m).then((body) => {
+		const jobs : JobInfo[] = []
+		const ja = body.getArray<UTSJSONObject>('jobs')
+		if (ja != null) {
+			for (let i = 0; i < ja!.length; i++) {
+				jobs.push(parseJob(ja![i]))
+			}
+		}
+		const active : JobInfo[] = []
+		const aa = body.getArray<UTSJSONObject>('active')
+		if (aa != null) {
+			for (let i = 0; i < aa!.length; i++) {
+				active.push(parseJob(aa![i]))
+			}
+		}
+		const total = body.getNumber('total')
+		const more = body.getBoolean('hasMore')
+		return {
+			jobs: jobs, active: active,
+			total: total != null ? total! : 0,
+			hasMore: more != null ? more! : false
+		} as JobPage
+	})
+}
+
+// ---------------- SSE 任务流 ----------------
+
+type JobEventListener = (job : JobInfo) => void
+
+let streamTask : any | null = null
+let streamReconnect : number = 0
+let streamReconnectDelay : number = 1500
+let streamBuffer : string = ''
+let pendingUTF8 : number[] = []
+let streamSupportsChunks : boolean | null = null
+const streamListeners : JobEventListener[] = []
+
+/** UTF-8 chunk 转文本，并保留跨 chunk 的多字节尾部。 */
+function textOfChunk(buffer : ArrayBuffer) : string {
+	const bytes = new Uint8Array(buffer)
+	const all : number[] = pendingUTF8.concat(Array.from(bytes))
+	pendingUTF8 = []
+	let out : string = ''
+	let i : number = 0
+	while (i < all.length) {
+		const first : number = all[i]
+		let count : number = 1
+		let code : number = first
+		if (first >= 0xC2 && first <= 0xDF) { count = 2; code = first & 0x1F }
+		else if (first >= 0xE0 && first <= 0xEF) { count = 3; code = first & 0x0F }
+		else if (first >= 0xF0 && first <= 0xF4) { count = 4; code = first & 0x07 }
+		else if (first >= 0x80) { out = out + '\uFFFD'; i++; continue }
+		if (i + count > all.length) {
+			for (let k = i; k < all.length; k++) { pendingUTF8.push(all[k]) }
+			break
+		}
+		let valid : boolean = true
+		for (let k = 1; k < count; k++) {
+			const next : number = all[i + k]
+			if ((next & 0xC0) !== 0x80) { valid = false; break }
+			code = (code << 6) | (next & 0x3F)
+		}
+		if (!valid) { out = out + '\uFFFD'; i++; continue }
+		if (code <= 0xFFFF) {
+			out = out + String.fromCharCode(code)
+		} else {
+			const value : number = code - 0x10000
+			out = out + String.fromCharCode(0xD800 + (value >> 10), 0xDC00 + (value & 0x3FF))
+		}
+		i += count
+	}
+	return out
+}
+
+function dispatchSSE(text : string) : void {
+	streamBuffer = (streamBuffer + text).replace(new RegExp('\\r\\n', 'g'), '\n')
+	let boundary : number = streamBuffer.indexOf('\n\n')
+	while (boundary >= 0) {
+		const block : string = streamBuffer.substring(0, boundary)
+		streamBuffer = streamBuffer.substring(boundary + 2)
+		boundary = streamBuffer.indexOf('\n\n')
+
+		let eventName : string = 'message'
+		let data : string = ''
+		const lines = block.split('\n')
+		for (let i = 0; i < lines.length; i++) {
+			const line : string = lines[i]
+			if (line.startsWith('event:')) {
+				eventName = line.substring(6).trim()
+			} else if (line.startsWith('data:')) {
+				if (data.length > 0) { data = data + '\n' }
+				data = data + line.substring(5).trim()
+			}
+		}
+		if (eventName === 'ping' || data.length === 0) { continue }
+		const obj = JSON.parseObject(data)
+		if (obj == null) { continue }
+		const job : JobInfo = parseJob(obj)
+		for (const notify of streamListeners.slice()) {
+			notify(job)
+		}
+	}
+}
+
+function reconnectStream() : void {
+	if (streamReconnect !== 0 || streamListeners.length === 0 || getToken().length === 0) { return }
+	const delay : number = streamReconnectDelay
+	streamReconnectDelay = Math.min(15000, streamReconnectDelay * 2)
+	streamReconnect = setTimeout(() => {
+		streamReconnect = 0
+		connectStream()
+	}, delay) as number
+}
+
+function connectStream() : void {
+	if (streamTask != null || streamListeners.length === 0 || getToken().length === 0 || streamSupportsChunks === false) { return }
+	streamBuffer = ''
+	pendingUTF8 = []
+	const header = new UTSJSONObject()
+	header['Accept'] = 'text/event-stream'
+	header['Cache-Control'] = 'no-cache'
+	const url = API_BASE + '/jobs/events'
+	const token = interceptRequest(url, header)
+	const task = uni.request<string>({
+		url: url,
+		method: 'GET',
+		header: header,
+		dataType: 'text',
+		responseType: 'text',
+		enableChunked: true,
+		timeout: 0,
+		success: (_res : any) => {
+			if (streamTask !== task) { return }
+			streamTask = null
+			interceptResponse(_res.statusCode as number, token)
+			reconnectStream()
+		},
+		fail: (_err : any) => {
+			if (streamTask !== task) { return }
+			streamTask = null
+			reconnectStream()
+		}
+	} as any)
+	streamTask = task
+	if (task != null && task.onChunkReceived != null) {
+		streamSupportsChunks = true
+		task.onChunkReceived((chunk : any) => {
+			if (streamTask !== task || token !== getToken()) { return }
+			dispatchSSE(textOfChunk(chunk.data))
+			streamReconnectDelay = 1500
+		})
+	} else {
+		streamSupportsChunks = false
+		if (task != null) { task.abort() }
+		streamTask = null
+	}
+}
+
+/** 注册全局任务事件监听；连接随 App 存活，不随页面切换关闭。 */
+export function onJobEvent(fn : JobEventListener) : () => void {
+	streamListeners.push(fn)
+	connectStream()
+	return () => {
+		for (let i = streamListeners.length - 1; i >= 0; i--) {
+			if (streamListeners[i] === fn) { streamListeners.splice(i, 1) }
+		}
+	}
+}
+
+/** 主动登出时关闭连接，避免旧账号的事件继续进入新会话。 */
+export function stopJobStream() : void {
+	if (streamReconnect !== 0) {
+		clearTimeout(streamReconnect)
+		streamReconnect = 0
+	}
+	if (streamTask != null) {
+		streamTask.abort()
+		streamTask = null
+	}
+	streamBuffer = ''
+	pendingUTF8 = []
+	streamListeners.splice(0, streamListeners.length)
+	streamSupportsChunks = null
+}
+
+// ---------------- SSE 等待 ----------------
+
+export type JobWait = {
+	jobId : string
+	/** 收到终态后 resolve；不会 reject */
+	promise : Promise<JobInfo>
+	/** 主动放弃等待：移除当前任务监听，服务端任务继续运行 */
+	stop : () => void
+}
+
+// 正常进度由 SSE 推送。任务事件停更时补查详情，避免漏掉终态后一直显示生成中。
+const JOB_EVENT_IDLE_MS : number = 12000
+
+export function waitJob(
+	jobId : string,
+	onTick : ((job : JobInfo) => void) | null,
+) : JobWait {
+	let off : (() => void) | null = null
+	let resolveJob : ((job : JobInfo) => void) | null = null
+	let settled : boolean = false
+	let timer : number = 0
+	let checking : boolean = false
+	let eventVersion : number = 0
+	const deadline = Date.now() + JOB_POLL_MAX_MS
+	const promise = new Promise<JobInfo>((resolve) => { resolveJob = resolve })
+
+	const finish = (job : JobInfo) : void => {
+		if (settled) { return }
+		settled = true
+		if (timer !== 0) { clearTimeout(timer); timer = 0 }
+		if (off != null) { off!(); off = null }
+		if (resolveJob != null) { resolveJob!(job) }
+	}
+
+	const finishWithMessage = (status : string, message : string) : void => {
+		const box = new UTSJSONObject()
+		box['id'] = jobId
+		box['status'] = status
+		box['error'] = message
+		finish(parseJob(box))
+	}
+
+	function scheduleCheck() : void {
+		if (settled || checking) { return }
+		if (timer !== 0) { clearTimeout(timer) }
+		const delay = streamSupportsChunks === false ? JOB_POLL_MS : JOB_EVENT_IDLE_MS
+		const remaining = Math.max(0, deadline - Date.now())
+		timer = setTimeout(checkStatus, Math.min(delay, remaining)) as number
+	}
+
+	function checkStatus() : void {
+		timer = 0
+		if (settled) { return }
+		if (Date.now() >= deadline) {
+			finishWithMessage('failed', '任务等待超时，请到任务中心查看最新状态')
+			return
+		}
+		checking = true
+		const version = eventVersion
+		getJob(jobId).then((job) => {
+			if (settled || job.id !== jobId) { return }
+			const terminal = isTerminal(job.status)
+			if (terminal) { finish(job) }
+			if ((terminal || version === eventVersion) && onTick != null) { onTick!(job) }
+		}).catch(() => {
+			// 网络恢复后重新核对状态。
+		}).finally(() => {
+			checking = false
+			scheduleCheck()
+		})
+	}
+
+	off = onJobEvent((job : JobInfo) => {
+		if (settled || job.id !== jobId) { return }
+		eventVersion++
+		if (isTerminal(job.status)) { finish(job) }
+		if (onTick != null) { onTick!(job) }
+		scheduleCheck()
+	})
+	checkStatus()
+
+	return {
+		jobId: jobId,
+		promise: promise,
+		stop: () => { if (!settled) { finishWithMessage('cancelled', '本地会话已结束') } }
+	} as JobWait
+}

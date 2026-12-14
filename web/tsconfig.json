@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "jsx": "preserve",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    },
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "vite.config.ts"],
+  // src/engine 是搬进来的 3D 白模引擎（约 1200 个文件，源自 Toonflow）。
+  // 它**不参与**业务前端的类型检查，理由：
+  //   1. 运行时完全隔离 —— 业务代码没有任何 `from '@/engine'`，两者只通过
+  //      public/nodes/trumanMap.umd.js 这个编译产物通信；
+  //   2. 它自带浏览器/Worker(ffmpeg)/Bun 等多套目标，跟本项目的 tsconfig 不同源，
+  //      硬塞进同一个 check 会报几十条与业务无关的错（.ts 后缀导入、Bun 全局、
+  //      SpeechRecognition 等）；
+  //   3. 它的正确性由 `npm run build:engine`（vite UMD 构建）单独保证。
+  // 想单独检查引擎就写一份 tsconfig.engine.json，别混在一起。
+  "exclude": ["src/engine"]
+}

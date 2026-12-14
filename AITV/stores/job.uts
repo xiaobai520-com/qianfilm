@@ -1,0 +1,372 @@
+/**
+ * 任务状态 + 「计价 → 入队 → 订阅 → 刷新」。
+ *
+ * 这套流程是照 web/renderer 的 ProjectView.runJob 抄的，顺序不能改：
+ *
+ *   ① 计价 POST /billing/quote
+ *      required=true 时必须让用户确认；409「此模型尚未配置积分计价」必须拦下
+ *      （否则用户以为免费，实际提交时才炸）。
+ *   ② 入队 POST /projects/:id/jobs，把 quote.hash 一起带上
+ *      —— 服务端用它核对「用户确认的那份报价」与「现在的报价」是否一致。
+ *   ③ 订阅 GET /jobs/events 的 SSE 分块流，进终态才结算。
+ *   ④ completed 后重新拉项目：生成结果全在项目 JSON 里，不刷新就看不到。
+ *
+ * 为什么把整个流程收在一个函数里，而不是每页各写一遍：
+ *   漏掉任何一步都有具体后果 —— 漏计价=白送或暴扣、漏 quoteHash=报价漂移被拒、
+ *   漏刷新=用户看到「生成成功」但画面没变。收在一处才能保证每次都完整。
+ */
+import { reactive } from 'vue'
+import * as jobApi from '@/api/job.uts'
+import * as billingApi from '@/api/billing.uts'
+import * as projectStore from '@/stores/project.uts'
+import { ApiError, errorMessage } from '@/common/http.uts'
+import type { JobInfo, Project } from '@/common/api.uts'
+
+export type JobState = {
+	/** 正在跑的任务；null = 空闲 */
+	active : JobInfo | null
+	/** 有任务在跑 —— 界面据此禁用按钮，避免并发入队互相打 revision */
+	running : boolean
+	/** 0~100 */
+	progress : number
+	/** 最近一次失败原因 */
+	lastError : string
+	/** 最近一次成功的任务种类，界面可以据此做「生成完了跳到那段」这类后续动作 */
+	lastDoneKind : string
+}
+
+export type QuotePromptState = {
+	page : string
+	total : number
+	items : billingApi.QuoteItem[]
+}
+
+export const jobState = reactive({
+	active: null,
+	running: false,
+	progress: 0,
+	lastError: '',
+	lastDoneKind: ''
+} as JobState)
+
+export const quotePrompt = reactive({
+	page: '',
+	total: 0,
+	items: [] as billingApi.QuoteItem[]
+} as QuotePromptState)
+
+let finishQuote : ((confirmed : boolean) => void) | null = null
+
+export function resolveQuote(confirmed : boolean) : void {
+	const finish = finishQuote
+	finishQuote = null
+	quotePrompt.page = ''
+	if (finish != null) { finish!(confirmed) }
+}
+
+let waiter : jobApi.JobWait | null = null
+let runGeneration : number = 0
+
+/** 清理登出/401 后的本地任务视图；远端任务不受影响。 */
+export function resetForLogout() : void {
+	runGeneration++
+	resolveQuote(false)
+	if (waiter != null) {
+		waiter!.stop()
+		waiter = null
+	}
+	jobState.active = null
+	jobState.running = false
+	jobState.progress = 0
+	jobState.lastError = ''
+}
+
+/** 取消任务：通知服务端，后续终态由 SSE 驱动本地收尾。 */
+export function cancelActive() : Promise<void> {
+	const cur = jobState.active
+	if (cur == null) { return new Promise<void>((resolve) => { resolve() }) }
+	return jobApi.cancelJob(cur!.id).then(() => {
+		// SSE carries the terminal state and settles the task waiter.
+		return
+	}).catch((e : ApiError) => {
+		jobState.lastError = e.message
+		return
+	})
+}
+
+// -------------------- 计价确认 --------------------
+
+export function confirmQuote(total : number, items : billingApi.QuoteItem[]) : Promise<boolean> {
+	return new Promise<boolean>((resolve) => {
+		const pages = getCurrentPages()
+		if (finishQuote != null || pages.length === 0) {
+			resolve(false)
+			return
+		}
+		const route : string = pages[pages.length - 1].route
+		if (route !== 'pages/storyboard/storyboard' && route !== 'pages/jobs/jobs') {
+			resolve(false)
+			return
+		}
+		quotePrompt.total = total
+		quotePrompt.items = items
+		finishQuote = resolve
+		quotePrompt.page = route.startsWith('/') ? route.substring(1) : route
+	})
+}
+
+// -------------------- 主流程 --------------------
+
+export type RunOptions = {
+	kind : string
+	/** 入队 input（必须含 revision / episodeId 等后端要的字段） */
+	input : UTSJSONObject
+	/** 成功后用户看到的提示 */
+	doneMsg : string
+	/** 任务进度回调（可选，界面自己也能读 jobState） */
+	onTick : ((status : string, progress : number) => void) | null
+}
+
+export type RunResult = {
+	ok : boolean
+	/** 失败原因（ok=false 时有值） */
+	error : string
+	/** 完成后的最新项目（ok=true 时通常非空） */
+	project : Project | null
+}
+
+function result(ok : boolean, error : string, project : Project | null) : RunResult {
+	return { ok: ok, error: error, project: project } as RunResult
+}
+
+/**
+ * 跑一个生成任务。
+ *
+ * 返回的 Promise 不会 reject —— 所有失败都折成 {ok:false, error}，
+ * 页面只管 `if (!r.ok) toast(r.error)`。
+ */
+export function run(opt : RunOptions) : Promise<RunResult> {
+	const p = projectStore.projectState.current
+	if (p == null) {
+		return new Promise<RunResult>((resolve) => { resolve(result(false, '没有打开的项目', null)) })
+	}
+	if (jobState.running) {
+		return new Promise<RunResult>((resolve) => {
+			resolve(result(false, '已有任务在执行中，请等待完成', null))
+		})
+	}
+	const proj : Project = p!
+	const generation : number = runGeneration
+	const pages = getCurrentPages()
+	const origin = pages.length > 0 ? pages[pages.length - 1] : null
+	jobState.running = true
+	jobState.active = null
+	jobState.progress = 0
+	jobState.lastError = ''
+
+	// ① 计价
+	return billingApi.quoteJob(proj.id, opt.kind, proj.revision, opt.input).then((quote) => {
+		if (generation !== runGeneration) { return result(false, '', null) }
+		if (!quote.required) {
+			return runEnqueue(proj, opt, '', generation)
+		}
+		if (quote.hash.length === 0) { throw new ApiError('未收到有效的生成报价，请重试', 502) }
+		// 报价回来时可能已经离开工作台，不能在其他页展示或确认这笔费用。
+		const current = getCurrentPages()
+		if (origin == null || current.length === 0 || current[current.length - 1] !== origin) {
+			jobState.running = false
+			return result(false, '', null)
+		}
+		return confirmQuote(quote.total, quote.items).then((ok) => {
+			if (generation !== runGeneration) { return result(false, '', null) }
+			if (!ok) {
+				jobState.running = false
+				return result(false, '已取消生成', null)
+			}
+			return runEnqueue(proj, opt, quote.hash, generation)
+		})
+	}, (e : ApiError) => {
+		if (generation !== runGeneration) { return result(false, '', null) }
+		// 网络问题可交由入队接口再次计价。明确的服务端拒绝直接展示。
+		if (e instanceof ApiError && e.status === 0) { return runEnqueue(proj, opt, '', generation) }
+		throw e
+	}).catch((err : any) => {
+		if (generation !== runGeneration) { return result(false, '', null) }
+		const message = errorMessage(err, '提交生成任务失败')
+		if (err instanceof ApiError && err.status === 409 && message.startsWith('项目已更新')) {
+			return projectStore.refreshCurrent(proj.id).then((fresh) => {
+				if (generation !== runGeneration) { return result(false, '', null) }
+				jobState.running = false
+				jobState.lastError = fresh != null ? '已刷新项目，请重新提交' : message
+				return result(false, jobState.lastError, fresh)
+			})
+		}
+		jobState.running = false
+		jobState.lastError = message
+		return result(false, message, null)
+	})
+}
+
+function runEnqueue(proj : Project, opt : RunOptions, quoteHash : string, generation : number) : Promise<RunResult> {
+	const body = {
+		kind: opt.kind,
+		input: opt.input,
+		quoteHash: quoteHash,
+		// 幂等键：同一次点击重复提交（弱网点两下）只算一个任务。
+		// 带上时间戳而不是固定串 —— 固定串会让「第二次真的想再生成一次」被当成重复。
+		idempotencyKey: proj.id + ':' + opt.kind + ':' + Date.now()
+	} as jobApi.EnqueueInput
+
+	return jobApi.enqueueJob(proj.id, body).then((job) => {
+		if (generation !== runGeneration) { return result(false, '', null) }
+		if (job.id.length === 0) { throw new ApiError('服务器未返回任务编号，请到任务中心查看', 502) }
+		jobState.active = job
+		jobState.progress = job.progress
+		// ② 订阅任务状态
+		const w = jobApi.waitJob(job.id, (current : JobInfo) => {
+			jobState.active = current
+			jobState.progress = current.progress
+			if (opt.onTick != null) { opt.onTick!(current.status, current.progress) }
+		})
+		waiter = w
+		return w.promise.then((final) => {
+			if (waiter === w) { waiter = null }
+			if (generation !== runGeneration) { return result(false, '', null) }
+			jobState.active = final
+			const completed = final.status === 'completed'
+			const message = completed ? '' : errorMessage(final.error, '任务未完成')
+			if (completed) {
+				jobState.progress = 100
+				jobState.lastDoneKind = opt.kind
+			}
+			// 批量任务部分失败时，已成功的图片也已经写入项目。
+			return projectStore.refreshCurrent(proj.id).then((fresh) => {
+				if (generation !== runGeneration) { return result(false, '', null) }
+				jobState.running = false
+				jobState.lastError = message
+				return result(completed, message, fresh)
+			})
+		})
+	})
+}
+
+// -------------------- 便捷入口 --------------------
+
+/**
+ * 生成类任务里最常用的几种，包一层省得每处手拼 input。
+ *
+ * 注意 input 里必须带 revision：后端 validateJob / 写回都用它做乐观锁。
+ * 这里的 revision 一律取「当前项目的最新值」—— 不要由调用方传，
+ * 否则任务排队期间别人改过项目就会写回失败。
+ */
+function currentRevision() : number {
+	const p = projectStore.projectState.current
+	return p != null ? p!.revision : 0
+}
+
+function baseInput(episodeId : string) : UTSJSONObject {
+	const b = new UTSJSONObject()
+	b['revision'] = currentRevision()
+	if (episodeId.length > 0) { b['episodeId'] = episodeId }
+	return b
+}
+
+/** 生成故事大纲（项目级，不需要 episodeId）。 */
+export function runOutline() : Promise<RunResult> {
+	return run({
+		kind: 'outline', input: baseInput(''),
+		doneMsg: '故事大纲已生成', onTick: null
+	} as RunOptions)
+}
+
+/**
+ * 生成某一集的剧本 + 分镜。
+ *
+ * shotTiming 是「分段最短/最长秒数」；requestedModel 是本次编排使用的视频模型。
+ * 两个都走 job input，后端 storyboardPlanForEpisode 会按模型能力夹取区间，
+ * ApplyJobModels 会校验并冻结 requestedModels.video。
+ */
+export function runShots(episodeId : string, shotTiming : UTSJSONObject | null = null, requestedModel : string = '') : Promise<RunResult> {
+	const b = baseInput(episodeId)
+	if (shotTiming != null) { b['shotTiming'] = shotTiming }
+	if (requestedModel.length > 0) {
+		const requested = new UTSJSONObject()
+		requested['video'] = requestedModel
+		b['requestedModels'] = requested
+	}
+	return run({
+		kind: 'shots', input: b,
+		doneMsg: '分镜已生成', onTick: null
+	} as RunOptions)
+}
+
+/** 只重排本集分段（保留镜头内容，按 shotTiming 重新分组）。 */
+export function runShotLayout(episodeId : string, shotTiming : UTSJSONObject | null = null, requestedModel : string = '') : Promise<RunResult> {
+	const b = baseInput(episodeId)
+	if (shotTiming != null) { b['shotTiming'] = shotTiming }
+	if (requestedModel.length > 0) {
+		const requested = new UTSJSONObject()
+		requested['video'] = requestedModel
+		b['requestedModels'] = requested
+	}
+	return run({
+		kind: 'shot-layout', input: b,
+		doneMsg: '分段已重排', onTick: null
+	} as RunOptions)
+}
+
+/** 识别本集资产（角色 / 场景 / 道具）。 */
+export function runAssets(episodeId : string) : Promise<RunResult> {
+	return run({
+		kind: 'assets', input: baseInput(episodeId),
+		doneMsg: '资产识别完成', onTick: null
+	} as RunOptions)
+}
+
+/** 生成某个资产的形象图。appearanceId 为空 = 主图。 */
+export function runAssetImage(episodeId : string, assetId : string, appearanceId : string, model : string = '', referenceMode : string = '') : Promise<RunResult> {
+	const b = baseInput(episodeId)
+	b['assetId'] = assetId
+	if (appearanceId.length > 0) { b['appearanceId'] = appearanceId }
+	if (model.length > 0) { b['model'] = model }
+	if (referenceMode.length > 0) { b['imageReferenceMode'] = referenceMode }
+	return run({ kind: 'image', input: b, doneMsg: '形象已生成', onTick: null } as RunOptions)
+}
+
+/**
+ * 生成一个分段的视频。
+ *
+ * shotId 传段内首镜 id，segmentId 传同一值 —— 后端按 segmentId 找段、
+ * 按 shotId 定位（分段视频是整段一条，挂在段首镜上）。
+ */
+export function runSegmentVideo(episodeId : string, segmentId : string) : Promise<RunResult> {
+	const b = baseInput(episodeId)
+	b['shotId'] = segmentId
+	b['segmentId'] = segmentId
+	return run({ kind: 'video', input: b, doneMsg: '分段视频已生成', onTick: null } as RunOptions)
+}
+
+/**
+ * 批量生成。
+ *
+ * targets 每一项自带 kind/episodeId/shotId|assetId，
+ * parallel=true 让后端**有多少就同时起多少**（用户明确要求，不要限量）。
+ */
+export function runBatch(targets : UTSJSONObject[]) : Promise<RunResult> {
+	// UTSJSONObject 装数组：先塞进一个普通数组再赋给 key
+	const arr : any[] = []
+	for (let i = 0; i < targets.length; i++) { arr.push(targets[i]) }
+	const input = new UTSJSONObject()
+	input['targets'] = arr
+	input['parallel'] = true
+	input['revision'] = currentRevision()
+	return run({ kind: 'batch', input: input, doneMsg: '批量任务已完成', onTick: null } as RunOptions)
+}
+
+/** 合成成片。 */
+export function runRender(episodeId : string) : Promise<RunResult> {
+	return run({
+		kind: 'render', input: baseInput(episodeId),
+		doneMsg: '视频已合成', onTick: null
+	} as RunOptions)
+}

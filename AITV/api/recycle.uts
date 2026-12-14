@@ -1,0 +1,68 @@
+import { get, post, del, strOf, numOf, arrOf } from '@/common/http.uts'
+
+export type RecycleEntry = {
+	id: string
+	projectId: string
+	projectTitle: string
+	episodeId: string
+	episodeTitle: string
+	kind: string
+	label: string
+	size: number
+	shotId: string
+	mediaUrl: string
+	createdAt: string
+	expiresAt: string
+	daysLeft: number
+}
+
+export type RecycleResult = {
+	items: RecycleEntry[]
+	total: number
+	retentionDays: number
+}
+
+export function listRecycle() : Promise<RecycleResult> {
+	return get('/recycle').then((body) => {
+		const raw = arrOf(body, 'items')
+		const items : RecycleEntry[] = []
+		for (let i = 0; i < raw.length; i++) {
+			const row = raw[i]
+			items.push({
+				id: strOf(row, 'id'),
+				projectId: strOf(row, 'projectId'),
+				projectTitle: strOf(row, 'projectTitle'),
+				episodeId: strOf(row, 'episodeId'),
+				episodeTitle: strOf(row, 'episodeTitle'),
+				kind: strOf(row, 'kind'),
+				label: strOf(row, 'label'),
+				size: numOf(row, 'size'),
+				shotId: strOf(row, 'shotId'),
+				mediaUrl: strOf(row, 'mediaUrl'),
+				createdAt: strOf(row, 'createdAt'),
+				expiresAt: strOf(row, 'expiresAt'),
+				daysLeft: numOf(row, 'daysLeft')
+			} as RecycleEntry)
+		}
+		return {
+			items: items,
+			total: numOf(body, 'total'),
+			retentionDays: numOf(body, 'retentionDays', 60)
+		} as RecycleResult
+	})
+}
+
+export function restoreRecycle(id : string) : Promise<number> {
+	const body = new UTSJSONObject()
+	const ids : string[] = [id]
+	body['ids'] = ids
+	return post('/recycle/' + encodeURIComponent(id) + '/restore', body).then((res) => numOf(res, 'restored'))
+}
+
+export function deleteRecycle(id : string) : Promise<void> {
+	return del('/recycle/' + encodeURIComponent(id)).then(() => { return })
+}
+
+export function clearRecycle() : Promise<number> {
+	return del('/recycle').then((res) => numOf(res, 'deleted'))
+}

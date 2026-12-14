@@ -1,0 +1,402 @@
+/* ==========================================================================
+   truman.css —— 白模预演页 / 3D 导演台的亮色兜底
+   --------------------------------------------------------------------------
+   build/theme-light.mjs 会在构建期给每条含颜色的规则克隆一份
+   `html[data-theme="light"]` 版本，但它**只认硬编码色值**。
+   这两个区块的配色是走 `--el-*` → `--cn-*` 变量链的，
+   派生器看到的是 `var(--el-text-color-primary)`，无从映射，
+   于是原规则里的 var() 被原样抄下来 —— 变量在亮色下换成了浅色值，
+   卡片边框、遮罩、阴影就全糊了（实测：.composer 的 border 变透明，
+   .sceneCreate 的描边消失，遮罩变浅灰）。
+
+   这里用两条硬规则收口，只作用于 html[data-theme="light"]，暗色零影响：
+     1. 覆盖派生器产出的 `.trumanMap` 变量块，把亮色下必须变深的那几档
+        重新钉死（--el-bg-color / --el-bg-color-overlay / --el-fill-color*）。
+     2. 直接用项目 token（--cn-*）给关键结构元素补描边与阴影 ——
+        它们在 .cn-shell 里没有兜底值，页面级拿不到。
+
+   引入位置：styles/index.ts 最后（theme-light.css 之后）。
+   ========================================================================== */
+
+html[data-theme='light'] .trumanMap {
+  /* 1. 变量重钉：派生器会把这两档压成 #c4c4ca / #c7c7c7（脏灰），
+        亮色下真正的「面」应当接近纯白，「底」比「面」略深一点点。 */
+  --el-bg-color: #f4f5f7;
+  --el-bg-color-overlay: #ffffff;
+  --el-fill-color-light: rgba(17, 22, 31, 0.05);
+  --el-fill-color: rgba(17, 22, 31, 0.09);
+  --el-text-color-primary: #12161f;
+  --el-text-color-secondary: rgba(17, 22, 31, 0.58);
+  --el-text-color-regular: #12161f;
+  --el-color-primary: #2563c9;
+}
+
+/* 2. 结构元素补描边：派生器把 color-mix(... 10%, transparent) 当透明处理掉了，
+      亮色下卡片边界完全消失。统一换成显式半透明深色。 */
+html[data-theme='light'] .trumanMap .composer,
+html[data-theme='light'] .trumanMap .sceneCreate,
+html[data-theme='light'] .trumanMap .sceneCard,
+html[data-theme='light'] .trumanMap .suggestion,
+html[data-theme='light'] .trumanMap .shotCard {
+  border-color: rgba(17, 22, 31, 0.1);
+}
+
+html[data-theme='light'] .trumanMap .composer {
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow:
+    0 30px 60px -30px rgba(17, 22, 31, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme='light'] .trumanMap .sceneCreate {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+html[data-theme='light'] .trumanMap .sceneCard {
+  background: #ffffff;
+  box-shadow: 0 2px 10px -4px rgba(17, 22, 31, 0.1);
+}
+
+html[data-theme='light'] .trumanMap .suggestion {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+/* 缩略图底：暗色下是深灰渐变，亮色下要浅，但派生器把它抄成了 #bfc5ce 的
+   纯灰 —— 跟参考的 #c6cdd8→#eef1f5 双色渐变对不上，重新给回渐变。 */
+html[data-theme='light'] .trumanMap .shotCard,
+html[data-theme='light'] .trumanMap .sceneCover {
+  background: linear-gradient(#c6cdd8, #eef1f5 70%);
+}
+
+/* 遮罩：派生器按「半透明黑 = 遮罩 → 保留」处理，但 .pickerOverlay 写的是
+   rgba(2,6,22,.42)，符合保留规则，只是亮色下这层太黑，压到更轻。 */
+html[data-theme='light'] .trumanMap .pickerOverlay {
+  background: rgba(2, 6, 22, 0.28);
+}
+
+/* 3D 导演台（画在 canvas 上，靠 --cn-* 上色）：
+   它被 Teleport 到 body，脱离 .cn-shell，根节点 .directorOverlay 自己重放了
+   全套 --cn-*（见 SceneEditor.vue）。这里只兜遮罩太黑这一件事。 */
+html[data-theme='light'] .directorOverlay {
+  background: rgba(2, 6, 22, 0.28);
+}
+
+/* ==========================================================================
+   白模编辑器（.sceneStudio）—— 强制暗色 UI
+   --------------------------------------------------------------------------
+   ⚠️ 这里**不能**跟着 light 主题走浅色，必须钉成暗色。原因：
+
+   trumanMap 的 sceneStudio.vue 第 5861 行是
+       `background: var(--el-bg-color); color: var(--el-text-color-primary);`
+   整个编辑器的面板、按钮、滑杆、下拉，配色 100% 由 `--el-*` 变量驱动，
+   它自己一档颜色都不写。参考项目里这个节点跑在 Toonflow 的**暗色**宿主里，
+   所以拿到的是深底浅字。
+
+   ⚠️ 关键：编辑器**不在 .trumanStudio 里**！
+   实测 DOM 链（probe_cv.mjs，2026-11-25）：
+       body.el-popup-parent--hidden        bg #f4f4f4  --el-bg-color #c7c7c7
+        └ .el-overlay.el-modal-dialog      bg rgba(0,0,0,.5)
+          └ .el-overlay-dialog
+            └ .el-dialog.is-fullscreen    bg #c7c7c7   ← 脏灰铺满
+              └ .el-dialog__body
+                └ .sceneStudio            bg #c7c7c7   ← 真正的编辑器根
+                  └ main.worldCanvas      (透明)
+                    └ canvas              (WebGL，像素全透明)
+   sceneStudio.vue 用 `<el-dialog fullscreen>` 把自己 **Teleport 到 body**，
+   所以 .trumanStudio 上的变量它一个都继承不到（那是隐藏的 320×240 挂载位）。
+   必须直接把变量钉在 .sceneStudio 上 —— 它才是继承链的起点。
+
+   我们这边主题是 light，build/theme-light.mjs 把 `--el-bg-color` 派生成
+   `#c7c7c7`、`--el-fill-color` 派生成 `#bfc5cf`（脏灰）。结果就是：
+     - 三维世界（WebGL canvas 本身是透明的，衬在面板底色上）整片糊成灰雾
+     - 左侧「世界/素材/画笔/演绎」四栏只剩图标，文字和底色同灰度，看不见
+     - 右下素材面板浮在半空、边界消失
+
+   实测（probe_shot2.mjs，2026-11-24）：
+     --el-bg-color #c7c7c7 / --el-fill-color #bfc5cf / --el-fill-color-light #b9c4d4
+     --el-text-color-secondary #686a6d  ← 文字是这个灰，压在 #c7c7c7 上几乎不可辨
+
+   所以这里把 .sceneStudio 当一个新的配色环境，重放整套暗色 --el-*。
+   取值对齐 element-plus 官方暗色主题（theme-chalk/dark/css-vars.css）：
+   底 #141414 / 面 #1d1e1f / 文字 #e5eaf3，再按项目里 3D 舞台的 #0a0d14 调深一档，
+   让面板浮起来、世界不糊。
+
+   配套：build/theme-light.mjs 的 LOCKED_PREFIXES 加了 'trumanStudio' 与
+   'sceneStudio'，避免生成器再按变量名把这套暗色令牌翻成浅色。
+   -------------------------------------------------------------------------- */
+.sceneStudio {
+  /* 底色分层：page < bg < overlay，越靠上的面越亮，卡片才有层次 */
+  --el-bg-color-page: #0a0d14;
+  --el-bg-color: #12151d;
+  --el-bg-color-overlay: #1a1e28;
+
+  /* 填充：hover / 选中态。用白叠加而不是灰叠加，暗色下才不发脏 */
+  --el-fill-color-blank: #12151d;
+  --el-fill-color: rgba(255, 255, 255, 0.09);
+  --el-fill-color-light: rgba(255, 255, 255, 0.06);
+  --el-fill-color-lighter: rgba(255, 255, 255, 0.04);
+  --el-fill-color-extra-light: rgba(255, 255, 255, 0.03);
+  --el-fill-color-dark: rgba(255, 255, 255, 0.12);
+  --el-fill-color-darker: rgba(255, 255, 255, 0.16);
+
+  /* 文字：主/次/辅三档都必须比底色亮足够多，否则工具栏会「只剩图标」 */
+  --el-text-color-primary: #e8ecf5;
+  --el-text-color-regular: #c3cbd9;
+  --el-text-color-secondary: #9aa7bd;
+  --el-text-color-placeholder: #6b7788;
+  --el-text-color-disabled: #4c5666;
+
+  /* 描边：暗色下靠这层线划出面板边界，缺了就「浮在半空」 */
+  --el-border-color: rgba(255, 255, 255, 0.14);
+  --el-border-color-light: rgba(255, 255, 255, 0.1);
+  --el-border-color-lighter: rgba(255, 255, 255, 0.07);
+  --el-border-color-extra-light: rgba(255, 255, 255, 0.05);
+  --el-border-color-dark: rgba(255, 255, 255, 0.2);
+  --el-border-color-darker: rgba(255, 255, 255, 0.26);
+
+  /* 主色：沿用项目蓝，暗底上提亮一档保证可读 */
+  --el-color-primary: #4d8dff;
+  --el-color-primary-light-3: #3a72d9;
+  --el-color-primary-light-5: #2b559e;
+  --el-color-primary-light-7: #1f3d73;
+  --el-color-primary-light-8: #1a325e;
+  --el-color-primary-light-9: #152747;
+  --el-color-primary-dark-2: #6ba3ff;
+
+  /* 遮罩 / 阴影：暗色下遮罩要更重，阴影要更深才看得见浮层 */
+  --el-overlay-color: rgba(2, 6, 22, 0.85);
+  --el-mask-color: rgba(2, 6, 22, 0.72);
+  --el-box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+  --el-box-shadow-light: 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+
+  background: var(--el-bg-color-page);
+  color: var(--el-text-color-primary);
+}
+
+/* 编辑器里的原生控件（select / option / input）不吃 --el-*，
+   浏览器默认是「浅底深字」，在暗色面板上会炸出一块白。
+   这里统一压成暗色，并且 color-scheme 让下拉箭头、滚动条也变暗。 */
+.sceneStudio {
+  color-scheme: dark;
+}
+
+.sceneStudio select,
+.sceneStudio option,
+.sceneStudio input,
+.sceneStudio textarea {
+  color: var(--el-text-color-primary);
+  background-color: var(--el-bg-color-overlay);
+  border-color: var(--el-border-color);
+}
+
+/* 三维舞台本身是透明 canvas，衬在 .sceneStudio 的底色上。
+   底色已经压到 #0a0d14，这里再补一层径向渐变压暗四周，
+   避免大面积纯平色看起来像「加载失败的一片灰」。 */
+.sceneStudio canvas {
+  background: transparent;
+}
+
+/* ==========================================================================
+   把 el-dialog 那一圈祖先也压暗
+   --------------------------------------------------------------------------
+   .sceneStudio 自己已经是深色了，但它是被 <el-dialog fullscreen> 包着的，
+   而 dialog 的每一层**都有自己的 background**，会从内层透出来：
+
+       .el-overlay.el-modal-dialog   bg rgba(0,0,0,.5)   ← 半透明遮罩，正常
+        └ .el-dialog.is-fullscreen   bg #c7c7c7         ← 脏灰，必须换掉
+          └ .el-dialog__body         bg transparent     ← 透明，没问题
+            └ .sceneStudio           bg #12151d         ← 已修好
+
+   全屏 dialog 的 body 是全透明的，所以真正铺底的是 .el-dialog.is-fullscreen
+   这一层。它继承的是 html 上的 `--el-bg-color: #c7c7c7`，必须单独盖。
+
+   用 `.sceneStudio` 做锚点（:has 不必要，直接按 dialog 特征选择器命中也行，
+   但为了不误伤其他全屏 dialog，这里限定「里面装着 sceneStudio」的那一个）。
+   -------------------------------------------------------------------------- */
+.el-dialog.is-fullscreen:has(> .el-dialog__body > .sceneStudio),
+.el-dialog.is-fullscreen:has(.sceneStudio) {
+  background: #0a0d14;
+  --el-bg-color: #12151d;
+  --el-text-color-primary: #e8ecf5;
+}
+
+/* 遮罩层：暗色下用更重的深靛，别用元素默认的 rgba(0,0,0,.5) 灰 */
+.el-overlay:has(> .el-overlay-dialog > .el-dialog.is-fullscreen .sceneStudio) {
+  background: rgba(2, 6, 22, 0.85);
+}
+
+/* ==========================================================================
+   3D 导演台（画布节点 director3dNode）
+   --------------------------------------------------------------------------
+   sceneEditor.vue 用 `<el-dialog class="directorDialog" appendToBody>`，
+   不是 fullscreen，所以它没有被上面那组 :has() 覆盖到。
+
+   实测（probe_d3color.mjs，2026-11-24 1600×1000）：
+       .directorDialog                 bg rgb(199,199,199)   ← 脏灰
+       .directorDialog --el-bg-color   #c7c7c7
+       .directorDialog --el-text-color-primary  #303133      ← 近黑
+       color-scheme                    light
+
+   表现和 sceneStudio 一模一样：面板糊灰、右侧「方案」栏的文字几乎看不见、
+   底部时间轴按钮浮空。原因也是同一个 —— 它整份配色走 `--el-*`，
+   而 build/theme-light.mjs 按变量名把暗色令牌翻成了浅色。
+
+   directorDialog 自己就是继承链起点（el-dialog 类挂在 dialog 元素上），
+   所以直接把暗色令牌钉在它身上即可，不需要 :has() 找祖先。
+   -------------------------------------------------------------------------- */
+.directorDialog {
+  --el-bg-color-page: #0a0d14;
+  --el-bg-color: #12151d;
+  --el-bg-color-overlay: #1a1e28;
+
+  --el-fill-color-blank: #12151d;
+  --el-fill-color: rgba(255, 255, 255, 0.09);
+  --el-fill-color-light: rgba(255, 255, 255, 0.06);
+  --el-fill-color-lighter: rgba(255, 255, 255, 0.04);
+  --el-fill-color-extra-light: rgba(255, 255, 255, 0.03);
+  --el-fill-color-dark: rgba(255, 255, 255, 0.12);
+  --el-fill-color-darker: rgba(255, 255, 255, 0.16);
+
+  --el-text-color-primary: #e8ecf5;
+  --el-text-color-regular: #c3cbd9;
+  --el-text-color-secondary: #9aa7bd;
+  --el-text-color-placeholder: #6b7788;
+  --el-text-color-disabled: #4c5666;
+
+  --el-border-color: rgba(255, 255, 255, 0.14);
+  --el-border-color-light: rgba(255, 255, 255, 0.1);
+  --el-border-color-lighter: rgba(255, 255, 255, 0.07);
+  --el-border-color-extra-light: rgba(255, 255, 255, 0.05);
+  --el-border-color-dark: rgba(255, 255, 255, 0.2);
+  --el-border-color-darker: rgba(255, 255, 255, 0.26);
+
+  --el-color-primary: #4d8dff;
+  --el-color-primary-light-3: #3a72d9;
+  --el-color-primary-light-5: #2b559e;
+  --el-color-primary-light-7: #1f3d73;
+  --el-color-primary-light-8: #1a325e;
+  --el-color-primary-light-9: #152747;
+  --el-color-primary-dark-2: #6ba3ff;
+
+  --el-overlay-color: rgba(2, 6, 22, 0.85);
+  --el-mask-color: rgba(2, 6, 22, 0.72);
+  --el-box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
+  --el-box-shadow-light: 0 6px 18px -6px rgba(0, 0, 0, 0.5);
+
+  background: var(--el-bg-color-page);
+  color: var(--el-text-color-primary);
+  color-scheme: dark;
+}
+
+/* 导演台里也有原生 select/input（关键帧、机位参数），同样要压暗 */
+.directorDialog select,
+.directorDialog option,
+.directorDialog input,
+.directorDialog textarea {
+  color: var(--el-text-color-primary);
+  background-color: var(--el-bg-color-overlay);
+  border-color: var(--el-border-color);
+}
+
+/* 遮罩也换深靛色 */
+.el-overlay:has(> .el-overlay-dialog > .el-dialog.directorDialog) {
+  background: rgba(2, 6, 22, 0.8);
+}
+
+/* ==========================================================================
+   白模引擎的弹窗模式（画布节点打开 trumanMap，layout: 'dialog'）
+   --------------------------------------------------------------------------
+   同一个 .trumanMapDialog 有两种形态：
+
+     独立页 /truman-studio  ——  el-dialog[fullscreen]，由 .sceneStudio 自己铺暗底
+     画布节点（3D 导演台）   ——  el-dialog 不带 fullscreen、加 .trumanMapDialogInline
+
+   后者的 **dialog 外壳**（圆角、1px 边框、外阴影）没有 .sceneStudio 兜底，
+   继承的是 html 上的亮色令牌，于是出现「白边框包着黑画布」。
+   这里把外壳也钉成暗色。
+
+   ⚠️ 顺带说明为什么锁 `trumanMapDialog` 前缀：build/theme-light.mjs 的派生器
+   看到 `--el-bg-color: #12151d` 会按变量名猜语义翻成 #e6e8ed，必须一起锁。
+   -------------------------------------------------------------------------- */
+.trumanMapDialog {
+  --el-bg-color-page: #0a0d14;
+  --el-bg-color: #12151d;
+  --el-bg-color-overlay: #1a1e28;
+
+  --el-text-color-primary: #e8ecf5;
+  --el-text-color-regular: #c3cbd9;
+  --el-text-color-secondary: #9aa7bd;
+
+  --el-border-color: rgba(255, 255, 255, 0.14);
+  --el-border-color-light: rgba(255, 255, 255, 0.1);
+
+  background: var(--el-bg-color-page);
+  color: var(--el-text-color-primary);
+  color-scheme: dark;
+}
+
+/* 弹窗形态的遮罩：三维画面需要暗底才有对比 */
+.el-overlay:has(> .el-overlay-dialog > .el-dialog.trumanMapDialogInline) {
+  background: rgba(2, 6, 22, 0.8);
+}
+
+/* --------------------------------------------------------------------------
+   导演台的新手引导气泡（el-tour）
+   --------------------------------------------------------------------------
+   directorTour.vue 用 `<el-tour>` 做 6 步引导。el-tour 的浮层是 el-popper，
+   **Teleport 到 body**，所以上面给 .directorDialog 的那套变量它一个都拿不到，
+   仍然吃 html 上的 --el-bg-color（亮色 #e6e8ed）。
+
+   表现：深色导演台里突然冒出两块白底卡片（「生成场景与方案」和底部提示），
+   对比强烈、像加载错位。
+
+   el-tour 自己有一套专属变量，且 `.el-tour{--el-tour-bg-color:var(--el-bg-color)}`
+   就在 element-plus 的 el-tour.css 里声明，所以覆盖 --el-tour-* 就够了。
+
+   **但只覆盖变量不够**：实测仍然白底。因为 `.el-tour` 是个 el-popper，
+   它的 `--el-tour-*` 被 element-plus 在更靠后的规则里又按 `var(--el-bg-color)`
+   重算了一遍（popper 内联了 `--el-bg-color`），变量层面互相打架。
+   所以这里既给变量，也给结构元素写死底色 —— 写死才稳。
+   -------------------------------------------------------------------------- */
+.el-tour {
+  --el-tour-bg-color: #1a1e28;
+  --el-tour-title-text-color: #e8ecf5;
+  --el-tour-color: #c3cbd9;
+  --el-tour-text-color: #c3cbd9;
+  --el-tour-close-color: #9aa7bd;
+  --el-tour-border-radius: 8px;
+}
+
+.el-tour__content {
+  background: #1a1e28;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.7);
+}
+
+/* 箭头也得跟着变暗，否则白尖扎在深色卡片上 */
+.el-tour__arrow {
+  background: #1a1e28;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.el-tour__title {
+  color: #e8ecf5;
+}
+
+.el-tour__body {
+  color: #c3cbd9;
+}
+
+.el-tour__close {
+  color: #9aa7bd;
+}
+
+/* 引导里的「上一步/下一步」是 el-button，同样是亮色要压暗 */
+.el-tour__content .el-button {
+  --el-button-bg-color: transparent;
+  --el-button-text-color: #c3cbd9;
+  --el-button-border-color: rgba(255, 255, 255, 0.16);
+  --el-button-hover-bg-color: rgba(255, 255, 255, 0.08);
+  --el-button-hover-text-color: #e8ecf5;
+  --el-button-hover-border-color: rgba(255, 255, 255, 0.28);
+}

@@ -1,0 +1,304 @@
+/* ==========================================================================
+   theme-light.css —— 亮色主题手工兜底
+   --------------------------------------------------------------------------
+   build/theme-light.mjs 会在构建期自动派生绝大多数亮色规则（714 条克隆），
+   但有三类它是（也应该是）无能的，必须在这里手写：
+
+   1. 用「半透明白叠加 + 用户自定义变量」表达亮度的组件
+      （首页 --home-card / --home-line / --home-text 一族）。
+      这些变量定义在 .tago-home 上而不是 :root，且本身是成对的
+      「白 4.5% 底 + 白 10% 线 + 白 92% 字」，逐色翻转会得到
+      「深 4.5% 底 + 深 10% 线」，卡片会糊成一块脏灰。
+
+   2. 渐变文字（background-clip:text）
+      —— 首页「千影」大标题、品牌字标。文字本体是浅色渐变，
+      在浅底上等于消失。必须整套换掉，不能靠颜色映射。
+
+   3. 图片类资源：customer-wordmark.png 是「黑底白字」的位图，
+      靠 mix-blend-mode:screen 把黑底融进深色导航。到了浅色导航上，
+      screen 混合的结果是一片白 + 字也没了，只能改成 multiply。
+
+   覆盖范围仅限 html[data-theme="light"]，暗色完全不受影响。
+   引入位置：styles/index.ts 最后（在 overrides.css 之后）。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   0. 主题根
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] {
+  /* 浏览器原生 UI（滚动条、表单控件、日期选择器）跟着主题走 */
+  color-scheme: light;
+  /* 移动端地址栏/状态栏配色（index.html 里也有一个同步的 meta） */
+  background: #f4f4f4;
+}
+
+html[data-theme='light'] body {
+  background: #f4f4f4;
+  color: #12161f;
+}
+
+/* --------------------------------------------------------------------------
+   1. 首页：玻璃卡片一族改用「深色半透明」
+   --------------------------------------------------------------------------
+   暗色下是「白 4.5% 叠在黑底上 → 提亮」；亮色下必须改成
+   「黑 4.5% 叠在白底上 → 压暗」，语义才一致。
+   数值保持同一组透明度，视觉重量才对得上。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] .tago-home {
+  --home-card: rgba(17, 22, 31, 0.04);
+  --home-line: rgba(17, 22, 31, 0.1);
+  --home-line-strong: rgba(17, 22, 31, 0.16);
+  --home-text: rgba(17, 22, 31, 0.9);
+  --home-muted: rgba(17, 22, 31, 0.56);
+  --home-accent: #2563c9;
+  --home-accent-2: #1d4ed8;
+}
+
+/* 首页整页背景：暗色是深色氛围图 + 深色蒙层。
+   亮色下蒙层翻成「浅色为主」，图本身只当极淡的纹理透一下，
+   否则玻璃卡片与「千影」深蓝渐变标题的反差全部失效。
+
+   --home-bg 由 HomeView 用 :style 注入在 .home-atmosphere 自身
+   （`--home-bg: url(...)`），只在 .home-atmosphere 上能取到；
+   在 .tago-home 上读是空串，别据此判断「变量未定义」。
+
+   ⚠ 为什么必须带 !important：
+   .home-atmosphere 的规则写在 HomeView.vue 的 <style scoped> 里，
+   编译成 `.tago-home .home-atmosphere[data-v-xxxx]`，
+   生成器克隆后是 `html[data-theme="light"] .tago-home .home-atmosphere[data-v-xxxx]`。
+   那个 hash 会随组件内容变化，**不能硬编码**；靠多写类名去比特异性也很脆
+   （实测写 .home-atmosphere.home-atmosphere 仍然输，computed 还是克隆体的 0.3 蒙层）。
+   这一层是首页唯一的氛围底图，覆盖它是安全的，用 !important 一次了断。
+
+   另外 --home-bg 由 HomeView 以 :style 注入在 .home-atmosphere 自身，
+   只在它上面能取到，别在父级读。 */
+html[data-theme='light'] .tago-home .home-atmosphere {
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(249, 250, 252, 0.95),
+      rgba(247, 248, 250, 0.965) 52%,
+      rgba(244, 244, 244, 0.99)
+    ),
+    var(--home-bg) !important;
+  opacity: 1 !important;
+}
+
+/* 标题光晕：暗色是「冷蓝雾」，浅底上要更淡否则显脏 */
+html[data-theme='light'] .home-title::before {
+  background:
+    radial-gradient(ellipse 52% 60% at 50% 44%, rgba(72, 132, 255, 0.16), transparent 68%),
+    radial-gradient(ellipse 24% 38% at 50% 42%, rgba(120, 168, 240, 0.12), transparent 70%);
+}
+
+/* --------------------------------------------------------------------------
+   2. 渐变文字：整套换成深色渐变
+   --------------------------------------------------------------------------
+   原色 #fff → #eef5ff → #c3d7ef → #a6bedd 在浅底上完全不可见。
+   亮色版从深蓝黑过渡到钢蓝，保留「金属片」质感，但字是深的。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] .home-title-name {
+  background: linear-gradient(178deg, #1b2b45 0%, #23405f 38%, #33587c 76%, #40688f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  text-shadow: 0 8px 22px rgba(30, 55, 90, 0.18);
+}
+
+html[data-theme='light'] .home-kicker {
+  color: #6b7c93;
+}
+
+/* --------------------------------------------------------------------------
+   3. 品牌字标：黑底白字位图必须从 screen 换到 multiply
+   --------------------------------------------------------------------------
+   customer-wordmark.png 是「黑底 + 白字」。
+   暗色导航靠 mix-blend-mode:screen 让黑底消失、白字保留；
+   放到浅底上 screen 的结果是整片发白，字也一起没了。
+   multiply 则相反：黑底乘出纯黑（等于把字的轮廓留下），白底乘出透明。
+   filter 与 object-fit 保持原值，否则裁切位置会变（见 customer-brand.css）。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] .tago-nav .tago-brand > img,
+html[data-theme='light'] .guest-header .tago-brand > img,
+html[data-theme='light'] .guest-logo {
+  filter: grayscale(1) brightness(1) contrast(3.2);
+  mix-blend-mode: multiply;
+}
+
+/* qianfilm-wordmark.png 不是「黑底白字」，而是「透明底 + 白字」。
+   multiply 对白字等于什么都不做（白 × 白 = 白），在浅色导航上整块消失；
+   这张图应当直接反相：invert(1) 把白字变黑字，透明区仍是透明。
+   注意 filter 会连元素自身的 background 一起反相（浅底会翻成黑块），
+   所以这里必须把背景显式清成透明。 */
+html[data-theme='light'] .tago-nav .tago-brand > img {
+  background: transparent;
+  filter: invert(1);
+  mix-blend-mode: multiply;
+}
+
+/* --------------------------------------------------------------------------
+   4. 弹窗遮罩在亮色下要更轻
+   --------------------------------------------------------------------------
+   暗色 backdrop 是 55%~60% 黑，压得住；浅底上同样的黑会显得像「整个页面断电」。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] dialog::backdrop {
+  background: rgba(23, 30, 44, 0.42);
+}
+
+/* --------------------------------------------------------------------------
+   5. 主题切换按钮（components/NavThemeSwitch.vue）
+   --------------------------------------------------------------------------
+   直接复用 .nav-icon 的尺寸与 hover 反馈，只补一条键盘焦点环
+   （overrides.css 里的焦点环选择器是逐个列出的，新按钮不在其中）。
+   -------------------------------------------------------------------------- */
+.tago-nav .nav-theme:focus-visible {
+  outline: 2px solid rgba(37, 99, 201, 0.8);
+  outline-offset: 2px;
+}
+
+/* 亮色下图标颜色与其它 nav-icon 一致地加深一档 */
+html[data-theme='light'] .tago-nav .nav-theme {
+  color: #5a6b82;
+}
+
+html[data-theme='light'] .tago-nav .nav-theme:hover {
+  color: #16233a;
+  background: rgba(17, 22, 31, 0.06);
+  border-color: rgba(17, 22, 31, 0.1);
+}
+
+/* --------------------------------------------------------------------------
+   6. 会员/充值区块：整体做成「暗金岛」（不随主题走）
+   --------------------------------------------------------------------------
+   billing-storefront.css 用它自己的 --gold 与深色渐变构成品牌感，
+   翻成浅底后金色会变成脏棕色，所以 build/theme-light.mjs 跳过这些选择器。
+
+   但只跳过还不够。这块区域在暗色下是「透明底 + 深色页面兜底」——
+   .billing-storefront 与 .billing-page 的 background-color 都是 transparent，
+   连 .membership-tabs 的按钮也是 background:none + color:#ffe3ad。
+   暗色时页面本身够黑，浅金字直接压上去没问题；
+   亮色时页面变 #f4f4f4，同一批浅金字就变成「浅金压浅底」，
+   tab 选中态的对比度只剩 1.04（实测取值），等于看不见。
+
+   所以不能只锁文字色，必须给这块区域补上它一直依赖的那层底板：
+   把 .billing-storefront 变成一块自持的暗金画框，内部一切透明元素
+   就都有了原本的深色背景。半径/内距按会员卡同一套视觉语言给。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] .billing-storefront {
+  color: #f7f0e3;
+  /* 与 .membership-hero 的渐变同源（#19150e → #2a2115），保证是一块连续的暗金面 */
+  background:
+    radial-gradient(ellipse at 78% 0%, rgba(88, 64, 38, 0.35), transparent 62%),
+    linear-gradient(160deg, #1a160f, #14110b 58%, #19150e);
+  border: 1px solid #3a3021;
+  border-radius: 26px;
+  padding: 26px 28px 30px;
+  box-shadow: 0 24px 60px rgba(20, 17, 12, 0.16);
+}
+
+/* hero 此时并列在暗金面里，自己的深色渐变要收一点，避免叠出第二层黑边 */
+html[data-theme='light'] .billing-storefront .membership-hero {
+  margin-top: 0;
+}
+
+html[data-theme='light'] .membership-card,
+html[data-theme='light'] .membership-hero,
+html[data-theme='light'] .membership-benefits,
+html[data-theme='light'] .membership-purchase-summary,
+html[data-theme='light'] .membership-tabs,
+html[data-theme='light'] .membership-toolbar,
+html[data-theme='light'] .membership-footnote {
+  color: #f7f0e3;
+}
+
+/* 移动端：画框内距收窄，否则 390px 下内容被挤成一条 */
+@media (max-width: 600px) {
+  html[data-theme='light'] .billing-storefront {
+    border-radius: 18px;
+    padding: 16px 12px 20px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. 按钮修饰类：把 accent 从「克隆体压死」里救回来
+   --------------------------------------------------------------------------
+   生成器的克隆选择器是 `html[data-theme="light"] .btn` = (0,2,1)，
+   而原版 `.btn.primary` 只有 (0,2,0) —— 克隆体凭空高一级，
+   于是亮色下所有主按钮都退回 `.btn` 的浅灰底，蓝色 accent 全丢。
+   同一个坑也压住了 .btn.soft / .btn.ghost / .btn.danger / .badge.*。
+
+   这里用 (0,3,1) 的选择器把语义重新钉回来。主按钮取比暗色 #60a5fa
+   深一档的蓝，是因为亮色下要配白字（#60a5fa 配白字只有 2.2 对比度）。
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] .btn.primary {
+  background: #2f7fe0;
+  border-color: #2f7fe0;
+  color: #ffffff;
+}
+
+html[data-theme='light'] .btn.primary:hover:not(:disabled) {
+  background: #4a95ec;
+  border-color: #4a95ec;
+}
+
+html[data-theme='light'] .btn.soft {
+  background: #e8f1ff;
+  border-color: #bcd7f8;
+  color: #1d4ed8;
+}
+
+html[data-theme='light'] .btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #5b6572;
+}
+
+html[data-theme='light'] .btn.ghost:hover:not(:disabled) {
+  background: rgba(17, 22, 31, 0.06);
+  color: #12161f;
+}
+
+html[data-theme='light'] .btn.danger:not(.primary) {
+  background: #fff2f2;
+  border-color: #f2c9c9;
+  color: #b8352a;
+}
+
+html[data-theme='light'] .badge.success {
+  background: #e7f6ef;
+  border-color: #bfe6d5;
+  color: #14795a;
+}
+
+html[data-theme='light'] .badge.warn {
+  background: #fff4e6;
+  border-color: #f5d9b4;
+  color: #96570f;
+}
+
+/* --------------------------------------------------------------------------
+   8. 首页三张创作模式卡 / 全屏图片查看器
+   --------------------------------------------------------------------------
+   这两块的「亮色失效」不是覆盖层能优雅解决的，而是生成器**本不该克隆它们**，
+   已经加入 build/theme-light.mjs 的 LOCKED_PREFIXES 里（creation-mode-card /
+   mode-canvas / image-lightbox / image-viewer-），这里不再重复写规则。
+
+   原理简述（细节见生成器里那段注释）：
+   - 模式卡的底是界面截图，判不出彩底 → 文字被当成「暗色主题的浅字」压深，
+     深色截图上的近黑字等于消失。底是照片，翻亮就毁了，只能整块锁深。
+   - 图片查看器是「看图工具」而非界面皮肤：底板翻成浅灰后，
+     白底图/浅色立绘的边界会消失，工具栏深底翻浅后与浅色图糊在一起。
+   -------------------------------------------------------------------------- */
+
+/* 图片查看器的底板：光把 .image-lightbox 排除克隆还不够。
+   tago.css 里有一条**通用** `dialog{background:#191919}`，生成器为它派生了
+   `html[data-theme="light"] dialog{background:#e9e9e9}`（特异性 0,1,2）。
+   而 `.image-lightbox` 只有 (0,1,0) —— 通用规则赢，全屏预览在亮色下变成浅灰底板。
+   这里补一条 (0,2,2) 的选择器把深色画布钉回来，与暗色主题一致。 */
+html[data-theme='light'] dialog.image-lightbox {
+  background: #090b0e;
+  background: #090b0ef5;
+  color: #eef1f5;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}

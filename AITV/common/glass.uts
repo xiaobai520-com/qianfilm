@@ -1,0 +1,46 @@
+/**
+ * 顶栏「玻璃」浓度的计算。
+ *
+ * 设计约束（用户明确要求过）：
+ *   ① 顶栏没有下沿细线
+ *   ② 停在顶部时整层完全透明 —— 不能有任何背景
+ *   ③ 往下滑才渐显：上面最实、越往下越雾化淡出
+ *
+ * 实现要点：整层背景就是一条纵向渐变，靠 sY 推 stop 的 alpha。
+ * k = 0 时所有 stop 都是 0，所以「停在顶部完全透明」是算出来的、不是额外判断出来的 ——
+ * 少一个分支就少一处端上行为差异。
+ */
+
+/** 走满所需的滚动距离（px）。太大要滑很深才看得出玻璃，太小会显得粘手。 */
+export const HDR_RANGE : number = 34
+
+/**
+ * @param sY 已钳到 [0, 30] 的滚动距离
+ * @param dark 是否深色主题
+ */
+export function hdrVeil(sY : number, dark : boolean) : string {
+	let k : number = sY / HDR_RANGE
+	if (k > 1) {
+		k = 1
+	}
+	// ease-out 推进：前 10px 就有明显反应，滑到底也不过冲
+	const e : number = 1 - (1 - k) * (1 - k)
+	// 顶部给 0.96 而不是 1：留一点透明度，毛玻璃后的颜色还能透上来
+	const a1 : number = 0.96 * e
+	const a2 : number = 0.62 * e
+	const rgb : string = dark ? '11, 17, 26' : '237, 241, 244'
+	return 'linear-gradient(180deg, rgba(' + rgb + ', ' + a1.toFixed(3) +
+		') 0%, rgba(' + rgb + ', ' + a2.toFixed(3) + ') 62%, rgba(' + rgb +
+		', 0.000) 100%)'
+}
+
+/** 滚动距离钳位：首页滑动时的唯一用途就是推顶栏浓度 */
+export function clampScroll(v : number) : number {
+	if (v < 0) {
+		return 0
+	}
+	if (v > 30) {
+		return 30
+	}
+	return Math.round(v)
+}

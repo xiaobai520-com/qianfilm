@@ -1,0 +1,530 @@
+/**
+ * 真实数据 → 页面卡片 的映射层。
+ *
+ * 首页那套文件夹卡是按「Proj」画的（title / meta / art / front / eps / ticks），
+ * 后端给的是 ProjectSummary（title / style / cover / episodeTotal / archived…）。
+ * 两者字段不重叠，所以在这一层转换，而不是让页面同时认两套结构。
+ *
+ * 分镜页同理：模板只认 types.uts 里那几个轻量视图模型（Shot / Asset / EpScript），
+ * 后端给的是 domain 的强类型结构（带 staging / dubbing / versions…）。
+ * 那一大坨在手机上根本用不到，硬塞给模板只会让页面依赖一堆空字段。
+ *
+ * front 板为什么是固定一张：
+ *   那是「奶白磨砂前板」—— 同一部剧的封面在玻璃里被糊掉的样子。
+ *   理想做法是按每个封面现生成一张模糊图，但那要走服务端出图，
+ *   小程序端没有可用的 canvas。所以真实项目统一用一张中性前板，
+ *   它本身只有「文件夹轮廓 + 奶白磨砂」、不带任何具体剧照内容，
+ *   压在任何封面上都读作「玻璃盖住了下面的图」。
+ */
+import type { Proj, Shot, Asset, AssetGroup, EpScript, Voice } from './types.uts'
+import type { ProjectSummary, Project, Episode, Appearance } from './api.uts'
+import type { Shot as ApiShot, Asset as ApiAsset } from './api.uts'
+import type { LibraryEntry } from '@/api/project.uts'
+import { MEDIA_ORIGIN } from '@/common/env.uts'
+
+/** 真实项目的通用前板。跟演示数据用的是同一套 PNG，形状/圆角完全一致。 */
+export const FRONT_DEFAULT : string = MEDIA_ORIGIN + '/front_robot.png'
+
+/** 项目没有封面时的兜底：一张中性剧照，避免出现空框。 */
+export const ART_DEFAULT : string = MEDIA_ORIGIN + '/card_robot.jpg'
+
+const OSS_MEDIA : string = MEDIA_ORIGIN + '/'
+
+/**
+ * 把后端的媒体路径补成可直接给 <image> / <video> 的地址。
+ *
+ * 后端存的是 `/media/xxx.png`（相对），浏览器靠 nginx 同源反代，
+ * 小程序没有同源概念，必须显式拼 OSS 域名。已经是 http(s) 的原样返回。
+ */
+export function absUrl(url : string) : string {
+	if (url.length === 0) { return '' }
+	if (url.startsWith('http://') || url.startsWith('https://')) { return url }
+	if (url.startsWith('/media/')) { return OSS_MEDIA + url.substring(7) }
+	return url
+}
+
+// ==================== 项目卡 ====================
+
+/**
+ * 这一集算不算「已出片」。
+ *
+ * 判据取「有没有成片」而不是「有没有镜头」：
+ *   有镜头只说明分镜写完了，离出片还差视频和合成；
+ *   用户看文件夹上的刻度点是想知道「这集能不能看」，所以认成片/镜头视频。
+ */
+function episodeDone(e : Episode) : boolean {
+	const ex = e.export
+	if (ex != null) {
+		if (ex!.url.length > 0 || ex!.video.length > 0) { return true }
+	}
+	const shots = e.shots
+	for (let i = 0; i < shots.length; i++) {
+		if (shots[i].video.length > 0 || shots[i].previewVideo.length > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * 从全量项目反推每集的完成刻度。
+ *
+ * 列表接口（view=summary）不含 episodes，算不出来 ——
+ * 所以首屏不拉全量，等用户真的展开文件夹时再补（见首页 openFold）。
+ */
+export function ticksOf(p : Project) : number[] {
+	const out : number[] = []
+	const eps = p.episodes
+	for (let i = 0; i < eps.length; i++) {
+		out.push(episodeDone(eps[i]) ? 1 : 0)
+	}
+	return out
+}
+
+/**
+ * 列表摘要 → 首页文件夹卡。ticks 留空，展开时补齐。
+ *
+ * ⚠️ 封面为空时**回空串**，不要回落 `ART_DEFAULT`。
+ * 真实数据里新建项目 cover 都是空串（还没生成首图），
+ * 如果统一回落同一张机器人图，首页文件夹卡和「最近生成」会同时出现
+ * 好几张一模一样的机器人 —— 用户会以为是写死的演示占位（踩过）。
+ * 由调用方按「空 = 无封面」自己决定画不画图。
+ */
+export function toProj(s : ProjectSummary) : Proj {
+	const cover : string = s.cover.length > 0 ? absUrl(s.cover) : ''
+	const style : string = s.style.length > 0 ? s.style : '短剧'
+	const meta : string = style + ' · ' + s.episodeTotal + ' 集'
+	return {
+		id: s.id,
+		archived: s.archived,
+		title: s.title,
+		meta: meta,
+		art: cover,
+		front: FRONT_DEFAULT,
+		eps: s.episodeTotal,
+		ticks: [] as number[]
+	} as Proj
+}
+
+export function toProjList(list : ProjectSummary[]) : Proj[] {
+	const out : Proj[] = []
+	for (let i = 0; i < list.length; i++) {
+		out.push(toProj(list[i]))
+	}
+	return out
+}
+
+// ==================== 分镜页：分集 ====================
+
+/** 集数文案：中英分开拼，别在模板里写三元。 */
+function epLabel(i : number) : string {
+	return '第 ' + (i + 1) + ' 集'
+}
+
+/** 梗概兜底：后端没提炼 summary 时，用剧本首句顶一下。 */
+function epBlurb(e : Episode) : string {
+	if (e.summary.length > 0) { return e.summary }
+	const s : string = e.script.trim()
+	if (s.length === 0) { return '' }
+	const nl : number = s.indexOf('\n')
+	let line : string = nl > 0 ? s.substring(0, nl) : s
+	if (line.length > 48) { line = line.substring(0, 48) }
+	return line
+}
+
+/** 项目 → 阶段一「分集剧本」列表。 */
+export function liveEps(p : Project) : EpScript[] {
+	const out : EpScript[] = []
+	const eps = p.episodes
+	for (let i = 0; i < eps.length; i++) {
+		const e = eps[i]
+		const t : string = e.title.length > 0 ? e.title : epLabel(i)
+		out.push({ n: epLabel(i), t: t, s: epBlurb(e) } as EpScript)
+	}
+	return out
+}
+
+// ==================== 分镜页：镜头 ====================
+
+/** 时长文案：6 → "6s"，6.4 → "6.4s"。 */
+function durText(sec : number) : string {
+	if (sec <= 0) { return '' }
+	const r : number = Math.round(sec * 10) / 10
+	return '' + r + 's'
+}
+
+/**
+ * 把多行文本压成一行（换行/制表换成空格）。
+ *
+ * 画面描述字段在库里经常是带换行的多段文字，直接塞进卡片会被换行吃掉行数预算，
+ * 表现是同一张卡有的两行、有的四行，列表高度参差不齐。
+ */
+function flatText(s : string) : string {
+	let out : string = ''
+	for (let i = 0; i < s.length; i++) {
+		const c : string = s.charAt(i)
+		if (c === '\n' || c === '\r' || c === '\t') {
+			out = out + ' '
+		} else {
+			out = out + c
+		}
+	}
+	return out.trim()
+}
+
+/**
+ * 截断到 n 个字，超出补省略号。
+ *
+ * 【为什么不只靠 CSS】`.sdesc` 上写了 `max-lines: 2`，那是 uni-app x **App 端**的
+ * 属性；编译到微信小程序后它在 wxss 里原样保留但微信基础库不认识
+ * （= 完全没生效）。小程序的多行截断要么 `display:-webkit-box` + `-webkit-line-clamp`
+ * （这套在 uvue 里编译不稳），要么就在数据层砍。
+ * 数据层砍是唯一两端都确定生效的办法，所以这里做。
+ *
+ * 32 这个数：卡片文字区实测约 188px 宽（375 屏 − 左右各 20 留白 − 卡片内边距 9×2
+ * − 封面 66 − 封面右间距 11 − 编辑钮 44 − 左间距 8）、11.5px 中文字每行约 16 字，
+ * 两行正好 32 字。砍在这里，长句也是一张卡两行，视觉最齐。
+ */
+function clipText(s : string, n : number) : string {
+	if (s.length <= n) { return s }
+	return s.substring(0, n) + '…'
+}
+
+/**
+ * 单个镜头 → 分镜卡的视图模型。
+ *
+ * 「有没有出片」看 previewVideo || video：previewVideo 是带配音的预览副本，
+ * 播放和缩略都应该优先它 —— 否则用户看到/听到的是没有那句台词的原始片。
+ */
+export function liveShot(s : ApiShot, i : number) : Shot {
+	const vid : string = s.previewVideo.length > 0 ? s.previewVideo : s.video
+	const done : boolean = vid.length > 0
+	const running : boolean = s.status === 'running' || s.segmentStatus === 'running'
+	let status : string = '待生成'
+	let tone : string = 'wait'
+	if (done) {
+		status = '已完成'
+		tone = 'done'
+	} else if (running) {
+		status = '生成中…'
+		tone = 'run'
+	}
+	// 台词优先，没台词（纯画面镜）就用画面描述 —— 空着会让卡片下半截像漏了数据。
+	// 再压成一行 + 截到两行长度：卡片高度必须可预期，否则十几镜翻起来像读小说。
+	let text : string = s.dialogue.trim()
+	if (text.length === 0) { text = s.description }
+	text = clipText(flatText(text), 32)
+	// 封面：分镜图 → 视频尾帧（generatedLastFrame）→ 占位渐变。
+	//
+	// 【为什么必须兜到尾帧】真实库里绝大多数镜头只跑过视频、没跑过分镜图，
+	// shot.image 是空串。原来只认 image，整列分镜卡就全是同一块灰渐变，
+	// 用户报成「封面图没有显示」。后端在出片时把模型返回的尾帧写回
+	// generatedLastFrame（OSS 上真实可访问），拿它当封面能直接看到这一镜的画面。
+	const hasArt : boolean = s.image.length > 0
+	const art : string = hasArt ? absUrl(s.image) : (s.generatedLastFrame.length > 0 ? absUrl(s.generatedLastFrame) : '')
+	const hasCover : boolean = art.length > 0
+	return {
+		id: s.id,
+		idx: '' + (i + 1),
+		dur: durText(s.duration),
+		status: status,
+		hasVideo: done,
+		tone: tone,
+		text: text,
+		art: art,
+		ph: hasCover ? '' : 'linear-gradient(150deg, rgba(148,164,174,0.10) 0%, rgba(148,164,174,0.18) 55%, rgba(148,164,174,0.26) 100%)',
+		dim: !done && !running
+	} as Shot
+}
+
+export function liveShots(e : Episode) : Shot[] {
+	const out : Shot[] = []
+	const shots = e.shots
+	for (let i = 0; i < shots.length; i++) {
+		out.push(liveShot(shots[i], i))
+	}
+	return out
+}
+
+// ==================== 分镜页：资产 ====================
+
+function kindMeta(a : ApiAsset) : string {
+	if (a.kind === 'character') {
+		const p = a.profile
+		if (p != null) {
+			const bits : string[] = []
+			if (p!.gender.length > 0) { bits.push(p!.gender) }
+			if (p!.age.length > 0) { bits.push(p!.age) }
+			if (p!.occupation.length > 0) { bits.push(p!.occupation) }
+			if (bits.length > 0) { return bits.join(' · ') }
+		}
+		if (a.description.length > 0) { return a.description }
+		return '角色'
+	}
+	if (a.kind === 'scene') {
+		const u : string = a.usageContext.length > 0 ? a.usageContext : a.description
+		return u.length > 0 ? u : '场景'
+	}
+	const u2 : string = a.usageContext.length > 0 ? a.usageContext : a.description
+	return u2.length > 0 ? u2 : '道具'
+}
+
+/** 只显示本集正在使用的资产。 */
+export function assetsInEpisode(p : Project, e : Episode) : ApiAsset[] {
+	return p.assets.filter((asset : ApiAsset) : boolean =>
+		!asset.archived && asset.kind !== 'voice' && e.usedAssetIds.includes(asset.id))
+}
+
+export function mainAssetAppearance(asset : ApiAsset) : Appearance | null {
+	const looks = asset.appearances
+	if (looks.length === 0) { return null }
+	return looks.find((look : Appearance) : boolean => look.id === 'initial') ?? looks[0]
+}
+
+/** 本集资产 → 三个分组。 */
+export function liveAssetGroups(p : Project, e : Episode) : AssetGroup[] {
+	const chars : Asset[] = []
+	const scenes : Asset[] = []
+	const props : Asset[] = []
+	for (const a of assetsInEpisode(p, e)) {
+		const main = a.kind === 'character' ? mainAssetAppearance(a) : null
+		const image : string = a.image.length > 0 ? a.image : (main != null ? main!.image : '')
+		const item : Asset = {
+			id: a.id,
+			kind: a.kind,
+			appearanceId: a.activeAppearanceId,
+			name: a.name,
+			meta: kindMeta(a),
+			art: absUrl(image),
+			ph: placeholderOf(a.kind)
+		} as Asset
+		if (a.kind === 'character') {
+			chars.push(item)
+		} else if (a.kind === 'scene') {
+			scenes.push(item)
+		} else {
+			props.push(item)
+		}
+	}
+	const out : AssetGroup[] = []
+	out.push({ label: '角色', items: chars } as AssetGroup)
+	out.push({ label: '场景', items: scenes } as AssetGroup)
+	out.push({ label: '道具', items: props } as AssetGroup)
+	return out
+}
+
+// ==================== 分镜页：文案 / 参数 ====================
+
+/** 主按钮语义与网页端 dock 对齐：这一步该「生成」还是该「确认并继续」。 */
+export function outlineReady(p : Project) : boolean {
+	return p.outline.trim().length > 0
+}
+
+/** 本集还有多少个镜头没出片。 */
+export function pendingShots(e : Episode) : number {
+	let n : number = 0
+	const shots = e.shots
+	for (let i = 0; i < shots.length; i++) {
+		const s = shots[i]
+		if (s.video.length === 0 && s.previewVideo.length === 0) { n = n + 1 }
+	}
+	return n
+}
+
+// ==================== 首页资产库（全局 /assets） ====================
+
+/**
+ * 全局资产库条目 → 资产页卡片。
+ *
+ * 资产页是**跨项目**的：同一个角色可能来自不同剧集，所以卡片副标题必须带项目名，
+ * 否则两个「林小满」长得一样、用户分不清是哪个项目的。
+ * 后端 LibraryEntry 已经带了 projectTitle，直接用。
+ */
+/**
+ * 卡片副标题：按「字符预算」拼，而不是数段数。
+ *
+ * 踩过两次坑：
+ *   ① 原来场景/道具直接取 usageContext（整段剧情，80+ 字），角色还拼上项目名，
+ *      最终 41 字塞进 10px 的卡片副标题，单行省略后只剩前半截 + 「养…」，像乱码。
+ *   ② 改成「取前 3 段」后，遇到「男 · 青年（20多岁） · 总裁…」这种，
+ *      三段本身加起来就超宽，照样被硬切。
+ *
+ * 正确做法是给一个总字数预算（BUDGET），逐段往里塞，塞不下就停。
+ * 分隔符统一成 ' · '，读起来是「女性 · 中年 · 约50岁」，比整句好扫。
+ */
+const META_BUDGET : number = 14
+
+/** 详情弹层的完整描述：优先 description，再退视觉描述 / 使用场景。 */
+function detailDescOf(a : ApiAsset) : string {
+	if (a.description.length > 0) { return a.description }
+	if (a.visualDescription.length > 0) { return a.visualDescription }
+	return a.usageContext
+}
+
+/** 详情弹层的标签：角色拆 profile，其余用使用场景。 */
+function detailTagsOf(a : ApiAsset) : string[] {
+	const out : string[] = []
+	if (a.kind === 'character' && a.profile != null) {
+		const p = a.profile!
+		if (p.gender.length > 0) { out.push(p.gender) }
+		if (p.age.length > 0) { out.push(p.age) }
+		if (p.occupation.length > 0) { out.push(p.occupation) }
+		if (p.class.length > 0) { out.push(p.class) }
+		if (p.era.length > 0) { out.push(p.era) }
+		return out
+	}
+	const u : string = a.usageContext.length > 0 ? a.usageContext : a.description
+	if (u.length > 0) { out.push(u) }
+	return out
+}
+
+/** 详情弹层的大图列表：当前图 + 每个造型的图，去重。 */
+function detailShotsOf(a : ApiAsset, art : string) : string[] {
+	const out : string[] = []
+	if (art.length > 0) { out.push(art) }
+	for (let i = 0; i < a.appearances.length; i++) {
+		const im : string = a.appearances[i].image
+		if (im.length === 0) { continue }
+		const u : string = absUrl(im)
+		let exists : boolean = false
+		for (let j = 0; j < out.length; j++) {
+			if (out[j] === u) { exists = true; break }
+		}
+		if (!exists) { out.push(u) }
+	}
+	return out
+}
+
+function metaOf(s : string) : string {
+	if (s.length === 0) { return '' }
+	// ' · ' 和中文句读 '，' 都当分段符：前者是 kindMeta 拼 profile 用的，
+	// 后者是 fallback 到 description 时原文的写法。
+	const norm : string = s.replace(new RegExp(' · ', 'g'), '，')
+	const parts : string[] = norm.split('，')
+	const bits : string[] = []
+	let used : number = 0
+	for (let i = 0; i < parts.length; i++) {
+		const t : string = parts[i].trim()
+		if (t.length === 0) { continue }
+		// 第一段无论多长都要留一点，否则会显示成空；
+		// 后续段要算上分隔符的 3 个字符。
+		const need : number = used === 0 ? (t.length < META_BUDGET ? t.length : META_BUDGET) : (used + 3 + t.length)
+		if (bits.length > 0 && need > META_BUDGET) { break }
+		if (bits.length === 0 && t.length > META_BUDGET) {
+			bits.push(t.substring(0, META_BUDGET) + '…')
+			break
+		}
+		bits.push(t)
+		used = used === 0 ? t.length : (used + 3 + t.length)
+	}
+	return bits.join(' · ')
+}
+
+/**
+ * 没出图时的占位渐变。
+ *
+ * 按类目分三套冷色，和页面底色同族（不抢资产图的注意力），
+ * 但彼此不同 —— 一眼能看出「这几格分别是什么类目、都还没出图」。
+ * 不用纯灰：纯灰在浅底上像加载失败的破图框。
+ */
+function placeholderOf(kind : string) : string {
+	// 占位只表达「还没出图」，不靠色相分类；用半透明中性灰，
+	// 深浅两套主题下都只是「比卡面亮一点」，不会变成一块白补丁。
+	return 'linear-gradient(145deg, rgba(148,164,174,0.10) 0%, rgba(148,164,174,0.18) 60%, rgba(148,164,174,0.26) 100%)'
+}
+
+export function libAssets(list : LibraryEntry[], kind : string) : Asset[] {
+	const out : Asset[] = []
+	for (let i = 0; i < list.length; i++) {
+		const a : ApiAsset = list[i].asset
+		if (a.kind !== kind) { continue }
+		if (a.archived) { continue }
+		const hasArt : boolean = a.image.length > 0
+		out.push({
+			id: a.id,
+			kind: a.kind,
+			appearanceId: a.activeAppearanceId,
+			name: a.name,
+			meta: metaOf(kindMeta(a)),
+			art: hasArt ? absUrl(a.image) : '',
+			ph: hasArt ? '' : placeholderOf(kind),
+			desc: detailDescOf(a),
+			tags: detailTagsOf(a),
+			shots: detailShotsOf(a, hasArt ? absUrl(a.image) : ''),
+			src: a.source
+		} as Asset)
+	}
+	return out
+}
+
+/** 类目中文名。搜索结果要跨档混排，卡片上必须先标出这是什么。 */
+function kindLabel(kind : string) : string {
+	if (kind === 'character') { return '角色' }
+	if (kind === 'scene') { return '场景' }
+	if (kind === 'prop') { return '道具' }
+	return ''
+}
+
+/**
+ * 全局资产库 → 跨类目混合列表（搜索结果专用）。
+ *
+ * 搜索框的语义是「在整库里找」，不是「在当前这一档里找」：
+ * 用户停在「角色」档输「办公室」，命中的是场景。如果列表仍然只渲染
+ * 当前档，就会出现标题写「办公室 · 10 项」、下面一张都没有的局面 ——
+ * 数字和列表互相打脸，用户判定「搜索坏了」。
+ *
+ * 混排之后每张卡副标题带上类目前缀（「场景 · 办公室」），
+ * 一眼能分清这是角色还是场景，不需要来回切档确认。
+ */
+export function libMixed(list : LibraryEntry[]) : Asset[] {
+	const out : Asset[] = []
+	for (let i = 0; i < list.length; i++) {
+		const a : ApiAsset = list[i].asset
+		if (a.archived) { continue }
+		const lab : string = kindLabel(a.kind)
+		if (lab.length === 0) { continue }
+		const m : string = metaOf(kindMeta(a))
+		const hasArt : boolean = a.image.length > 0
+		out.push({
+			id: a.id,
+			kind: a.kind,
+			appearanceId: a.activeAppearanceId,
+			name: a.name,
+			meta: m.length > 0 ? (lab + ' · ' + m) : lab,
+			art: hasArt ? absUrl(a.image) : '',
+			ph: hasArt ? '' : placeholderOf(a.kind),
+			desc: detailDescOf(a),
+			tags: detailTagsOf(a),
+			shots: detailShotsOf(a, hasArt ? absUrl(a.image) : ''),
+			src: a.source
+		} as Asset)
+	}
+	return out
+}
+
+/**
+ * 全局资产库 → 音色列表。
+ *
+ * 音色的「资产」是角色身上的 speechVoice（voiceId + speed + pitch）。
+ * 没绑音色的角色不进列表 —— 那一栏列出来点开是空的，比不列更差。
+ * 名字取角色名，副标题给「音色风格 · 说话人 id」。
+ */
+export function libVoices(list : LibraryEntry[]) : Voice[] {
+	const out : Voice[] = []
+	for (let i = 0; i < list.length; i++) {
+		const a : ApiAsset = list[i].asset
+		if (a.kind !== 'character') { continue }
+		if (a.archived) { continue }
+		const sv = a.speechVoice
+		if (sv == null) { continue }
+		if (sv!.voiceId.length === 0) { continue }
+		const bits : string[] = []
+		if (sv!.style.length > 0) { bits.push(sv!.style) }
+		bits.push(sv!.voiceId)
+		out.push({
+			name: a.name,
+			meta: bits.join(' · ')
+		} as Voice)
+	}
+	return out
+}

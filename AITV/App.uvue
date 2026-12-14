@@ -1,0 +1,754 @@
+<script setup lang="uts">
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { initAuth } from '@/stores/auth.uts'
+
+	// #ifdef APP-ANDROID || APP-HARMONY
+	let firstBackTime = 0
+	// #endif
+
+	onLaunch(() => {
+		// 状态栏跟着「上次选的主题」走，不再写死深色 —— 首页是浅底，
+		// 全局写死白字会让首页状态栏直接看不见。
+		setSystemBar(appState.dark)
+
+		// 会话恢复必须在这里做，晚一步就会有页面在「未登录」状态下发起请求：
+		//   ① 把本地存储里的 token 灌回内存（http 层每个请求都读内存那份）；
+		//   ② 挂 401 回调（令牌过期时把界面打回登录态）；
+		//   ③ 请求一次 /auth/session 验证令牌还有效。
+		// 不 await：首页要立刻能画，鉴权结果回来后再驱动列表加载。
+		initAuth()
+	})
+
+	onAppShow(() => {
+		console.log('App Show')
+	})
+
+	onAppHide(() => {
+		console.log('App Hide')
+	})
+
+	// #ifdef APP-ANDROID || APP-HARMONY
+	onLastPageBackPress(() => {
+		if (firstBackTime == 0) {
+			uni.showToast({
+				title: '再按一次退出应用',
+				position: 'bottom',
+			})
+			firstBackTime = Date.now()
+			setTimeout(() => {
+				firstBackTime = 0
+			}, 2000)
+		} else if (Date.now() - firstBackTime < 2000) {
+			firstBackTime = Date.now()
+			uni.exit()
+		}
+	})
+
+	onExit(() => {
+		console.log('App Exit')
+	})
+	// #endif
+</script>
+
+<style>
+
+
+	/* 原生 button 的默认描边会破坏分段控件和卡片按钮的边界，统一去掉 */
+	button::after {
+		border-width: 0 !important;
+		border-style: none !important;
+	}
+
+	/* ==================== 公共布局 ==================== */
+	.uni-row {
+		flex-direction: row;
+	}
+
+	.uni-column {
+		flex-direction: column;
+	}
+
+	/* ==================== 主题 token ====================
+	   下面这段由 _work/build/_theme.py 生成（改配色改那个脚本的 TOKENS 再重跑）。
+	   用「两套 class」而不是 CSS 变量：uvue App 端 --x 要 HBuilderX 4.71+，
+	   且小程序端「根节点定义 + 子孙继承」不可靠，`:style` 里的 var() 解析不了
+	   会整条失效。切 class 是 compile-safe 的，三端一致。
+
+	   浅色：深字浅底（#171B26 标题 / #565D6F 次级 / #2F56B2 品牌小字）
+	   深色：浅字深底（#F2F5FA 标题 / #9AA3B8 次级 / #8FBBFF 品牌小字）
+	   深色底 #070B18 是带明确色相的深海军蓝（B/R≈4.4），不是中性灰黑。 */
+
+
+
+
+/* THEME-BEGIN 由 _work/build/_theme.py 生成，勿手改 */
+
+/* ---------- 浅色：深字浅底 ---------- */
+.th-l-screen {
+		background-color: #F9FBFC;
+	}
+.th-l-card {
+		background-color: #FFFFFF;
+	}
+.th-l-card-line {
+		border-color: rgba(16, 20, 32, 0.08);
+	}
+.th-l-panel {
+		background-color: #F4F6FA;
+	}
+.th-l-panel-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-field {
+		background-color: rgba(255, 255, 255, 0.90);
+	}
+.th-l-field-line {
+		border-color: rgba(16, 20, 32, 0.10);
+	}
+.th-l-chip {
+		background-color: rgba(16, 20, 32, 0.035);
+	}
+.th-l-chip-line {
+		border-color: rgba(16, 20, 32, 0.09);
+	}
+.th-l-chip-on {
+		background-color: rgba(46, 107, 255, 0.10);
+	}
+.th-l-chip-on-line {
+		border-color: #2F56B2;
+	}
+.th-l-seg {
+		background-color: rgba(16, 20, 32, 0.04);
+	}
+.th-l-seg-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-glass {
+		background-color: rgba(253, 255, 255, 0.90);
+	}
+.th-l-glass-line {
+		border-color: rgba(38, 78, 110, 0.10);
+	}
+.th-l-glass-blur {
+		background-color: rgba(255, 255, 255, 0.70);
+	}
+.th-l-hair {
+		background-color: rgba(16, 20, 32, 0.05);
+	}
+/* 内嵌面板：浅色主题下不能沿用深色底。
+   原来这一档写死 #090C14（深墨蓝），而面板里的字绑的是 t.title / t.body ——
+   浅色主题下就变成「深字压深底」，整块菜单 / 统计条 / 剧本卡全瞎。
+   浅色改为比卡片再沉一档的冷灰面，字继续保持深色。 */
+.th-l-inset {
+		background-color: #F2F5FA;
+	}
+.th-l-inset-line {
+		border-color: rgba(16, 20, 32, 0.07);
+	}
+.th-l-dot-on {
+		background-color: #2F56B2;
+	}
+.th-l-track {
+		background-color: #DDE4EF;
+	}
+.th-l-under {
+		background-color: rgba(9, 13, 22, 0.16);
+	}
+.th-l-art-line {
+		border-color: rgba(16, 20, 32, 0.10);
+	}
+.th-l-art-line-on {
+		border-color: rgba(16, 20, 32, 0.18);
+	}
+.th-l-title {
+		color: #171B26;
+	}
+.th-l-body {
+		color: #2A3142;
+	}
+.th-l-sub {
+		color: #565D6F;
+	}
+.th-l-hint {
+		color: #6B7385;
+	}
+.th-l-ink {
+		color: #2F56B2;
+	}
+.th-l-ink-soft {
+		color: #3B62B8;
+	}
+.th-l-sw-track {
+		background-color: rgba(16, 20, 32, 0.16);
+	}
+.th-l-sw-knob {
+		background-color: #FFFFFF;
+	}
+.th-l-ph {
+		color: #6B7385;
+	}
+
+/* ---------- 深色：浅字深底 ---------- */
+.th-d-screen {
+		background-color: #070B18;
+	}
+.th-d-card {
+		background-color: #0F1524;
+	}
+.th-d-card-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-panel {
+		background-color: #161E31;
+	}
+.th-d-panel-line {
+		border-color: rgba(255, 255, 255, 0.09);
+	}
+.th-d-field {
+		background-color: rgba(255, 255, 255, 0.05);
+	}
+.th-d-field-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-chip {
+		background-color: rgba(255, 255, 255, 0.06);
+	}
+.th-d-chip-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-chip-on {
+		background-color: rgba(62, 123, 255, 0.20);
+	}
+.th-d-chip-on-line {
+		border-color: rgba(120, 168, 255, 0.68);
+	}
+.th-d-seg {
+		background-color: rgba(255, 255, 255, 0.05);
+	}
+.th-d-seg-line {
+		border-color: rgba(255, 255, 255, 0.09);
+	}
+.th-d-glass {
+		background-color: rgba(18, 24, 40, 0.74);
+	}
+.th-d-glass-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-glass-blur {
+		background-color: rgba(14, 20, 34, 0.62);
+	}
+.th-d-hair {
+		background-color: rgba(255, 255, 255, 0.06);
+	}
+.th-d-inset {
+		background-color: #121A2B;
+	}
+.th-d-inset-line {
+		border-color: rgba(255, 255, 255, 0.10);
+	}
+.th-d-dot-on {
+		background-color: #7FA6FF;
+	}
+.th-d-track {
+		background-color: #1B2438;
+	}
+.th-d-under {
+		background-color: rgba(0, 0, 0, 0.42);
+	}
+.th-d-art-line {
+		border-color: rgba(255, 255, 255, 0.14);
+	}
+.th-d-art-line-on {
+		border-color: rgba(255, 255, 255, 0.26);
+	}
+.th-d-title {
+		color: #F2F5FA;
+	}
+.th-d-body {
+		color: #D5DBE7;
+	}
+.th-d-sub {
+		color: #9AA3B8;
+	}
+.th-d-hint {
+		color: #838C9F;
+	}
+.th-d-ink {
+		color: #8FBBFF;
+	}
+.th-d-ink-soft {
+		color: #A8C8F5;
+	}
+.th-d-sw-track {
+		background-color: rgba(255, 255, 255, 0.14);
+	}
+.th-d-sw-knob {
+		background-color: #F2F5FA;
+	}
+.th-d-ph {
+		color: #7C869B;
+	}
+
+/* ---------- 与主题无关：压在剧照 / 蓝底 / 深色块上的白字 ---------- */
+.th-on-art {
+		color: #FFFFFF;
+	}
+/* 压在图上的次级字：不是纯白，留一档灰，避免和标题抢 */
+.th-on-art-sub {
+		color: #C9D2E4;
+	}
+/* 压在图上的一层微亮底（播放页字幕条 / 圆形键） */
+.th-on-art-chip {
+		background-color: rgba(255, 255, 255, 0.14);
+	}
+
+/* 品牌渐变（按钮、头像、选中胶囊）—— 深浅主题共用一套，蓝色本身够亮 */
+.th-brand {
+		background-color: #2B5BEA;
+		background-image: linear-gradient(118deg, #3E7BFF 0%, #2E6BFF 50%, #35D2F2 100%);
+	}
+
+/* 底部胶囊的镜面高光 / 下缘反光：这两个是「液态玻璃」的签名，
+   跟明暗无关，只跟压在什么底色上有关 —— 浅底用白高光 + 淡黑影，
+   深底用白高光 + 更亮的白下缘（深底上黑影等于没有）。 */
+.th-l-tbhl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.20) 8%, rgba(255,255,255,0.95) 26%, rgba(255,255,255,1) 50%, rgba(255,255,255,0.90) 74%, rgba(255,255,255,0.18) 92%, rgba(255,255,255,0) 100%);
+	}
+.th-d-tbhl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.10) 8%, rgba(255,255,255,0.42) 26%, rgba(255,255,255,0.55) 50%, rgba(255,255,255,0.38) 74%, rgba(255,255,255,0.08) 92%, rgba(255,255,255,0) 100%);
+	}
+.th-l-tbfl {
+		background-image: linear-gradient(90deg, rgba(16,20,32,0) 0%, rgba(16,20,32,0.02) 14%, rgba(16,20,32,0.10) 38%, rgba(16,20,32,0.10) 62%, rgba(16,20,32,0.02) 86%, rgba(16,20,32,0) 100%);
+	}
+.th-d-tbfl {
+		background-image: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.06) 14%, rgba(255,255,255,0.16) 38%, rgba(255,255,255,0.16) 62%, rgba(255,255,255,0.06) 86%, rgba(255,255,255,0) 100%);
+	}
+
+/* ---- 下面这几条不是「换色」，而是「换掉写死的浅色渐变」 ---- */
+/* 底部胶囊在浅色版上盖了一层白色雾面（上 0.34 → 下 0.06），
+   深色主题如果照搬，会在深底上浮出一条发白的横带。这里换成极淡的白，
+   只保留「玻璃有厚度」的暗示，不参与提亮。
+   注意：这条必须写在 TOKENS 循环之后，它要覆盖 .th-d-glass 只含背景色那条。 */
+.th-d-glass {
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.025) 46%, rgba(255, 255, 255, 0) 100%);
+	}
+/* 新建卡的紫色淡染同理：深底上会泛出一层脏灰紫，直接去掉，只留底色 + 虚线边 */
+.th-d-chip {
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0) 100%);
+	}
+
+/* THEME-END */
+
+/* ==================== Cinema 主题 ====================
+   方向：一间夜间放映室。深墨蓝的底、比底只亮一级的卡面、洗淡的冰蓝强调。
+   颜色只分三处出现：主操作、当前选中、链接。剧照负责其余所有颜色。
+   标题用宋体（Songti）做“片名感”，正文保持系统黑体，字重不超过 600。
+   浅色是同一间房的白天：纸白、深墨，冰蓝家族不变。 */
+
+/* ---------- 页首的一层极淡的放映光，只给页面根节点，不碰状态栏块 ---------- */
+.screen.th-d-screen, .catalog-screen.th-d-screen {
+  background-image: radial-gradient(120% 50% at 50% -6%, rgba(116, 158, 180, 0.16) 0%, rgba(116, 158, 180, 0.06) 34%, rgba(11, 17, 26, 0) 66%) !important;
+}
+.screen.th-l-screen, .catalog-screen.th-l-screen {
+  background-image: radial-gradient(120% 50% at 50% -6%, #FFFFFF 0%, rgba(255, 255, 255, 0.55) 34%, rgba(237, 241, 244, 0) 68%) !important;
+}
+.login-screen {
+  background-image: radial-gradient(120% 52% at 50% 0%, #FFFFFF 0%, rgba(255, 255, 255, 0.40) 40%, rgba(237, 241, 244, 0) 72%);
+}
+.login-screen-dark {
+  background-image: radial-gradient(120% 52% at 50% 0%, rgba(70, 100, 120, 0.20) 0%, rgba(70, 100, 120, 0.06) 38%, rgba(11, 17, 26, 0) 72%);
+}
+
+/* ---------- 浅色 ---------- */
+.th-l-screen { background-color: #EDF1F4 !important; }
+.th-l-card { background-color: #FFFFFF !important; }
+.th-l-card-line { border-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-panel { background-color: #E8EEF1 !important; }
+.th-l-panel-line { border-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-inset { background-color: #F5F8F9 !important; }
+.th-l-inset-line { border-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-field { background-color: #FFFFFF !important; }
+.th-l-field-line { border-color: rgba(23, 38, 46, 0.10) !important; }
+.th-l-glass { background-color: rgba(255, 255, 255, 0.88) !important; }
+.th-l-glass-line { border-color: rgba(23, 38, 46, 0.10) !important; }
+.th-l-chip { background-color: #F1F4F5 !important; }
+.th-l-chip-line { border-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-chip-on { background-color: #D6E5EB !important; }
+.th-l-chip-on-line { border-color: #B7CFD8 !important; }
+.th-l-seg { background-color: #E6EDF0 !important; }
+.th-l-seg-line { border-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-hair { background-color: rgba(23, 38, 46, 0.08) !important; }
+.th-l-track { background-color: #DCE5E9 !important; }
+.th-l-dot-on { background-color: #264F74 !important; }
+.th-l-title { color: #16232E !important; }
+.th-l-body { color: #334753 !important; }
+.th-l-sub { color: #566B77 !important; }
+.th-l-hint { color: #74868F !important; }
+.th-l-ink { color: #264F74 !important; }
+.th-l-ink-soft { color: #2F5F7A !important; }
+.th-l-ph { color: #74868F !important; }
+
+/* ---------- 深色 ---------- */
+.th-d-screen { background-color: #0B111A !important; }
+.th-d-card { background-color: #151F2A !important; }
+.th-d-card-line { border-color: rgba(220, 234, 240, 0.10) !important; }
+.th-d-panel { background-color: #1B2633 !important; }
+.th-d-panel-line { border-color: rgba(220, 234, 240, 0.10) !important; }
+.th-d-inset { background-color: #121B25 !important; }
+.th-d-inset-line { border-color: rgba(220, 234, 240, 0.09) !important; }
+.th-d-field { background-color: #101A24 !important; }
+.th-d-field-line { border-color: rgba(220, 234, 240, 0.12) !important; }
+.th-d-glass { background-color: rgba(16, 24, 34, 0.94) !important; }
+.th-d-glass-line { border-color: rgba(220, 234, 240, 0.12) !important; }
+.th-d-chip { background-color: #1A2532 !important; }
+.th-d-chip-line { border-color: rgba(220, 234, 240, 0.10) !important; }
+.th-d-chip-on { background-color: #D4E4EA !important; }
+.th-d-chip-on-line { border-color: #C0D8E1 !important; }
+.th-d-seg { background-color: #101822 !important; }
+.th-d-seg-line { border-color: rgba(220, 234, 240, 0.09) !important; }
+.th-d-hair { background-color: rgba(220, 234, 240, 0.09) !important; }
+.th-d-track { background-color: #26333E !important; }
+.th-d-dot-on { background-color: #AECFDC !important; }
+.th-d-title { color: #F1F5F7 !important; }
+.th-d-body { color: #CBD7DD !important; }
+.th-d-sub { color: #93A4AE !important; }
+.th-d-hint { color: #6F808B !important; }
+.th-d-ink { color: #AECFDC !important; }
+.th-d-ink-soft { color: #CBE2EB !important; }
+.th-d-ph { color: #6F808B !important; }
+
+/* ---------- 主操作：浅色深墨，深色冰蓝 ---------- */
+.th-brand { background-color: #D4E4EA !important; background-image: none !important; }
+.cta, .pbuy, .save, .empty-btn, .dinput-ok, .bd-use, .aa-save, .bonnie-action {
+  background-color: #D4E4EA !important;
+  background-image: none !important;
+  border-color: #D4E4EA !important;
+  box-shadow: none !important;
+}
+.th-l-screen .th-brand, .th-l-screen .cta, .th-l-screen .pbuy, .th-l-screen .save,
+.th-l-screen .empty-btn, .th-l-screen .dinput-ok, .th-l-screen .bd-use,
+.th-l-screen .aa-save, .th-l-screen .bonnie-action {
+  background-color: #22394E !important;
+  border-color: #22394E !important;
+}
+.cta-t, .pbuy-t, .save-t, .empty-btn-t, .dinput-ok-t, .bd-use-t,
+.submit-text, .bonnie-action-label, .aa-save-t {
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+}
+.th-d-screen .cta-t, .th-d-screen .pbuy-t, .th-d-screen .save-t,
+.th-d-screen .empty-btn-t, .th-d-screen .dinput-ok-t, .th-d-screen .bd-use-t,
+.th-d-screen .bonnie-action-label, .th-d-screen .aa-save-t {
+  color: #0F1B23 !important;
+}
+/* 播放页的同款按钮压在深色舞台/浅色剧本片上，直接给深字浅底 */
+.same { background-color: #D4E4EA !important; background-image: none !important; box-shadow: none !important; }
+.same-t { color: #0F1B23 !important; font-weight: 600 !important; }
+.sheet-l .same { background-color: #22394E !important; }
+.sheet-l .same-t { color: #FFFFFF !important; }
+
+.save.save-ghost { background-color: transparent !important; border-width: 1px !important; border-style: solid !important; border-color: rgba(23, 38, 46, 0.16) !important; }
+.th-d-screen .save.save-ghost { border-color: rgba(220, 234, 240, 0.22) !important; }
+.save-ghost-t { color: #334753 !important; }
+.th-d-screen .save-ghost-t { color: #CBD7DD !important; }
+
+/* ---------- 未选中的筛选胶囊：深色下也给一个可读的底 ---------- */
+.th-d-screen .home-filter, .th-d-screen .job-filter {
+  background-color: #1A2532 !important;
+  border-color: rgba(220, 234, 240, 0.08) !important;
+}
+.th-l-screen .home-filter, .th-l-screen .job-filter {
+  background-color: #F1F4F5 !important;
+  border-color: rgba(23, 38, 46, 0.08) !important;
+}
+.th-d-screen .home-filter-on, .th-d-screen .job-filter-on,
+.th-l-screen .home-filter-on, .th-l-screen .job-filter-on {
+  background-color: #D4E4EA !important;
+  border-color: #C0D8E1 !important;
+}
+
+/* ---------- 选中态：浅蓝片 + 深字，深浅主题同一块“纸” ---------- */
+.ms-on, .atab-on, .home-filter-on, .catalog-tab-on, .job-filter-on,
+.filter-on, .stage-btn-on, .epchip-on, .chip-on, .scat-on, .aa-kind-on, .seg-on {
+  background-color: #D4E4EA !important;
+  background-image: none !important;
+  border-color: #C0D8E1 !important;
+}
+.ms-t-on, .atab-t-on, .home-filter-t-on, .catalog-tab-t-on, .job-filter-t-on,
+.filter-t-on, .stage-t-on, .epchip-t-on, .chip-t-on, .scat-t-on,
+.aa-kind-t-on, .seg-t-on {
+  color: #15262F !important;
+  font-weight: 500 !important;
+}
+.th-d-chip-on .th-d-ink, .th-l-chip-on .th-l-ink { color: #15262F !important; }
+
+/* ---------- 卡片：发丝线 + 一档极轻的顶高光 ---------- */
+.th-l-screen .home-card, .th-l-screen .catalog-card, .th-l-screen .project-card,
+.th-l-screen .catalog-row, .th-l-screen .pcard, .th-l-screen .jcard, .th-l-screen .ocard,
+.th-l-screen .item, .th-l-screen .menu, .th-l-screen .panel, .th-l-screen .bonnie-card,
+.th-l-screen .profile-hero, .th-l-screen .film-hero, .th-l-screen .stats, .th-l-screen .pfr,
+.th-l-screen .wallet, .th-l-screen .jobbar, .th-l-screen .retention, .th-l-screen .story,
+.th-l-screen .drama-intro, .th-l-screen .create-banner, .th-l-screen .mode,
+.th-l-screen .rpos, .th-l-screen .fw, .th-l-screen .bk, .th-l-screen .card,
+.th-l-screen .sbar, .th-l-screen .vipb {
+  box-shadow: 0 1px 2px rgba(20, 35, 46, 0.04) !important;
+}
+.th-d-screen .home-card, .th-d-screen .catalog-card, .th-d-screen .project-card,
+.th-d-screen .catalog-row, .th-d-screen .pcard, .th-d-screen .jcard, .th-d-screen .ocard,
+.th-d-screen .item, .th-d-screen .menu, .th-d-screen .panel, .th-d-screen .bonnie-card,
+.th-d-screen .profile-hero, .th-d-screen .film-hero, .th-d-screen .stats, .th-d-screen .pfr,
+.th-d-screen .wallet, .th-d-screen .jobbar, .th-d-screen .retention, .th-d-screen .story,
+.th-d-screen .drama-intro, .th-d-screen .create-banner, .th-d-screen .mode,
+.th-d-screen .rpos, .th-d-screen .fw, .th-d-screen .bk, .th-d-screen .card,
+.th-d-screen .sbar, .th-d-screen .vipb {
+  box-shadow: none !important;
+}
+.th-l-screen .home-card, .th-l-screen .catalog-card, .th-l-screen .project-card,
+.th-l-screen .catalog-row, .th-l-screen .pcard, .th-l-screen .jcard, .th-l-screen .ocard,
+.th-l-screen .item, .th-l-screen .menu, .th-l-screen .panel, .th-l-screen .bonnie-card,
+.th-l-screen .profile-hero, .th-l-screen .film-hero, .th-l-screen .stats, .th-l-screen .pfr,
+.th-l-screen .wallet, .th-l-screen .jobbar, .th-l-screen .retention, .th-l-screen .story,
+.th-l-screen .create-banner, .th-l-screen .mode, .th-l-screen .rpos, .th-l-screen .fw,
+.th-l-screen .bk, .th-l-screen .card, .th-l-screen .sbar, .th-l-screen .vipb,
+.th-l-screen .acov, .th-l-screen .sheet, .th-l-screen .login-form {
+  border-color: rgba(23, 38, 46, 0.08) !important;
+}
+.th-d-screen .home-card, .th-d-screen .catalog-card, .th-d-screen .project-card,
+.th-d-screen .catalog-row, .th-d-screen .pcard, .th-d-screen .jcard, .th-d-screen .ocard,
+.th-d-screen .item, .th-d-screen .menu, .th-d-screen .panel, .th-d-screen .bonnie-card,
+.th-d-screen .profile-hero, .th-d-screen .film-hero, .th-d-screen .stats, .th-d-screen .pfr,
+.th-d-screen .wallet, .th-d-screen .jobbar, .th-d-screen .retention, .th-d-screen .story,
+.th-d-screen .create-banner, .th-d-screen .mode, .th-d-screen .rpos, .th-d-screen .fw,
+.th-d-screen .bk, .th-d-screen .card, .th-d-screen .sbar, .th-d-screen .vipb,
+.th-d-screen .acov, .th-d-screen .sheet, .th-d-screen .login-form, .th-d-screen .avatar {
+  border-color: rgba(220, 234, 240, 0.09) !important;
+}
+.th-l-screen .avatar { border-color: rgba(23, 38, 46, 0.10) !important; }
+.th-d-screen .th-d-card, .th-d-screen .th-d-panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035) !important;
+}
+
+/* ---------- 底部导航：黑金放映厅。整条贴底，白色选中片 + 金色加号 ---------- */
+.dock { padding-left: 0 !important; padding-right: 0 !important; }
+.tabbar {
+  height: auto !important;
+  background-color: #0B0B0B !important;
+  background-image: none !important;
+  border-width: 0 !important;
+  border-radius: 24px 24px 0 0 !important;
+  box-shadow: none !important;
+  padding-left: 24px !important;
+  padding-right: 24px !important;
+}
+.tb-hl, .tb-fl { display: none !important; }
+.tab { height: 64px !important; }
+.tab-pill {
+  height: 56px !important;
+  max-width: 56px !important;
+  border-radius: 16px !important;
+}
+.tab-pill-active {
+  background-color: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+.tab-ico { width: 22px !important; height: 22px !important; }
+.tab-label { color: #8A8A8A !important; font-weight: 500 !important; font-size: 9.5px !important; }
+.tab-label-active { color: #F5F5F5 !important; font-weight: 600 !important; }
+.tab-plus {
+  width: 56px !important;
+  height: 56px !important;
+  margin-top: 0 !important;
+  border-radius: 28px !important;
+  background-color: #F3C84B !important;
+  border-color: #F3C84B !important;
+  box-shadow: none !important;
+}
+.tab-plus-t { color: #0A0A0A !important; font-size: 30px !important; font-weight: 400 !important; }
+.tab-plus-on { background-color: #F7CE63 !important; border-color: #F7CE63 !important; }
+.tab-plus-on .tab-plus-t { color: #0A0A0A !important; }
+
+/* 亮色主题的底栏：去掉黑金覆盖里的 !important 黑底，换成白底。
+   选择器多一层 .theme-light（特异性 0,2）才能压过上面的 .tabbar（0,1）。 */
+.theme-light .tabbar {
+  background-color: #FFFFFF !important;
+  background-image: none !important;
+  border-top: 1px solid #E8E8E8 !important;
+  border-radius: 24px 24px 0 0 !important;
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04) !important;
+}
+.theme-light .tab-label { color: #666666 !important; }
+.theme-light .tab-label-active { color: #111111 !important; }
+
+/* ---------- 其余表面 ---------- */
+.sheet-l { background-color: #F7F9FA !important; background-image: none !important; }
+.sheet-d { background-color: #141D28 !important; background-image: none !important; }
+.login-form { background-color: #FFFFFF !important; }
+.login-screen-dark .login-form { background-color: #141D28 !important; }
+.login-submit { background-color: #22394E !important; background-image: none !important; box-shadow: none !important; }
+.login-screen-dark .login-submit { background-color: #D4E4EA !important; }
+.login-screen .th-brand { background-color: #22394E !important; background-image: none !important; }
+.login-screen-dark .th-brand { background-color: #D4E4EA !important; }
+.submit-text { color: #FFFFFF !important; }
+.login-screen-dark .submit-text { color: #0F1B23 !important; }
+.wallet-l {
+  background-color: #FFFFFF !important;
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #F4F8FA 58%, #E9F1F5 100%) !important;
+}
+.wallet-d {
+  background-color: #16242F !important;
+  background-image: linear-gradient(135deg, #16242F 0%, #1B303B 58%, #1F3A44 100%) !important;
+}
+.th-l-screen .jobbar, .th-l-screen .retention, .th-l-screen .story, .th-l-screen .drama-intro {
+  background-color: #F5F8F9 !important;
+  border-color: rgba(23, 38, 46, 0.08) !important;
+}
+.th-d-screen .jobbar, .th-d-screen .retention, .th-d-screen .story, .th-d-screen .drama-intro {
+  background-color: #121B25 !important;
+  border-color: rgba(220, 234, 240, 0.09) !important;
+}
+.th-l-screen .wallet { box-shadow: 0 1px 2px rgba(20, 35, 46, 0.04) !important; }
+.th-d-screen .wallet { box-shadow: none !important; }
+
+/* 剧本工作台：深色下的进度槽和未选阶段不要发白 */
+.th-d-screen .slot-off { background-color: #26333E !important; }
+.th-l-screen .slot-off { background-color: #DCE5E9 !important; }
+.th-d-screen .slot-on { background-color: #AECFDC !important; }
+.th-l-screen .slot-on { background-color: #264F74 !important; }
+.th-d-screen .slot-done { background-color: #5E7C87 !important; }
+.th-l-screen .slot-done { background-color: #7FA6A3 !important; }
+.th-d-screen .stage-num-off { background-color: #25333F !important; color: #93A4AE !important; }
+.th-l-screen .stage-num-off { background-color: #E6EDF0 !important; color: #566B77 !important; }
+
+/* 工作台/任务/充值的次级卡：浅色只留一档淡影，深色靠发丝线分层 */
+.th-l-screen .idea, .th-l-screen .sum, .th-l-screen .ep, .th-l-screen .script,
+.th-l-screen .acard, .th-l-screen .seg-card, .th-l-screen .sub, .th-l-screen .kvs,
+.th-l-screen .shot2, .th-l-screen .segment-summary, .th-l-screen .ocard,
+.th-l-screen .pcard, .th-l-screen .rowline {
+  box-shadow: 0 1px 2px rgba(20, 35, 46, 0.04) !important;
+}
+.th-d-screen .idea, .th-d-screen .sum, .th-d-screen .ep, .th-d-screen .script,
+.th-d-screen .acard, .th-d-screen .seg-card, .th-d-screen .sub, .th-d-screen .kvs,
+.th-d-screen .shot2, .th-d-screen .segment-summary, .th-d-screen .ocard,
+.th-d-screen .pcard, .th-d-screen .rowline {
+  box-shadow: none !important;
+}
+
+/* 首页/目录封面在深色下只露一条发丝线 */
+.th-d-screen .home-cover { border-color: rgba(220, 234, 240, 0.09) !important; background-color: #101822 !important; }
+.th-l-screen .home-cover { border-color: rgba(23, 38, 46, 0.08) !important; background-color: #E8EEF1 !important; }
+.th-d-screen .catalog-cover, .th-d-screen .project-art, .th-d-screen .stylecov { background-color: #101822 !important; }
+.th-l-screen .stylecov { background-color: #E8EEF1 !important; }
+.vipb {
+  background-color: #1B2E3A !important;
+  background-image: linear-gradient(120deg, #1B2E3A 0%, #24404C 58%, #182933 100%) !important;
+}
+.th-l-screen .vipb {
+  background-color: #22394E !important;
+  background-image: linear-gradient(120deg, #22394E 0%, #2F5367 58%, #1E3342 100%) !important;
+}
+.vipb-glow { opacity: 0.32 !important; }
+/* 状态栏占位只负责高度，不铺底色，免得在页首的放映光上切出一条横缝 */
+.sb { background-color: transparent !important; }
+.jfill { background-image: none !important; background-color: #8FB4C4 !important; }
+.sw-on { background-color: #4F7C86 !important; }
+.th-l-screen .sw-on { background-color: #264F74 !important; }
+
+/* 计价确认由页面渲染，保持和暗/亮主题一致，不使用系统默认白色 modal。 */
+.job-quote-mask {
+	position: fixed;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	z-index: 400;
+	padding: 24px;
+	align-items: center;
+	justify-content: center;
+	background-color: rgba(0, 0, 0, 0.46);
+}
+.job-quote-card {
+	width: 100%;
+	padding: 18px;
+	border-radius: 14px;
+	border-width: 1px;
+	border-style: solid;
+	border-color: #E8E8E8;
+	background-color: #FFFFFF;
+}
+.job-quote-title { display: block; color: #181818; font-size: 16px; line-height: 22px; font-weight: 700; }
+.job-quote-items { width: 100%; margin-top: 10px; }
+.job-quote-line { display: block; min-height: 30px; color: #555555; font-size: 11px; line-height: 17px; padding-top: 6px; padding-bottom: 6px; }
+.job-quote-total { min-height: 40px; margin-top: 8px; flex-direction: row; align-items: center; justify-content: space-between; border-top-width: 1px; border-top-style: solid; border-top-color: #E8E8E8; }
+.job-quote-total-label { color: #444444; font-size: 12px; line-height: 17px; }
+.job-quote-total-value { color: #936B16; font-size: 15px; line-height: 20px; font-weight: 700; }
+.job-quote-actions { flex-direction: row; margin-top: 10px; }
+.job-quote-cancel, .job-quote-confirm { flex: 1; height: 42px; margin: 0; padding: 0 8px; border-radius: 10px; align-items: center; justify-content: center; }
+.job-quote-cancel { margin-right: 8px; background-color: #F2F2F2; }
+.job-quote-confirm { background-color: #F3C84B; }
+.job-quote-cancel-t { color: #333333; font-size: 12px; line-height: 16px; font-weight: 600; }
+.job-quote-confirm-t { color: #15120A; font-size: 12px; line-height: 16px; font-weight: 700; }
+.job-quote-dark .job-quote-card { border-color: #303030; background-color: #151515; }
+.job-quote-dark .job-quote-title { color: #F5F5F5; }
+.job-quote-dark .job-quote-line, .job-quote-dark .job-quote-total-label { color: #B8B8B8; }
+.job-quote-dark .job-quote-total { border-top-color: #303030; }
+.job-quote-dark .job-quote-total-value { color: #F3C84B; }
+.job-quote-dark .job-quote-cancel { background-color: #252525; }
+.job-quote-dark .job-quote-cancel-t { color: #EEEEEE; }
+
+/* 分段视频详情和状态胶囊共用；亮/暗主题由外层 class 决定。 */
+.segment-state-pill { flex-direction: row; }
+.segment-preview { position: relative; }
+.segment-poster { position: relative; }
+.segment-video-time { position: absolute; right: 11px; bottom: 9px; }
+.segment-script-shot { min-width: 0; }
+.segment-shot-top, .segment-shot-actions, .segment-shot-label { min-width: 0; }
+.segment-shot-card { flex-direction: column; align-items: stretch; }
+.sb-dark .jobbar-t, .sb-dark .jobbar-c { color: #A0A0A0 !important; }
+.sb-dark .jobbar-pct { color: #F3C84B !important; }
+.theme-light.sb-dark .jobbar-pct { color: #79550E !important; }
+.sb-dark .jobbar-fill { background-color: #F3C84B !important; background-image: none !important; }
+.theme-light.sb-dark .jobbar-fill { background-color: #A8791F !important; background-image: none !important; }
+
+/* ---------- 字：宋体只做标题，正文不抢 ---------- */
+.brand-word, .login-brand, .home-announce-t, .create-banner-t, .create-heading-t,
+.assets-head-t, .catalog-title, .bill-head-t, .film-hero-t, .doc-title,
+.profile-hero-name, .heading-title, .reel-title, .ps-title, .nav-t, .nav-t2, .nt,
+.home-sec-t, .sec-t, .sect-t, .statv, .statv-p, .w-num {
+  font-family: 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', 'SimSun', serif !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+}
+.home-announce-t, .create-banner-t, .create-heading-t, .assets-head-t, .catalog-title,
+.bill-head-t, .film-hero-t, .doc-title, .heading-title, .brand-word, .login-brand,
+.reel-title, .ps-title { letter-spacing: 0.5px !important; }
+.brand-word { font-size: 20px !important; }
+.nav-t, .nav-t2, .nt { font-size: 18px !important; }
+.home-card-t, .catalog-card .catalog-name, .pname, .jtitle, .item-title, .ocard-t,
+.project-name, .ep-t, .seg-n, .acard-n, .vname, .vipb-t, .atitle, .mlab, .jbadge-t,
+.home-sec-link-t, .sec-a, .pf-edit-t, .mval, .card-l {
+  font-weight: 500 !important;
+}
+.assets-head-t, .bill-head-t { font-size: 29px !important; line-height: 38px !important; }
+.create-heading-t { font-size: 26px !important; line-height: 35px !important; letter-spacing: 0 !important; }
+.pvip { background-color: #22394E !important; background-image: none !important; border-width: 0 !important; }
+.th-d-screen .pvip { background-color: #24333D !important; }
+.pvip-t { color: #FFFFFF !important; }
+.th-d-screen .pvip-t { color: #D4E4EA !important; }
+.vipb-s { color: #B7C9D2 !important; }
+.home-announce-badge, .reel-kicker, .create-banner-k {
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+
+.cta, .tab, .nbtn, .chip, .filter, .job-filter, .home-filter, .pcard, .jcard,
+.project-card, .catalog-card, .act, .tool, .sheet-secondary {
+  transition-property: background-color, border-color, color, opacity, transform !important;
+  transition-duration: 160ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.hv-card { opacity: 0.92 !important; transform: scale(0.98) !important; }
+.hv-chip { opacity: 0.90 !important; transform: scale(0.97) !important; }
+.hv-pill { opacity: 0.90 !important; transform: scale(0.97) !important; }
+</style>

@@ -1,0 +1,901 @@
+<template>
+	<!-- 积分与订单：钱包 + 管理员开放的小程序套餐 + 订单。
+	     微信小程序使用虚拟支付，支付完成后刷新订单和余额。
+	     后端未配置微信支付时，接口会返回明确的配置错误。 -->
+	<!--
+	       ① 真实的余额 / 冻结 / 会员状态（GET /billing）
+	       ② 真实套餐列表（同上，products）
+	       ③ 真实订单列表（同上，orders）
+	     -->
+	<view v-if="authorized" class="screen bl-root" :class="isDark ? '' : 'theme-light'">
+		<view class="sb" :style="{ height: sbh + 'px' }"></view>
+
+		<view class="bl-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="bl-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="bl-back-t">‹</text>
+			</view>
+			<text class="bl-nav-t">{{ isEn ? 'Top up' : '充值中心' }}</text>
+			<view class="bl-back-ph"></view>
+		</view>
+
+		<scroll-view class="pane" :scroll-y="true" :show-scrollbar="false" :scroll-into-view="scrollTarget">
+			<view class="bl-wrap" :style="{ paddingBottom: (tabGap + 24) + 'px' }">
+
+				<view class="bl-wallet">
+					<view class="bl-w-top">
+						<text class="bl-w-cap">{{ isEn ? 'Available credits' : '当前创作点' }}</text>
+						<text class="bl-w-link" @click="showOrders">{{ isEn ? 'Usage' : '使用明细' }}</text>
+					</view>
+					<view class="bl-w-num-row">
+						<text class="bl-w-num">{{ creditsNum }}</text>
+						<text class="bl-w-unit">{{ isEn ? 'pts' : '点' }}</text>
+					</view>
+					<text class="bl-w-sub">{{ walletSub }}</text>
+				</view>
+
+				<!-- #ifdef MP-WEIXIN -->
+				<view v-if="overview != null && !overview!.xpayReady" class="bl-empty">
+					<text class="bl-empty-t">{{ tx.payNotReady }}</text>
+				</view>
+				<!-- #endif -->
+
+				<view class="bl-sec-h">
+					<text class="bl-sec-t">{{ isEn ? 'Choose a plan' : '选择套餐' }}</text>
+					<text class="bl-sec-r">{{ isEn ? '1 CNY ≈ 10 credits' : '1 元 ≈ 10 创作点' }}</text>
+				</view>
+
+				<view v-if="loading && products.length === 0" class="bl-empty">
+					<text class="bl-empty-t">{{ tx.loading }}</text>
+				</view>
+				<view v-else-if="products.length === 0 && (overview == null || overview!.xpayReady)" class="bl-empty">
+					<text class="bl-empty-t">{{ tx.noProducts }}</text>
+				</view>
+				<view v-else class="bl-grid">
+					<view v-for="(p, i) in visibleProducts" :key="p.id" class="bl-plan"
+						:class="p.id === recommendedId ? 'bl-plan-on' : ''"
+						hover-class="hv-card" :hover-stay-time="80" @click="pickProduct(p)">
+						<view class="bl-plan-top">
+							<text class="bl-plan-name">{{ p.name.length > 0 ? p.name : (isEn ? 'Credits' : '创作点套餐') }}</text>
+							<view v-if="p.id === recommendedId" class="bl-badge-gold">
+								<text class="bl-badge-gold-t">{{ isEn ? 'Best' : '最划算' }}</text>
+							</view>
+							<view v-else-if="p.bonus > 0" class="bl-badge">
+								<text class="bl-badge-t">{{ isEn ? '+' + p.bonus : '送' + p.bonus + '点' }}</text>
+							</view>
+						</view>
+						<view class="bl-plan-credits">
+							<text class="bl-plan-num">{{ p.credits }}</text>
+							<text class="bl-plan-unit">{{ isEn ? 'pts' : '点' }}</text>
+						</view>
+						<text class="bl-plan-price">{{ priceLine(p) }}</text>
+					</view>
+				</view>
+
+				<view id="orders" class="bl-sec-h bl-orders-h">
+					<text class="bl-sec-t">{{ isEn ? 'Orders' : '订单记录' }}</text>
+					<text class="bl-sec-r" @click="openAllOrders">{{ isEn ? 'All' : '全部' }} ›</text>
+				</view>
+				<text v-if="orders.length > 0" class="bl-orders-hint">{{ tx.ordersHint }}</text>
+
+				<view v-if="orders.length === 0" class="bl-empty">
+					<text class="bl-empty-t">{{ tx.noOrders }}</text>
+				</view>
+				<view v-for="(o, i) in recentOrders" :key="o.id" class="bl-order">
+					<view class="bl-order-l">
+						<text class="bl-order-t">{{ o.title }}</text>
+						<text class="bl-order-time">{{ o.time }}</text>
+						<text v-if="o.pending" class="bl-order-cd">{{ countdownText(o) }}</text>
+					</view>
+					<view class="bl-order-r">
+						<text class="bl-order-amt">{{ o.amount }}</text>
+						<text class="bl-order-status" :class="orderStatusClass(o.statusKey)">{{ o.status }}</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { themeOf } from '@/common/theme.uts'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { icoOf } from '@/common/data.uts'
+	import * as billingApi from '@/api/billing.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+	import { errorMessage } from '@/common/http.uts'
+
+	const isDark = computed(() : boolean => appState.dark)
+	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const isEn = computed(() : boolean => appState.lang === 'en')
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD
+	const tabGap : number = TAB_GAP
+
+	function ico(name : string) : string { return icoOf(name, appState.dark) }
+
+	type Tx = {
+		title : string
+		balance : string
+		products : string
+		productsHint : string
+		loading : string
+		noProducts : string
+		noOrders : string
+		buy : string
+		orders : string
+		ordersHint : string
+		held : string
+		adminFree : string
+		webOnly : string
+		payNotReady : string
+	}
+
+	const ZH : Tx = {
+		title: '积分与订单',
+		balance: '可用积分',
+		products: '充值套餐', productsHint: '微信小程序内购买',
+		loading: '加载中…',
+		noProducts: '当前没有可购买的小程序套餐。请在运营后台勾选「小程序展示」并填写虚拟支付道具 ID。',
+		noOrders: '还没有订单记录。',
+		buy: '微信支付',
+		orders: '订单',
+		ordersHint: '未支付订单 30 分钟后自动关闭',
+		held: '冻结中',
+		adminFree: '管理员账号 · 生成不扣积分',
+		webOnly: '将打开微信支付，请完成付款。',
+		payNotReady: '小程序支付尚未配置完成，请联系管理员检查虚拟支付 OfferID、AppKey 和小程序 AppSecret。'
+	}
+	const EN : Tx = {
+		title: 'Credits & orders',
+		balance: 'Available credits',
+		products: 'Top-up packs', productsHint: 'Buy in WeChat',
+		loading: 'Loading…',
+		noProducts: 'No Mini Program packs available. Ask the administrator to enable "Show in Mini Program" and set the virtual-payment product ID.',
+		noOrders: 'No orders yet.',
+		buy: 'Pay with WeChat',
+		orders: 'Orders',
+		ordersHint: 'Unpaid orders close automatically after 30 minutes',
+		held: 'held',
+		adminFree: 'Admin account · generation is free',
+		webOnly: 'WeChat payment will open to complete the purchase.',
+		payNotReady: 'Mini Program payment is not configured yet. Ask the administrator to set the virtual-payment OfferID, AppKey and Mini Program AppSecret.'
+	}
+
+	const tx = computed(() : Tx => isEn.value ? EN : ZH)
+
+	// ---------------- 数据 ----------------
+	const overview : Ref<billingApi.BillingOverview | null> = ref(null)
+	const products : Ref<billingApi.CreditProduct[]> = ref([] as billingApi.CreditProduct[])
+	const loading = ref(false)
+	const buying = ref(false)
+
+	type OrderRow = {
+		id : string
+		title : string
+		amount : string
+		status : string
+		statusKey : string
+		time : string
+		/** 服务端校准后的付款截止时间戳（毫秒）。 */
+		deadlineMs : number
+		/** pending / creating 都属于待支付，需要展示关闭倒计时。 */
+		pending : boolean
+	}
+	const orders : Ref<OrderRow[]> = ref([] as OrderRow[])
+	const recentOrders = computed(() : OrderRow[] => {
+		const out : OrderRow[] = []
+		for (let i = 0; i < orders.value.length && i < 5; i++) { out.push(orders.value[i]) }
+		return out
+	})
+	/** 订单倒计时每秒刷新；不重排列表，只更新文案。 */
+	const nowMs = ref(Date.now())
+	let clock = 0
+	function startClock() : void {
+		if (clock !== 0) { return }
+		clock = setInterval(() => { nowMs.value = Date.now() }, 1000)
+	}
+	function stopClock() : void {
+		if (clock !== 0) { clearInterval(clock) }
+		clock = 0
+	}
+	onHide(() => { stopClock() })
+	onUnload(() => { stopClock() })
+
+	const visibleProducts = computed(() : billingApi.CreditProduct[] => {
+		const out = products.value.slice()
+		out.sort((a, b) => {
+			if (a.sortOrder !== b.sortOrder) { return a.sortOrder - b.sortOrder }
+			return a.price - b.price
+		})
+		return out
+	})
+
+	const scrollTarget = ref('')
+
+	function showOrders() : void {
+		scrollTarget.value = ''
+		setTimeout(() => { scrollTarget.value = 'orders' }, 30)
+	}
+
+	function openAllOrders() : void {
+		uni.navigateTo({ url: '/pages/orders/orders' })
+	}
+
+	/** 推荐套餐：按「(点数+赠送)/价格」算性价比最高的一档。 */
+	const recommendedId = computed(() : string => {
+		let best : string = ''
+		let bestVal : number = 0
+		const list = visibleProducts.value
+		for (let i = 0; i < list.length; i++) {
+			const p = list[i]
+			if (p.price <= 0) { continue }
+			const v : number = (p.credits + p.bonus) / p.price
+			if (v > bestVal) {
+				bestVal = v
+				best = p.id
+			}
+		}
+		return best
+	})
+
+	function orderStatusClass(s : string) : string {
+		if (s === 'paid') { return 'bl-st-ok' }
+		if (s === 'closed' || s === 'expired' || s === 'refunded') { return 'bl-st-off' }
+		return 'bl-st-wait'
+	}
+
+	const creditsNum = computed(() : string => {
+		const o = overview.value
+		if (o == null) { return '—' }
+		if (o!.administratorUnlimited) { return '∞' }
+		if (o!.walletError.length > 0) { return '—' }
+		return '' + o!.walletAvailable
+	})
+
+	const walletSub = computed(() : string => {
+		const o = overview.value
+		if (o == null) { return '' }
+		if (o!.administratorUnlimited) { return tx.value.adminFree }
+		if (o!.walletError.length > 0) { return o!.walletError }
+		let s : string = tx.value.held + ' ' + o!.walletHeld
+		if (o!.membershipActive) {
+			s = s + ' · ' + o!.membershipName
+		}
+		return s
+	})
+
+	function creditLine(p : billingApi.CreditProduct) : string {
+		let s : string = '' + p.credits + (isEn.value ? ' credits' : ' 积分')
+		if (p.bonus > 0) {
+			s = s + (isEn.value ? ' · +' + p.bonus + ' bonus' : ' · 赠 ' + p.bonus)
+		}
+		return s
+	}
+
+	function priceLine(p : billingApi.CreditProduct) : string {
+		if (p.price <= 0) { return isEn.value ? 'Free' : '免费' }
+		const cur : string = p.currency === 'CNY' || p.currency.length === 0 ? '¥' : ''
+		// 价格是「元」，整数不带小数点。
+		const rounded : number = Math.round(p.price * 100) / 100
+		const isInt : boolean = Math.abs(rounded - Math.round(rounded)) < 0.005
+		return cur + (isInt ? ('' + Math.round(rounded)) : ('' + rounded))
+	}
+
+	/** 划线原价；没有对比价返回空串（模板 v-if 判空）。 */
+	function compareLine(p : billingApi.CreditProduct) : string {
+		if (p.comparePrice <= p.price) { return '' }
+		const cur : string = p.currency === 'CNY' || p.currency.length === 0 ? '¥' : ''
+		return cur + ('' + Math.round(p.comparePrice))
+	}
+
+	function statusName(s : string) : string {
+		const zh : boolean = !isEn.value
+		if (s === 'pending' || s === 'creating') { return zh ? '待支付' : 'Pending' }
+		if (s === 'paid') { return zh ? '已支付' : 'Paid' }
+		if (s === 'closed') { return zh ? '已关闭' : 'Closed' }
+		if (s === 'refunded') { return zh ? '已退款' : 'Refunded' }
+		if (s === 'expired') { return zh ? '已过期' : 'Expired' }
+		return s
+	}
+
+	function fmtTime(s : string) : string {
+		if (s.length < 16) { return s }
+		return s.substring(0, 10) + ' ' + s.substring(11, 16)
+	}
+
+	/**
+	 * 订单行。
+	 *
+	 * 解析已经在 api/billing.uts 里做完了（后端订单是 total_fen 扁平列 + data JSON，
+	 * 金额单位是分，展示时必须除以 100）。这里只负责把它变成可显示的字符串，
+	 * 不要在页面里再解析一遍 —— 之前这里写了个 parseOrders() 但 reload() 没调用，
+	 * 订单列表永远是空的。
+	 */
+	function orderRows(src : billingApi.BillingOrder[]) : OrderRow[] {
+		const out : OrderRow[] = []
+		const sampledAt = Date.now()
+		for (let i = 0; i < src.length; i++) {
+			const o : billingApi.BillingOrder = src[i]
+			const cur : string = o.currency === 'CNY' || o.currency.length === 0 ? '¥' : ''
+			const amt : number = o.amount
+			let amountText : string = ''
+			if (amt > 0) {
+				// 整数不带小数点：¥19 而不是 ¥19.0
+				const rounded : number = Math.round(amt * 100) / 100
+				const isInt : boolean = Math.abs(rounded - Math.round(rounded)) < 0.005
+				amountText = cur + (isInt ? ('' + Math.round(rounded)) : ('' + rounded))
+			}
+			const pending : boolean = o.status === 'pending' || o.status === 'creating'
+			const deadlineMs = billingApi.orderDeadlineOnDevice(o, sampledAt)
+			out.push({
+				id: o.id,
+				title: o.title,
+				amount: amountText,
+				status: statusName(o.status),
+				statusKey: o.status,
+				time: fmtTime(o.paidAt.length > 0 ? o.paidAt : o.createdAt),
+				deadlineMs: deadlineMs,
+				pending: pending
+			} as OrderRow)
+		}
+		return out
+	}
+
+	function pad2(n : number) : string {
+		return n < 10 ? '0' + n : '' + n
+	}
+
+	/** 待支付订单剩余时间；已关闭/已支付返回空串。 */
+	function countdownText(o : OrderRow) : string {
+		if (!o.pending || !(o.deadlineMs > 0)) { return '' }
+		const left : number = o.deadlineMs - nowMs.value
+		if (left <= 0) { return isEn.value ? 'Payment expired' : '支付已超时' }
+		const total : number = Math.ceil(left / 1000)
+		return (isEn.value ? 'Closes in ' : '剩余 ') + pad2(Math.floor(total / 60)) + ':' + pad2(total % 60)
+	}
+
+	function reload() : void {
+		if (loading.value) { return }
+		loading.value = true
+		billingApi.fetchBillingOverview().then((o) => {
+			overview.value = o
+			orders.value = orderRows(o.orders)
+			// 共享积分账号同样要在小程序里显示充值套餐。
+			// 账单流水不再放在充值页，避免把「余额」和「流水」混在一起。
+			return billingApi.listProducts()
+		}).then((list) => {
+			products.value = list
+			loading.value = false
+			return
+		}).catch((e : any) => {
+			loading.value = false
+			uni.showToast({ title: errorMessage(e), icon: 'none', duration: 2200 })
+			return
+		})
+	}
+
+	function pickProduct(p : billingApi.CreditProduct) : void {
+		if (buying.value) { return }
+		// #ifdef MP-WEIXIN
+		if (overview.value != null && !overview.value!.xpayReady) {
+			uni.showToast({ title: tx.value.payNotReady, icon: 'none', duration: 2600 })
+			return
+		}
+		// #endif
+		buying.value = true
+		uni.login({
+			provider: 'weixin',
+			success: (login) => {
+				const code : string = login.code != null ? login.code : ''
+				if (code.length === 0) {
+					buying.value = false
+					uni.showToast({ title: isEn.value ? 'WeChat login failed' : '微信登录失败', icon: 'none' })
+					return
+				}
+				// #ifdef MP-WEIXIN
+				// 虚拟商品只能走小程序虚拟支付（wx.requestVirtualPayment）。
+				// 普通 JSAPI 的商户号即使绑定成功也不能收款，硬调只会报「支付失败」。
+				billingApi.createWechatOrder(p.id).then((order) => {
+					const orderId : string = order.getString('id') ?? ''
+					if (orderId.length === 0) { throw new Error(isEn.value ? 'Could not create the order' : '订单创建失败') }
+					return billingApi.xpayCheckout(orderId, code).then((payment) => {
+						if (payment.signData.length === 0 || payment.paySig.length === 0 || payment.signature.length === 0) {
+							throw new Error(isEn.value ? 'Virtual payment parameters are incomplete' : '虚拟支付参数不完整，请检查后台配置')
+						}
+						return requestVirtualPayment(payment).then(() => waitOrderPaid(orderId, 12))
+					})
+				}).then(() => {
+					buying.value = false
+					uni.showToast({ title: isEn.value ? 'Payment submitted' : '支付已提交', icon: 'none' })
+					setTimeout(() => { reload() }, 1800)
+				}).catch((e : any) => {
+					buying.value = false
+					uni.showToast({ title: errorMessage(e), icon: 'none', duration: 2600 })
+					// 支付取消/失败时订单已经创建，重新拉一次才能看到待支付倒计时。
+					setTimeout(() => { reload() }, 800)
+				})
+				// #endif
+				// #ifndef MP-WEIXIN
+				billingApi.createWechatOrder(p.id).then((order) => {
+					const orderId : string = order.getString('id') ?? ''
+					if (orderId.length === 0) { throw new Error('订单创建失败') }
+					return billingApi.checkoutWechat(orderId, code).then((payment) => {
+						return { orderId: orderId, payment: payment } as PurchaseCheckout
+					})
+				}).then((purchase) => {
+					if (purchase.payment.type !== 'jsapi' || purchase.payment.parameters == null) {
+						throw new Error('微信支付参数无效')
+					}
+					return requestWechatPayment(purchase.payment.parameters!).then(() => {
+						return billingApi.queryOrder(purchase.orderId).catch(() => new UTSJSONObject())
+					})
+				}).then(() => {
+					buying.value = false
+					uni.showToast({ title: isEn.value ? 'Payment submitted' : '支付已提交', icon: 'none' })
+					setTimeout(() => { reload() }, 1800)
+				}).catch((e : any) => {
+					buying.value = false
+					uni.showToast({ title: errorMessage(e), icon: 'none', duration: 2400 })
+					setTimeout(() => { reload() }, 800)
+				})
+				// #endif
+			},
+			fail: () => {
+				buying.value = false
+				uni.showToast({ title: isEn.value ? 'WeChat login failed' : '微信登录失败', icon: 'none' })
+			}
+		})
+	}
+
+	/**
+	 * 拉起虚拟支付。
+	 *
+	 * signData 是后端拼好的 JSON 字符串（含 offerId / productId / goodsPrice / outTradeNo），
+	 * paySig 是支付签名，signature 是用户态签名，mode 是微信接口的独立参数。
+	 * 三者必须原样传给微信，任何字段被重新序列化都会验签失败。
+	 */
+	function requestVirtualPayment(payment : billingApi.XpayPayment) : Promise<void> {
+		return new Promise<void>((resolve, reject) => {
+			// #ifdef MP-WEIXIN
+			wx.requestVirtualPayment({
+				mode: 'short_series_goods',
+				signData: payment.signData,
+				paySig: payment.paySig,
+				signature: payment.signature,
+				success: () => { resolve() },
+				fail: (e) => {
+					const msg : string = e.errMsg != null ? e.errMsg : '支付未完成'
+					reject(new Error(msg))
+				}
+			} as any)
+			// #endif
+			// #ifndef MP-WEIXIN
+			reject(new Error('虚拟支付仅支持微信小程序'))
+			// #endif
+		})
+	}
+
+	/** 支付成功后轮询订单；发货推送可能晚几秒，轮询失败也不影响最终到账。 */
+	function waitOrderPaid(orderId : string, attempts : number) : Promise<void> {
+		return new Promise<void>((resolve) => {
+			const run = (left : number) => {
+				billingApi.queryOrder(orderId).then((res) => {
+					if (res.getString('status') === 'paid' || left <= 1) {
+						resolve()
+						return
+					}
+					setTimeout(() => { run(left - 1) }, 1500)
+				}).catch(() => {
+					if (left <= 1) { resolve(); return }
+					setTimeout(() => { run(left - 1) }, 1500)
+				})
+			}
+			run(attempts)
+		})
+	}
+
+	type PurchaseCheckout = {
+		orderId : string
+		payment : billingApi.PaymentResult
+	}
+
+	function requestWechatPayment(parameters : UTSJSONObject) : Promise<void> {
+		return new Promise<void>((resolve, reject) => {
+			// #ifndef MP-WEIXIN
+			const orderInfo = new UTSJSONObject()
+			orderInfo['timeStamp'] = parameters.getString('timeStamp') ?? ''
+			orderInfo['nonceStr'] = parameters.getString('nonceStr') ?? ''
+			orderInfo['package'] = parameters.getString('package') ?? ''
+			orderInfo['signType'] = parameters.getString('signType') ?? 'RSA'
+			orderInfo['paySign'] = parameters.getString('paySign') ?? ''
+			// #endif
+			uni.requestPayment({
+				provider: 'wxpay',
+				// #ifdef MP-WEIXIN
+				timeStamp: parameters.getString('timeStamp') ?? '',
+				nonceStr: parameters.getString('nonceStr') ?? '',
+				package: parameters.getString('package') ?? '',
+				signType: parameters.getString('signType') ?? 'RSA',
+				paySign: parameters.getString('paySign') ?? '',
+				// #endif
+				// #ifndef MP-WEIXIN
+				orderInfo: orderInfo,
+				// #endif
+				success: () => { resolve(); return },
+				fail: (e) => { reject(new Error(e.errMsg != null ? e.errMsg : '支付未完成')); return }
+			} as any)
+		})
+	}
+
+	function back() : void { uni.navigateBack({ delta: 1 }) }
+
+	const authorized = usePageSession(() => {
+		setSystemBar(appState.dark)
+		startClock()
+		reload()
+	})
+</script>
+
+<style>
+	.screen { flex: 1; }
+	.sb { width: 100%; }
+
+	.nav {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: 16px;
+	}
+
+	.nbtn {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+	}
+
+	.nbtn-i { width: 16px; height: 16px; }
+	.nt { font-size: 16px; font-weight: bold; }
+
+	.pane { flex: 1; height: 0; }
+
+	.wrap {
+		padding-left: 16px;
+		padding-right: 16px;
+		padding-top: 10px;
+	}
+
+	/* 钱包卡：整页视觉焦点。液态玻璃壳（t.glassBox 给底色/描边），
+	   外面再叠一层品牌渐变，让「钱」这块看起来是亮的。 */
+	.wallet {
+		border-radius: 22px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 18px;
+		overflow: hidden;
+	}
+
+	.wallet-l {
+		background-image: linear-gradient(140deg, rgba(62, 123, 255, 0.14) 0%, rgba(47, 208, 242, 0.10) 100%);
+	}
+
+	.wallet-d {
+		background-image: linear-gradient(140deg, rgba(62, 123, 255, 0.22) 0%, rgba(47, 208, 242, 0.12) 100%);
+	}
+
+	.w-top {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.w-cap { font-size: 12px; }
+
+	.w-badge {
+		height: 24px;
+		padding-left: 8px;
+		padding-right: 8px;
+		border-radius: 6px;
+		align-items: center;
+		justify-content: center;
+		background-color: #EEF1F4;
+		border: 1px solid rgba(17, 24, 39, 0.08);
+	}
+
+	.w-badge-t {
+		font-size: 10px;
+		font-weight: 500;
+		color: #4B5565;
+	}
+
+	.w-num {
+		font-size: 38px;
+		font-weight: bold;
+		margin-top: 8px;
+	}
+
+	.w-sub { margin-top: 6px; }
+
+	.w-sub-line { font-size: 10.5px; }
+
+	.sec-h {
+		flex-direction: row;
+		align-items: baseline;
+		justify-content: space-between;
+		margin-top: 26px;
+		margin-bottom: 11px;
+	}
+
+	.sec-t { font-size: 12.5px; font-weight: bold; }
+	.sec-a { font-size: 10px; }
+	.sec-note { font-size: 9.5px; margin-top: -4px; margin-bottom: 10px; }
+
+	.empty {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 20px 16px;
+	}
+
+	.empty-s { font-size: 11.5px; line-height: 18px; white-space: normal; }
+
+	.pcard {
+		border-radius: 18px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 14px;
+		margin-bottom: 10px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.pcard-l { flex: 1; }
+
+	.pname { font-size: 13px; font-weight: bold; }
+
+	.pcredit { font-size: 10.5px; margin-top: 4px; }
+
+	.pcard-r {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	/* 原价在上、实付在下：竖排一列，两行右对齐 */
+	.pprice-w {
+		flex-direction: column;
+		align-items: flex-end;
+		margin-right: 11px;
+	}
+
+	.pcmp {
+		font-size: 9.5px;
+		text-decoration: line-through;
+		margin-bottom: 1px;
+	}
+
+	.pprice {
+		font-size: 15px;
+		font-weight: bold;
+	}
+
+	.pbuy {
+		height: 30px;
+		padding-left: 14px;
+		padding-right: 14px;
+		border-radius: 15px;
+		align-items: center;
+		justify-content: center;
+		background-color: #2B5BEA;
+		background-image: linear-gradient(118deg, #3E7BFF 0%, #2E6BFF 50%, #2FD0F2 100%);
+	}
+
+	.pbuy-t { font-size: 11.5px; font-weight: bold; color: #FFFFFF; }
+
+	.ocard {
+		border-radius: 16px;
+		border-width: 1px;
+		border-style: solid;
+		padding: 13px 14px;
+		margin-bottom: 9px;
+	}
+
+	.ocard-top {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ocard-t {
+		font-size: 12.5px;
+		font-weight: bold;
+		max-width: 66%;
+		max-lines: 1;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.ocard-amt { font-size: 12.5px; font-weight: bold; }
+
+	.ocard-bot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 7px;
+	}
+
+	.ocard-s { font-size: 10px; }
+
+	/* 充值与订单：余额作为主卡，套餐和订单改成草图的蓝灰霜面卡片。 */
+	.screen { background-color: #D7DFEB; }
+	.screen.th-d-screen { background-color: #101923; }
+	.nav { height: 58px; padding-left: 20px; }
+	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.nt { font-size: 18px; }
+	.wrap { padding: 12px 20px 24px; }
+	.wallet { border-radius: 20px; padding: 19px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 4px 12px #24394B20; }
+	.wallet-l { background-image: linear-gradient(135deg, #E7EFF4 0%, #D4E0E8 62%, #C6D7E1 100%); }
+	.wallet-d { background-image: linear-gradient(135deg, #1C2C37 0%, #172630 70%, #20343C 100%); }
+	.w-cap { font-size: 13px; }
+	.w-num { font-size: 40px; margin-top: 9px; }
+	.w-sub-line { font-size: 12px; }
+	.w-badge { height: 24px; border-radius: 12px; padding: 0 11px; }
+	.w-badge-t { font-size: 10px; }
+	.sec-h { margin-top: 25px; margin-bottom: 10px; }
+	.sec-t { font-size: 18px; }
+	.sec-a, .sec-note { font-size: 12px; }
+	.sec-note { margin-top: -4px; margin-bottom: 11px; }
+	.empty { border-radius: 16px; border-width: 1px; border-style: solid; padding: 18px 16px; }
+	.empty-s { font-size: 13px; line-height: 20px; }
+	.pcard { border-radius: 17px; padding: 14px; margin-bottom: 11px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.pname { font-size: 15px; }
+	.pcredit { font-size: 12px; margin-top: 5px; }
+	.pprice { font-size: 18px; }
+	.pcmp { font-size: 11px; }
+	.pbuy { min-height: 40px; height: 40px; border-radius: 12px; padding-left: 13px; padding-right: 13px; background-color: #B9DAD9; background-image: linear-gradient(110deg, #D8E8E8 0%, #B9DAD9 60%, #A9CFCD 100%); box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.pbuy-t { color: #102127; font-size: 12px; }
+	.ocard { border-radius: 15px; padding: 14px; margin-bottom: 10px; box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.ocard-t, .ocard-amt { font-size: 13px; }
+	.ocard-s { font-size: 11px; }
+	.bill-head { margin: 4px 0 16px; }
+	.bill-head-t { display: block; font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: 0; }
+	.bill-head-s { display: block; margin-top: 3px; font-size: 12px; line-height: 18px; }
+
+	/* ==================== 充值中心（参考稿版式） ==================== */
+	.bl-root { flex-direction: column; background-color: #0A0A0A !important; background-image: none !important; }
+	.bl-nav { height: 56px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 16px; }
+	.bl-back {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.bl-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.bl-back-ph { width: 34px; height: 34px; }
+	.bl-nav-t { color: #F5F5F5; font-size: 16px; line-height: 21px; font-weight: 600; }
+	.bl-wrap { padding-left: 16px; padding-right: 16px; padding-top: 6px; }
+
+	.bl-wallet {
+		padding: 16px;
+		border-radius: 16px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #3A3120;
+		background-image: linear-gradient(120deg, #1E1A12 0%, #191510 55%, #141210 100%);
+		background-color: #1A1710;
+	}
+	.bl-w-top { flex-direction: row; align-items: center; justify-content: space-between; }
+	.bl-w-cap { color: #9A9A9A; font-size: 12px; line-height: 16px; }
+	.bl-w-link { color: #F3C84B; font-size: 11px; line-height: 15px; }
+	.bl-w-num-row { margin-top: 6px; flex-direction: row; align-items: flex-end; }
+	.bl-w-num { color: #FFFFFF; font-size: 40px; line-height: 44px; font-weight: 700; }
+	.bl-w-unit { margin-left: 4px; margin-bottom: 5px; color: #8A8A8A; font-size: 11px; line-height: 14px; }
+	.bl-w-sub { display: block; margin-top: 10px; color: #7A7A7A; font-size: 10px; line-height: 14px; }
+
+	.bl-sec-h { margin-top: 22px; margin-bottom: 12px; flex-direction: row; align-items: center; justify-content: space-between; }
+	.bl-sec-t { color: #F5F5F5; font-size: 18px; line-height: 24px; font-weight: 700; }
+	.bl-sec-r { color: #8A8A8A; font-size: 10px; line-height: 14px; }
+
+	.bl-grid { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+	.bl-plan {
+		width: 48.5%;
+		margin-bottom: 10px;
+		padding: 12px 14px 14px 14px;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.bl-plan-on { border-color: #C9A24E; background-color: rgba(243, 200, 75, 0.06); }
+	.bl-plan-top { min-height: 22px; flex-direction: row; align-items: center; justify-content: space-between; }
+	.bl-plan-name { flex: 1; min-width: 0; color: #8A8A8A; font-size: 10.5px; line-height: 14px; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.bl-badge-gold { margin-left: 6px; height: 18px; padding-left: 6px; padding-right: 6px; align-items: center; justify-content: center; border-radius: 4px; background-color: #F3C84B; }
+	.bl-badge-gold-t { color: #0A0A0A; font-size: 9px; line-height: 11px; font-weight: 600; }
+	.bl-badge { margin-left: 6px; height: 18px; padding-left: 6px; padding-right: 6px; align-items: center; justify-content: center; border-radius: 4px; background-color: #2A2414; }
+	.bl-badge-t { color: #F3C84B; font-size: 9px; line-height: 11px; }
+	.bl-plan-credits { margin-top: 10px; flex-direction: row; align-items: flex-end; }
+	.bl-plan-num { color: #F5F5F5; font-size: 22px; line-height: 26px; font-weight: 700; }
+	.bl-plan-unit { margin-left: 3px; margin-bottom: 2px; color: #8A8A8A; font-size: 10px; line-height: 13px; }
+	.bl-plan-price { display: block; margin-top: 10px; color: #8A8A8A; font-size: 13px; line-height: 17px; }
+
+	.bl-orders-h { margin-top: 30px; }
+	.bl-orders-hint { display: block; margin-top: -4px; margin-bottom: 10px; color: #6F6F6F; font-size: 9.5px; line-height: 13px; }
+	.bl-order {
+		margin-bottom: 8px;
+		padding: 12px 14px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.bl-order-l { flex: 1; min-width: 0; }
+	.bl-order-t { display: block; color: #F5F5F5; font-size: 13px; line-height: 17px; font-weight: 500; }
+	.bl-order-time { display: block; margin-top: 3px; color: #6F6F6F; font-size: 9.5px; line-height: 12px; }
+	.bl-order-cd { display: block; margin-top: 3px; color: #F3C84B; font-size: 9.5px; line-height: 12px; }
+	.bl-order-r { margin-left: 10px; align-items: flex-end; }
+	.bl-order-amt { color: #F5F5F5; font-size: 14px; line-height: 18px; font-weight: 600; }
+	.bl-order-status { margin-top: 3px; font-size: 9.5px; line-height: 12px; }
+	.bl-st-ok { color: #3FBF7F; }
+	.bl-st-off { color: #6F6F6F; }
+	.bl-st-wait { color: #F3C84B; }
+
+	.bl-empty { margin-top: 8px; padding: 18px 14px; align-items: center; border-radius: 12px; border-width: 1px; border-style: solid; border-color: #2A2A2A; background-color: #141414; }
+	.bl-empty-t { color: #8A8A8A; font-size: 12px; line-height: 18px; text-align: center; }
+
+	/* ==================== 亮色主题：白底 ==================== */
+	.theme-light.bl-root { background-color: #FFFFFF !important; }
+	.theme-light .bl-nav { background-color: #FFFFFF; }
+	.theme-light .bl-back { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .bl-back-t { color: #111111; }
+	.theme-light .bl-nav-t { color: #111111; }
+
+	.theme-light .bl-wallet {
+		background-color: #FFFFFF;
+		background-image: none;
+		border-color: #E8D8AE;
+	}
+	.theme-light .bl-w-cap { color: #8A7A58; }
+	.theme-light .bl-w-link { color: #A8791F; }
+	.theme-light .bl-w-num { color: #111111; }
+	.theme-light .bl-w-unit { color: #666666; }
+	.theme-light .bl-w-sub { color: #999999; }
+
+	.theme-light .bl-sec-t { color: #111111; }
+	.theme-light .bl-sec-r { color: #666666; }
+
+	.theme-light .bl-plan { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .bl-plan-on { border-color: #C9A24E; background-color: #FFFFFF; }
+	.theme-light .bl-plan-name { color: #666666; }
+	.theme-light .bl-plan-num { color: #111111; }
+	.theme-light .bl-plan-unit { color: #666666; }
+	.theme-light .bl-plan-price { color: #666666; }
+	.theme-light .bl-badge { background-color: #FBF1D6; }
+	.theme-light .bl-badge-t { color: #A8791F; }
+
+	.theme-light .bl-order { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .bl-order-t { color: #111111; }
+	.theme-light .bl-order-time { color: #999999; }
+	.theme-light .bl-order-cd { color: #A8791F; }
+	.theme-light .bl-orders-hint { color: #999999; }
+	.theme-light .bl-order-amt { color: #111111; }
+	.theme-light .bl-st-off { color: #999999; }
+	.theme-light .bl-st-wait { color: #A8791F; }
+
+	.theme-light .bl-empty { background-color: #FFFFFF; border-color: #E8E8E8; }
+	.theme-light .bl-empty-t { color: #666666; }
+</style>

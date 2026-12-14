@@ -1,0 +1,112 @@
+/* ==========================================================================
+   2 代画布（Tago 式节点画布）的配色与基础排版
+   --------------------------------------------------------------------------
+   为什么单独一个文件：
+   画布是「满屏暗底 + 小卡片」的形态，和站内其它页面（浅灰底 + 大留白）不是
+   一套视觉语言；但明暗主题必须共享同一组语义变量，否则亮色下节点会黑底黑字。
+
+   变量前缀统一 --cv-，作用域挂在 .cv-shell 上（CanvasView 的根元素），
+   不污染全局。亮色覆盖写在文件末尾。
+   ========================================================================== */
+
+.cv-shell {
+  --cv-bg: #0b0f14;
+  --cv-dot: #26303f;
+  --cv-panel: #141a22;
+  --cv-panel-2: #1a212b;
+  --cv-panel-3: #212a36;
+  --cv-border: #2b3542;
+  --cv-border-strong: #3d4b5c;
+  --cv-text: #e6ecf5;
+  --cv-muted: #93a1b5;
+  --cv-dim: #6b7a8d;
+  --cv-accent: #52cbb7;
+  --cv-accent-soft: rgba(82, 203, 183, 0.14);
+  --cv-warn: #e2b76c;
+  --cv-warn-soft: rgba(226, 183, 108, 0.14);
+  --cv-danger: #e06c75;
+  --cv-danger-soft: rgba(224, 108, 117, 0.14);
+  --cv-ok: #7bd88f;
+  --cv-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --cv-shadow-soft: 0 2px 10px rgba(0, 0, 0, 0.3);
+  --cv-radius: 12px;
+  color: var(--cv-text);
+}
+
+html[data-theme='light'] .cv-shell {
+  --cv-bg: #eef1f5;
+  --cv-dot: #c6d0dc;
+  --cv-panel: #ffffff;
+  --cv-panel-2: #f5f7fa;
+  --cv-panel-3: #eaeff5;
+  --cv-border: #d9e0e9;
+  --cv-border-strong: #b6c2d1;
+  --cv-text: #16202c;
+  --cv-muted: #55657a;
+  --cv-dim: #8494a6;
+  --cv-accent: #148d7b;
+  --cv-accent-soft: rgba(20, 141, 123, 0.12);
+  --cv-warn: #9a6a16;
+  --cv-warn-soft: rgba(154, 106, 22, 0.12);
+  --cv-danger: #c0392b;
+  --cv-danger-soft: rgba(192, 57, 43, 0.1);
+  --cv-ok: #2f9e52;
+  --cv-shadow: 0 12px 30px rgba(15, 25, 40, 0.16);
+  --cv-shadow-soft: 0 2px 8px rgba(15, 25, 40, 0.1);
+}
+
+/* 画布底：点阵网格，缩放时网格跟着走（背景尺寸由内联样式给） */
+.cv-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(var(--cv-dot) 1px, transparent 1px);
+  background-repeat: repeat;
+}
+
+/* 画布上的通用按钮：比站内 .btn 更紧凑，且不吃全局圆角 */
+.cv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--cv-border);
+  background: var(--cv-panel-2);
+  color: var(--cv-text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.cv-btn:hover:not(:disabled) {
+  background: var(--cv-panel-3);
+  border-color: var(--cv-border-strong);
+}
+.cv-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.cv-btn.is-primary {
+  background: var(--cv-accent-soft);
+  border-color: var(--cv-accent);
+  color: var(--cv-accent);
+}
+.cv-btn.is-primary:hover:not(:disabled) {
+  background: var(--cv-accent);
+  color: var(--cv-bg);
+}
+.cv-btn.is-ghost {
+  background: transparent;
+}
+.cv-btn.is-danger {
+  color: var(--cv-danger);
+  border-color: var(--cv-danger);
+  background: transparent;
+}
+.cv-btn.is-danger:hover:not(:disabled) {
+  background: var(--cv-danger-soft);
+}

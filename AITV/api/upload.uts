@@ -1,0 +1,181 @@
+/**
+ * 上传接口。
+ *
+ * ⚠️ 后端 `POST /upload` **不是 multipart**，是 `{ kind, base64 }` JSON：
+ *   校验里 `base64Re` 限字符集、base64 长度上限 23MB（解码后 16MB），
+ *   落盘后再用魔数 `detectMedia` 确认类型真的是 image/video/audio。
+ *   所以前端只需要把文件读成 base64 字符串发过去，别拼 FormData。
+ *
+ * 小程序读文件的坑：
+ *   · `uni.chooseImage` / `chooseMedia` 返回的是临时路径（wxfile:// 或 http://tmp/），
+ *     必须用 `uni.getFileSystemManager().readFile({ encoding: 'base64' })` 读；
+ *   · `readFile` 是异步回调，且 `success` 里的 `data` 类型是 string（指定 base64 时）；
+ *   · 小程序端单个文件上限 16MB 是后端限制，前端提前拦一下，别让用户传完才报错。
+ */
+import { post } from '@/common/http.uts'
+import { MEDIA_ORIGIN } from '@/common/env.uts'
+
+/** 后端只认这三种。 */
+export type UploadKind = 'image' | 'video' | 'audio'
+
+export type UploadResult = {
+	/** 相对路径，形如 /media/xxx.png；显示时要用 absoluteMedia() 拼域名 */
+	url : string
+	kind : string
+}
+
+/** 前端提前拦一道，避免传完 16MB 才被后端拒。 */
+const MAX_BYTES : number = 16 * 1024 * 1024
+
+function kindOfPath(path : string) : string {
+	const p : string = path.toLowerCase()
+	if (p.endsWith('.png') || p.endsWith('.jpg') || p.endsWith('.jpeg') || p.endsWith('.webp') || p.endsWith('.gif')) {
+		return 'image'
+	}
+	if (p.endsWith('.mp4') || p.endsWith('.mov') || p.endsWith('.m4v') || p.endsWith('.webm')) {
+		return 'video'
+	}
+	if (p.endsWith('.mp3') || p.endsWith('.wav') || p.endsWith('.m4a') || p.endsWith('.aac')) {
+		return 'audio'
+	}
+	return ''
+}
+
+function fail(msg : string) : Promise<UploadResult> {
+	return new Promise<UploadResult>((_resolve, reject) => {
+		reject(new Error(msg))
+	})
+}
+
+/**
+ * 上传本地临时文件。
+ *
+ * filePath 是 `uni.chooseImage` / `chooseMedia` / `chooseMessageFile` 拿到的临时路径。
+ * kind 传空串时按扩展名猜 —— 猜不出来就直接报错，别发一个后端必然拒的请求。
+ */
+export function uploadFile(filePath : string, kind : string, size : number) : Promise<UploadResult> {
+	let k : string = kind
+	if (k.length === 0) {
+		k = kindOfPath(filePath)
+	}
+	if (k !== 'image' && k !== 'video' && k !== 'audio') {
+		return fail('不支持的文件类型，请选择图片、视频或音频')
+	}
+	if (size > MAX_BYTES) {
+		return fail('文件不能超过 16 MB，请压缩后再上传')
+	}
+
+	return new Promise<UploadResult>((resolve, reject) => {
+		// #ifdef MP-WEIXIN || APP-ANDROID || APP-IOS || APP-HARMONY
+		const fs = uni.getFileSystemManager()
+		fs.readFile({
+			filePath: filePath,
+			encoding: 'base64',
+			success: (res) => {
+				const b64 : string = res.data as string
+				if (b64.length === 0) {
+					reject(new Error('读取文件失败，文件可能已被清理'))
+					return
+				}
+				send(k, b64).then(resolve).catch(reject)
+			},
+			fail: (_e) => {
+				reject(new Error('读取文件失败，请重新选择'))
+			}
+		})
+		// #endif
+	})
+}
+
+function send(kind : string, base64 : string) : Promise<UploadResult> {
+	const body = new UTSJSONObject()
+	body['kind'] = kind
+	body['base64'] = base64
+	// 上传大文件（16MB base64 ≈ 21MB 请求体）要放宽超时，
+	// 默认 120s 在弱网下不够。
+	return post('/upload', body).then((res) => {
+		const url = res.getString('url')
+		const k = res.getString('kind')
+		return {
+			url: url != null ? url! : '',
+			kind: k != null ? k! : kind
+		} as UploadResult
+	})
+}
+
+/**
+ * 选一张图并上传。返回 url（相对路径）。
+ *
+ * 用 uni.chooseImage 而不是 chooseMedia：选图只需要图片，
+ * chooseMedia 在小程序端还会问「照片/视频」，多一层选择没有必要。
+ */
+export function pickAndUploadImage() : Promise<UploadResult> {
+	return new Promise<UploadResult>((resolve, reject) => {
+		uni.chooseImage({
+			count: 1,
+			sizeType: ['compressed'],
+			sourceType: ['album', 'camera'],
+			success: (res) => {
+				const paths = res.tempFilePaths
+				if (paths.length === 0) {
+					reject(new Error('没有选择图片'))
+					return
+				}
+				const p : string = paths[0]
+				// tempFiles 里有 size；拿不到就当 0（不拦），后端还有二次校验。
+				let size : number = 0
+				const files = res.tempFiles
+				if (files != null && files.length > 0) {
+					size = files[0].size
+				}
+				uploadFile(p, 'image', size).then(resolve).catch(reject)
+			},
+			fail: () => {
+				reject(new Error('已取消选择'))
+			}
+		})
+	})
+}
+
+/** 选一段音频上传（角色音色样本用）。 */
+export function pickAndUploadAudio() : Promise<UploadResult> {
+	return new Promise<UploadResult>((resolve, reject) => {
+		// #ifdef MP-WEIXIN
+		uni.chooseMessageFile({
+			count: 1,
+			type: 'file',
+			extension: ['mp3', 'wav', 'm4a', 'aac'],
+			success: (res) => {
+				const files = res.tempFiles
+				if (files.length === 0) {
+					reject(new Error('没有选择文件'))
+					return
+				}
+				uploadFile(files[0].path, 'audio', files[0].size).then(resolve).catch(reject)
+			},
+			fail: () => {
+				reject(new Error('已取消选择'))
+			}
+		})
+		// #endif
+	})
+}
+
+/**
+ * 把后端返回的相对媒体路径补成可访问地址。
+ *
+ * 后端存的是 `/media/xxx.png`（相对），本地开发时由 nginx 反代到 OSS；
+ * 小程序没有同源概念，必须显式拼域名，否则 `<image>` 会去请求小程序包内路径。
+ * 已经是 http(s) 开头的（生成模型直接回 OSS 直链）原样返回。
+ */
+export function absoluteMedia(url : string) : string {
+	if (url.length === 0) { return '' }
+	if (url.startsWith('http://') || url.startsWith('https://')) {
+		return url
+	}
+	if (url.startsWith('/media/')) {
+		// /media/ 之后的部分直接拼到 OSS 前缀上
+		return MEDIA_ORIGIN + url.substring(6)
+	}
+	return url
+}

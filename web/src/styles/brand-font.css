@@ -1,0 +1,37 @@
+/* ==========================================================================
+   品牌字体：思源黑体 SourceHanSansCN-Normal
+   --------------------------------------------------------------------------
+   字体文件由 Noto Sans SC 可变字体（wght 400）实例化后按 GB2312 全集
+   + 拉丁/标点子集化得来，见 docs 说明：
+     - 一个字重（Normal/400）—— 大字阶靠字号与字距撑，不靠加粗
+     - 覆盖 GB2312 6763 汉字 + 常用标点/数字/拉丁，约 966KB woff2
+   只用于「片名级」文字（首页主标题、项目中心标题），正文与控件仍用 UI 字族，
+   用来形成「招牌」与「工具」的层级差。
+   ========================================================================== */
+@font-face {
+  font-family: 'SourceHanSansCN';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/qianfilm-sans-normal.woff2') format('woff2');
+  unicode-range: U+0020-007E, U+00A0-00FF, U+2000-206F, U+3000-303F,
+    U+3400-4DBF, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+/* 别名：让「Source Han Sans CN / 思源黑体」的写法也能命中同一份文件，
+   避免以后有人按字体真名写 font-family 时静默回落到系统字体。 */
+@font-face {
+  font-family: 'Source Han Sans CN';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/qianfilm-sans-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'QianFilm Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/qianfilm-sans-normal.woff2') format('woff2');
+}

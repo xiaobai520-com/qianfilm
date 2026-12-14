@@ -1,0 +1,222 @@
+/**
+ * 导出 / 下载。
+ *
+ * ⚠️ 小程序**不能**用 `window.location.href` 或 `<a download>` 触发下载
+ * （web 端就是这么干的：ProjectView 里 `window.location.href = exportUrl(...)`）。
+ * 小程序只有一条路：`uni.downloadFile` 把响应落到临时文件，再交给用户。
+ *
+ * ⚠️ 鉴权只能靠请求头，**不能靠查询参数**：
+ *   auth.Resolve() 先读 `Authorization: Bearer`，再回落 Cookie，**没有** query token 通道。
+ *   所以必须给 downloadFile 带 header，也不能把 token 拼进 URL（会漏进访问日志）。
+ *   好消息是 `uni.downloadFile` 的 header 在 mp-weixin / App 都支持。
+ *
+ * ⚠️ `wx.openDocument` 只认 doc/docx/xls/xlsx/ppt/pptx/pdf。
+ *   srt / json / markdown / txt 直接调它必然 fail —— 这几种改成「读出来给用户看/复制」，
+ *   视频改成「保存到相册」。硬套一个 openDocument 会让用户看到「导出失败」，
+ *   其实文件早就下下来了。
+ */
+import { API_BASE, MEDIA_ORIGIN } from '@/common/env.uts'
+import { interceptRequest, interceptResponse, ApiError } from '@/common/http.uts'
+
+/** 导出格式（与后端 exportMime / exportWriting 的分支一一对应）。 */
+export type ExportFormat =
+	'json' | 'script' | 'original-script' | 'text-backup' |
+	'markdown' | 'storyboard' | 'srt' | 'video' | 'media-zip'
+
+/** 拼导出地址（不带任何 token，鉴权走请求头）。 */
+export function exportUrl(projectId : string, format : string, episodeId : string) : string {
+	let url : string = API_BASE + '/projects/' + projectId + '/export?format=' + format
+	if (episodeId.length > 0) {
+		url = url + '&episode=' + episodeId
+	}
+	return url
+}
+
+/** 文案类格式：能被当文本读出来的。 */
+function isTextFormat(format : string) : boolean {
+	return format === 'json' || format === 'script' || format === 'original-script' ||
+		format === 'text-backup' || format === 'markdown' || format === 'storyboard' || format === 'srt'
+}
+
+export type DownloadResult = {
+	/** 临时文件路径，可直接 openDocument / saveVideoToPhotosAlbum */
+	tempFilePath : string
+	statusCode : number
+}
+
+/**
+ * 下载到临时文件。
+ *
+ * `uni.downloadFile` 对 4xx/5xx 也算 success（它只关心有没有拿到响应），
+ * 不判 statusCode 就会把一段 JSON 错误体当成本地文件往下传，
+ * 用户点开看到乱码还以为是导出坏了。
+ */
+export function download(url : string, timeout : number = 180000) : Promise<DownloadResult> {
+	return new Promise<DownloadResult>((resolve, reject) => {
+		const header = new UTSJSONObject()
+		const token = interceptRequest(url, header)
+		uni.downloadFile({
+			url: url,
+			header: header,
+			timeout: timeout,
+			success: (res) => {
+				const code : number = res.statusCode
+				if (code !== 200) {
+					const fallback = '下载失败（HTTP ' + code + '）'
+					reject(interceptResponse(code, token, '', fallback) ?? new ApiError(fallback, code))
+					return
+				}
+				const p : string = res.tempFilePath
+				if (p.length === 0) {
+					reject(new Error('下载失败：没有拿到文件'))
+					return
+				}
+				resolve({
+					tempFilePath: p,
+					statusCode: code
+				} as DownloadResult)
+			},
+			fail: (err) => {
+				const m : string = err.errMsg != null ? err.errMsg! : ''
+				if (m.indexOf('timeout') >= 0) {
+					reject(new Error('下载超时，请稍后重试'))
+					return
+				}
+				if (m.indexOf('domain') >= 0 || m.indexOf('url not in') >= 0) {
+					reject(new Error('视频下载域名未加入小程序白名单'))
+					return
+				}
+				reject(new Error('网络异常，下载失败'))
+			}
+		})
+	})
+}
+
+/**
+ * 把下载好的文件交给用户。按类型分流：
+ *
+ *   video      → 保存到相册（openDocument 打不开 mp4）
+ *   文本类     → 读成字符串，复制到剪贴板（srt/json/md 都不在 openDocument 支持列表里）
+ *   其它       → openDocument（media-zip 之类在小程序里没有出口，直接提示去电脑端）
+ */
+export function openDownloaded(res : DownloadResult, format : string, projectTitle : string) : Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		const p : string = res.tempFilePath
+
+		if (format === 'video') {
+			// #ifdef MP-WEIXIN
+			uni.saveVideoToPhotosAlbum({
+				filePath: p,
+				success: () => {
+					uni.showToast({ title: '已保存到相册', icon: 'none' })
+					resolve()
+					return
+				},
+				fail: () => {
+					reject(new Error('保存失败，请检查是否拒绝了相册权限'))
+					return
+				}
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.openDocument({
+				filePath: p, showMenu: true,
+				success: () => { resolve(); return },
+				fail: () => { reject(new Error('无法打开视频文件')); return }
+			})
+			return
+			// #endif
+		}
+
+		if (isTextFormat(format)) {
+			// 小程序没有「另存为」；最实用的是把内容塞进剪贴板，
+			// 用户粘到备忘录/微信里就能用。名字也一起告诉用户。
+			const fs = uni.getFileSystemManager()
+			fs.readFile({
+				filePath: p,
+				encoding: 'utf-8',
+				success: (r) => {
+					const text : string = r.data as string
+					uni.setClipboardData({
+						data: text,
+						success: () => {
+							uni.showToast({ title: projectTitle + ' 已复制', icon: 'none', duration: 2200 })
+							resolve()
+							return
+						},
+						fail: () => {
+							reject(new Error('复制失败，文件已下载到临时目录'))
+							return
+						}
+					})
+				},
+				fail: (_e) => {
+					reject(new Error('读取导出内容失败'))
+					return
+				}
+			})
+			return
+		}
+
+		// media-zip / 未知类型：小程序无落盘出口
+		reject(new Error('该格式请到电脑端导出'))
+	})
+}
+
+/**
+ * 直接把一条**已经在线上的**视频存到相册。
+ *
+ * 播放页拿到的成片 / 镜头片本来就是 OSS 上的 https 地址，
+ * 没必要先 downloadFile 再 saveVideoToPhotosAlbum ——
+ * `uni.saveVideoToPhotosAlbum` 只吃本地路径，所以这里只能先落临时文件。
+ * 只有 API 导出地址需要 Authorization；公开素材直接下载。
+ */
+export function saveToAlbum(url : string) : void {
+	if (url.length === 0) {
+		uni.showToast({ title: '没有可保存的视频', icon: 'none' })
+		return
+	}
+	// 小程序没有同源概念，后端返回的 /media 相对路径必须先补 OSS 地址。
+	if (url.startsWith('/media/')) {
+		url = MEDIA_ORIGIN + url.substring(6)
+	}
+	// 已经是本地临时文件就直接存，省一次下载
+	if (url.startsWith('http://') || url.startsWith('https://')) {
+		uni.showLoading({ title: '保存中' })
+		download(url).then((res) => {
+			uni.hideLoading()
+			uni.saveVideoToPhotosAlbum({
+				filePath: res.tempFilePath,
+				success: () => {
+					uni.showToast({ title: '已保存到相册', icon: 'none' })
+				},
+				fail: () => {
+					uni.showToast({ title: '保存失败，请检查相册权限', icon: 'none' })
+				}
+			})
+		}).catch((e : Error) => {
+			uni.hideLoading()
+			const msg : string = e.message.length > 0 ? e.message : '下载失败'
+			uni.showToast({ title: msg, icon: 'none', duration: 2600 })
+		})
+		return
+	}
+	uni.saveVideoToPhotosAlbum({
+		filePath: url,
+		success: () => {
+			uni.showToast({ title: '已保存到相册', icon: 'none' })
+		},
+		fail: () => {
+			uni.showToast({ title: '保存失败，请检查相册权限', icon: 'none' })
+		}
+	})
+}
+
+/** 一步到位：拼地址 → 下载 → 交付。界面上的「导出」按钮直接 await 它。 */
+export function exportAndOpen(projectId : string, format : string, episodeId : string, projectTitle : string) : Promise<void> {
+	const url : string = exportUrl(projectId, format, episodeId)
+	return download(url).then((res) => {
+		return openDownloaded(res, format, projectTitle)
+	})
+}

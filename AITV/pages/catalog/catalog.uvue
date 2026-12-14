@@ -1,0 +1,585 @@
+<template>
+	<view v-if="authorized" class="catalog-screen" :class="appState.dark ? 'mc-dark' : 'theme-light'">
+		<view :style="{ height: sbh + 'px' }"></view>
+		<view class="mc-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
+			<view class="mc-back" hover-class="hv-pill" :hover-stay-time="80" @click="back">
+				<text class="mc-back-t">‹</text>
+			</view>
+			<text class="mc-title">{{ gallery ? (english ? 'Creative' : '创意') : (english ? 'My works' : '我的作品') }}</text>
+			<view class="mc-back-ph"></view>
+		</view>
+
+		<view v-if="gallery" class="catalog-search" :class="t.insetBox">
+			<image class="catalog-search-i" :src="searchIcon" />
+			<input class="catalog-search-t" :class="t.title" v-model="query"
+				:placeholder="gallery ? (english ? 'Search works or authors' : '搜索作品或作者') : (english ? 'Search projects' : '搜索项目')"
+				:placeholder-style="phStyle" />
+			<text v-if="query.length > 0" class="catalog-search-x" :class="t.ink" @click="query = ''">×</text>
+		</view>
+
+		<view v-if="gallery" class="catalog-tabs" :class="t.segBox">
+			<view class="catalog-tab" :class="gallery ? 'catalog-tab-on' : ''" hover-class="hv-chip" :hover-stay-time="80"
+				@click="setSection(true)"><text :class="gallery ? 'catalog-tab-t-on' : ('catalog-tab-t ' + t.sub)">{{ english ? 'Creative' : '创意' }}</text></view>
+			<view class="catalog-tab" :class="!gallery ? 'catalog-tab-on' : ''" hover-class="hv-chip" :hover-stay-time="80"
+				@click="setSection(false)"><text :class="!gallery ? 'catalog-tab-t-on' : ('catalog-tab-t ' + t.sub)">{{ english ? 'Projects' : '项目' }}</text></view>
+		</view>
+		<view v-else class="mc-tabs">
+			<view class="mc-tab" :class="projTab === 0 ? 'mc-tab-on' : ''" hover-class="hv-chip" :hover-stay-time="80" @click="setProjectTab(0)">
+				<text :class="projTab === 0 ? 'mc-tab-t-on' : 'mc-tab-t'">{{ english ? 'All' : '全部' }} {{ projAllCount }}</text>
+			</view>
+			<view class="mc-tab" :class="projTab === 1 ? 'mc-tab-on' : ''" hover-class="hv-chip" :hover-stay-time="80" @click="setProjectTab(1)">
+				<text :class="projTab === 1 ? 'mc-tab-t-on' : 'mc-tab-t'">{{ english ? 'Published' : '已发布' }}</text>
+			</view>
+			<view class="mc-tab" :class="projTab === 2 ? 'mc-tab-on' : ''" hover-class="hv-chip" :hover-stay-time="80" @click="setProjectTab(2)">
+				<text :class="projTab === 2 ? 'mc-tab-t-on' : 'mc-tab-t'">{{ english ? 'Unpublished' : '未发布' }}</text>
+			</view>
+		</view>
+		<view v-if="!gallery" class="mc-filter-row">
+			<view class="mc-filter" hover-class="hv-pill" :hover-stay-time="80" @click="showProjFilter">
+				<text class="mc-filter-t">{{ projSort === 0 ? (english ? 'Recently updated' : '最近更新') : (english ? 'Recently created' : '最近创建') }}</text>
+				<text class="mc-filter-chev">⌄</text>
+			</view>
+		</view>
+
+		<scroll-view class="catalog-pane" :scroll-y="true" :show-scrollbar="false" @scrolltolower="loadNext">
+			<view class="catalog-list" :style="{ paddingBottom: (tabGap + 18) + 'px' }">
+				<view v-if="gallery" class="catalog-grid">
+					<view v-for="w in filteredWorks" :key="w.id" class="catalog-card" :class="t.cardBox"
+						hover-class="hv-card" :hover-stay-time="80" @click="openWork(w)">
+						<view class="catalog-cover">
+							<image v-if="w.cover.length > 0" class="catalog-cover-i" :src="w.cover" mode="aspectFill" lazy-load="true" />
+							<view v-else class="catalog-cover-ph" :class="t.insetBox"><image class="catalog-play" :src="playIcon" /></view>
+							<view class="catalog-cover-shade"></view>
+							<text class="catalog-badge">{{ english ? 'Short drama' : '短剧' }}</text>
+						</view>
+						<view class="catalog-card-copy">
+							<text class="catalog-name" :class="t.title">{{ w.title }}</text>
+							<text class="catalog-meta" :class="t.sub">{{ w.owner.length > 0 ? '@' + w.owner : (english ? 'QianFilm creator' : '千影创作者') }}</text>
+						</view>
+					</view>
+				</view>
+
+				<view v-else class="mc-grid">
+					<view v-for="p in projects" :key="p.id" class="mc-card"
+						hover-class="hv-card" :hover-stay-time="80" @click="openProject(p.id)">
+						<view class="mc-cover">
+							<image v-if="p.cover.length > 0" class="mc-cover-i" :src="absUrl(p.cover)" mode="aspectFill"
+								lazy-load="true" @error="clearProjectCover(p)" />
+							<view v-else class="mc-cover-ph"></view>
+							<view class="mc-status">
+								<view class="mc-dot" :class="p.published ? '' : 'mc-dot-off'"></view>
+								<text class="mc-status-t">{{ p.published ? (english ? 'Published' : '已发布') : (english ? 'Unpublished' : '未发布') }}</text>
+							</view>
+							<view class="mc-del" hover-class="hv-pill" :hover-stay-time="80"
+								@click.stop="confirmDeleteProject(p)">
+								<text class="mc-del-t">{{ deletingId === p.id ? (english ? 'Deleting…' : '删除中…') : (english ? 'Delete' : '删除') }}</text>
+							</view>
+						</view>
+						<text class="mc-name">{{ p.title.length > 0 ? p.title : (english ? 'Untitled project' : '未命名项目') }}</text>
+						<text class="mc-meta">{{ projectMeta(p) }}</text>
+					</view>
+				</view>
+
+				<text v-if="loading" class="catalog-state" :class="t.sub">{{ L.feedLoading }}</text>
+				<view v-else-if="loadError.length > 0" class="catalog-state">
+					<text :class="t.sub">{{ loadError }}</text>
+					<text class="catalog-next" :class="t.ink" @click="loadNext">{{ english ? 'Retry' : '重新加载' }}</text>
+				</view>
+				<view v-else-if="isEmpty" class="catalog-state">
+					<view v-if="!gallery" class="project-empty-icon" :class="t.insetBox">
+						<image class="project-folder" :src="folderIcon" />
+					</view>
+					<text :class="t.sub">{{ query.length > 0 ? (english ? 'No matches' : '没有匹配结果') : (gallery ? L.feedEmpty : (english ? 'No projects yet' : '还没有项目')) }}</text>
+				</view>
+				<text v-else-if="hasMore" class="catalog-next" :class="t.ink" @click="loadNext">{{ english ? 'Load more' : '加载更多' }}</text>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { SBH, CAP_PAD, TAB_GAP } from '@/common/layout.uts'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { themeOf } from '@/common/theme.uts'
+	import { dictOf, LANG_EN } from '@/common/i18n.uts'
+	import type { Dict } from '@/common/i18n.uts'
+	import { icoOf } from '@/common/data.uts'
+	import type { ProjectSummary } from '@/common/api.uts'
+	import { absUrl } from '@/common/live.uts'
+	import { errorMessage } from '@/common/http.uts'
+	import { fetchFeed } from '@/api/feed.uts'
+	import type { FeedWork } from '@/api/feed.uts'
+	import { listProjectPage, deleteProject } from '@/api/project.uts'
+	import type { ProjectQuery } from '@/api/project.uts'
+	import { usePageSession } from '@/stores/auth.uts'
+
+	const sbh : number = SBH
+	const capPad : number = CAP_PAD + 12
+	const tabGap : number = TAB_GAP
+	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const L = computed(() : Dict => dictOf(appState.lang))
+	const english = computed(() : boolean => appState.lang === LANG_EN)
+	const backIcon = computed(() : string => icoOf('back', appState.dark))
+	const playIcon = computed(() : string => icoOf('play', appState.dark))
+	const folderIcon = computed(() : string => icoOf('folder', appState.dark))
+	const historyIcon = computed(() : string => icoOf('history', appState.dark))
+	const chevronIcon = computed(() : string => icoOf('chev', appState.dark))
+	const searchIcon = computed(() : string => icoOf('search', appState.dark))
+	const phStyle : string = 'color: ' + (appState.dark ? '#8A90A0' : '#6B7284') + ';font-size:14px'
+	const gallery = ref(true)
+	const query = ref('')
+	const works : Ref<FeedWork[]> = ref([] as FeedWork[])
+	const projects : Ref<ProjectSummary[]> = ref([] as ProjectSummary[])
+	const filteredWorks = computed(() : FeedWork[] => {
+		const q : string = query.value.trim().toLowerCase()
+		if (q.length === 0) { return works.value }
+		const out : FeedWork[] = []
+		for (let i = 0; i < works.value.length; i++) {
+			const w : FeedWork = works.value[i]
+			if ((w.title + ' ' + w.owner + ' ' + w.meta).toLowerCase().indexOf(q) >= 0) { out.push(w) }
+		}
+		return out
+	})
+	const projTab = ref(0)
+	const projSort = ref(0)
+	const projAllCount = ref(0)
+
+	function setProjectTab(tab : number) : void {
+		if (tab === projTab.value) { return }
+		projTab.value = tab
+		restartList()
+	}
+
+	function showProjFilter() : void {
+		uni.showActionSheet({
+			itemList: [
+				english.value ? 'Recently updated' : '最近更新',
+				english.value ? 'Recently created' : '最近创建'
+			],
+			success: (res) => {
+				if (projSort.value === res.tapIndex) { return }
+				projSort.value = res.tapIndex
+				restartList()
+			}
+		})
+	}
+
+	function projDate(s : string) : string {
+		return s.length >= 10 ? s.substring(5, 10) : s
+	}
+
+	function projectMeta(p : ProjectSummary) : string {
+		const d : string = projDate(p.updatedAt)
+		return p.episodeTotal + (english.value ? ' eps · ' : ' 集 · ') + d + (english.value ? ' updated' : ' 更新')
+	}
+	const isEmpty = computed(() : boolean => gallery.value ? filteredWorks.value.length === 0 : projects.value.length === 0)
+
+	function setSection(toGallery : boolean) : void {
+		if (gallery.value === toGallery) { return }
+		query.value = ''
+		gallery.value = toGallery
+		restartList()
+	}
+	const limit : number = 24
+	const page = ref(1)
+	const loading = ref(false)
+	const hasMore = ref(true)
+	const loadError = ref('')
+	let listVersion = 0
+
+	function restartList() : void {
+		listVersion++
+		if (gallery.value) { works.value = [] as FeedWork[] }
+		else { projects.value = [] as ProjectSummary[] }
+		page.value = 1
+		hasMore.value = true
+		loading.value = false
+		loadNext()
+	}
+
+	function loadNext() : void {
+		if (loading.value || !hasMore.value) { return }
+		loading.value = true
+		loadError.value = ''
+		const version = listVersion
+		const published = projTab.value === 0 ? '' : (projTab.value === 1 ? 'true' : 'false')
+		const sort = projSort.value === 1 ? 'created' : 'updated'
+		const request : Promise<boolean> = gallery.value
+			? fetchFeed(limit, page.value).then((rows) => {
+				if (version !== listVersion) { return false }
+				works.value = works.value.concat(rows)
+				return rows.length === limit
+			})
+			: listProjectPage({ archived: '', search: '', limit: limit, offset: projects.value.length, published: published, sort: sort } as ProjectQuery).then((result) => {
+				if (version !== listVersion) { return false }
+				projects.value = projects.value.concat(result.projects)
+				if (projTab.value === 0) { projAllCount.value = result.total }
+				return result.hasMore
+			})
+		request.then((more) => {
+			if (version !== listVersion) { return }
+			hasMore.value = more
+			page.value++
+		}).catch((err : any) => {
+			if (version === listVersion) { loadError.value = errorMessage(err) }
+		}).finally(() => {
+			if (version === listVersion) { loading.value = false }
+		})
+	}
+
+	function openWork(w : FeedWork) : void {
+		if (w.id.length === 0 || w.video.length === 0) {
+			uni.showToast({ title: L.value.feedNoVideo, icon: 'none' })
+			return
+		}
+		uni.navigateTo({ url: '/pages/player/player?work=' + encodeURIComponent(w.id) })
+	}
+
+	function openProject(id : string) : void {
+		uni.navigateTo({ url: '/pages/storyboard/storyboard?project=' + encodeURIComponent(id) })
+	}
+
+	const deletingId = ref('')
+
+	function confirmDeleteProject(p : ProjectSummary) : void {
+		if (deletingId.value.length > 0) { return }
+		const title : string = p.title.length > 0 ? p.title : (english.value ? 'Untitled project' : '未命名项目')
+		uni.showModal({
+			title: english.value ? 'Delete project' : '删除项目',
+			content: english.value
+				? 'Delete “' + title + '”? This cannot be undone.'
+				: '确定删除「' + title + '」吗？删除后不可恢复。',
+			confirmText: english.value ? 'Delete' : '删除',
+			confirmColor: '#C33A54',
+			success: (r) => {
+				if (!r.confirm) { return }
+				deletingId.value = p.id
+				deleteProject(p.id).then(() => {
+					deletingId.value = ''
+					projAllCount.value = Math.max(0, projAllCount.value - 1)
+					if (!gallery.value) { restartList() }
+					uni.showToast({ title: english.value ? 'Project deleted' : '项目已删除', icon: 'none' })
+					return
+				}).catch((e : any) => {
+					deletingId.value = ''
+					uni.showToast({ title: errorMessage(e), icon: 'none' })
+					return
+				})
+			}
+		})
+	}
+
+	function clearProjectCover(project : ProjectSummary) : void {
+		project.cover = ''
+	}
+
+	function episodeCount(count : number) : string {
+		if (english.value) { return count + (count === 1 ? ' ep' : ' eps') }
+		return count + ' 集'
+	}
+
+	function back() : void { uni.navigateBack() }
+	onLoad((options : OnLoadOptions) => {
+		gallery.value = options['section'] !== 'projects'
+	})
+	const authorized = usePageSession(() => {
+		setSystemBar(appState.dark)
+		if (page.value === 1) { loadNext() }
+	})
+</script>
+
+<style>
+	.catalog-screen { flex: 1; }
+	.catalog-nav {
+		flex-direction: row;
+		align-items: center;
+		height: 52px;
+		padding-left: 16px;
+	}
+	.catalog-back {
+		width: 40px;
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 20px;
+		border-width: 1px;
+		border-style: solid;
+	}
+	.catalog-back-icon { width: 18px; height: 18px; }
+	.catalog-title { font-size: 16px; font-weight: bold; margin-left: 12px; }
+	.catalog-pane { flex: 1; height: 0; }
+	.catalog-list { padding: 10px 16px; }
+	.projects-heading {
+		width: 100%;
+		max-width: 620px;
+		align-self: center;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 8px 16px 12px;
+	}
+	.projects-title { font-size: 26px; font-weight: bold; line-height: 34px; }
+	.projects-order { flex-direction: row; align-items: center; margin-left: 12px; }
+	.projects-order-icon { width: 14px; height: 14px; margin-right: 5px; }
+	.projects-order-text { font-size: 12px; }
+	.projects-list { width: 100%; max-width: 620px; align-self: center; padding-top: 2px; }
+	.projects-grid { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+	.project-card {
+		width: calc(50% - 6px);
+		margin-bottom: 12px;
+		border-radius: 8px;
+		border-width: 1px;
+		border-style: solid;
+		overflow: hidden;
+	}
+	.project-pressed { opacity: 0.78; }
+	.project-art {
+		position: relative;
+		width: 100%;
+		height: 116px;
+		min-height: 96px;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef MP-WEIXIN || WEB */
+		height: auto;
+		aspect-ratio: 4 / 3;
+		/* #endif */
+	}
+	.project-cover { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+	.project-folder { width: 27px; height: 27px; }
+	.project-archived {
+		position: absolute;
+		top: 8px;
+		left: 8px;
+		padding: 3px 6px;
+		border-radius: 4px;
+		font-size: 10px;
+	}
+	.project-copy { padding: 10px; }
+	.project-name-slot { height: 40px; overflow: hidden; }
+	.project-name {
+		font-size: 14px;
+		font-weight: bold;
+		line-height: 20px;
+		lines: 2;
+		/* #ifdef MP-WEIXIN || WEB */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		word-break: break-word;
+		/* #endif */
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.project-meta-row { flex-direction: row; align-items: center; margin-top: 6px; }
+	.project-style {
+		flex: 1;
+		min-width: 0;
+		font-size: 11px;
+		lines: 1;
+		/* #ifdef MP-WEIXIN || WEB */
+		display: block;
+		white-space: nowrap;
+		/* #endif */
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.project-episode-count { margin-left: 5px; font-size: 11px; font-weight: bold; }
+	.project-chevron { width: 11px; height: 11px; margin-left: 4px; }
+	.project-empty-icon {
+		width: 56px;
+		height: 56px;
+		border-radius: 8px;
+		align-items: center;
+		justify-content: center;
+		margin-bottom: 12px;
+	}
+	.catalog-row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 62px;
+		padding: 8px 10px;
+		margin-bottom: 8px;
+		border-radius: 8px;
+		border-width: 1px;
+		border-style: solid;
+	}
+	.catalog-art { width: 88px; height: 58px; margin-right: 10px; border-radius: 6px; }
+	.catalog-placeholder { align-items: center; justify-content: center; }
+	.catalog-copy { flex: 1; min-width: 0; }
+	.catalog-name { font-size: 14px; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.catalog-meta { font-size: 11px; margin-top: 4px; }
+	.catalog-state { align-items: center; padding: 18px 10px; font-size: 13px; }
+	.catalog-next { padding: 12px; text-align: center; font-size: 13px; }
+
+	/* 项目与作品目录沿用草图的卡片版：封面负责吸引视线，信息面保持安静。 */
+	.catalog-screen { background-color: #FFFFFF; }
+	.catalog-screen.th-d-screen { background-color: #101923; }
+	.catalog-nav { height: 58px; padding-left: 20px; }
+	.catalog-back { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
+	.catalog-title { font-size: 18px; margin-left: 12px; }
+	.catalog-list { padding: 10px 18px 18px; }
+	.projects-heading { padding: 8px 18px 14px; }
+	.projects-title { font-size: 27px; line-height: 34px; letter-spacing: -0.4px; }
+	.project-card { border-radius: 16px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 3px 8px #24394B18; }
+	.catalog-screen .project-card { border-color: #98ADBC; }
+	.catalog-screen.th-d-screen .project-card, .catalog-screen.th-d-screen .catalog-row { border-color: #40515D; box-shadow: inset 0 1px 0 #FFFFFF12, 0 3px 9px #00000026; }
+	.project-art { border-radius: 14px 14px 10px 10px; }
+	.project-copy { padding: 11px 12px 12px; }
+	.project-name { font-size: 15px; line-height: 21px; }
+	.project-style, .project-episode-count { font-size: 11.5px; }
+	.catalog-row { min-height: 82px; padding: 10px; margin-bottom: 10px; border-radius: 15px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 6px #24394B14; }
+	.catalog-screen .catalog-row { border-color: #98ADBC; }
+	.catalog-art { width: 92px; height: 62px; border-radius: 10px; margin-right: 12px; }
+	.catalog-name { font-size: 14px; }
+	.catalog-meta { font-size: 11.5px; }
+	.catalog-state { padding: 26px 14px; }
+
+	.catalog-head-copy { flex: 1; min-width: 0; margin-left: 12px; }
+	.catalog-title { display: block; font-size: 22px; line-height: 28px; font-weight: 750; }
+	.catalog-sub { display: block; margin-top: 2px; font-size: 11px; line-height: 16px; }
+	.catalog-search { height: 48px; margin: 4px 20px 12px; padding: 0 16px; flex-direction: row; align-items: center; border-radius: 12px; border-width: 1px; border-style: solid; box-shadow: none; }
+	.catalog-search-i { width: 16px; height: 16px; margin-right: 9px; }
+	.catalog-search-t { flex: 1; min-width: 0; height: 46px; font-size: 14px; }
+	.catalog-search-x { min-width: 38px; min-height: 38px; text-align: center; line-height: 38px; font-size: 18px; }
+	.catalog-tabs { height: 44px; margin: 0 20px 12px; padding: 4px; flex-direction: row; border-radius: 12px; border-width: 1px; border-style: solid; }
+	.catalog-tab { flex: 1; border-radius: 11px; align-items: center; justify-content: center; }
+	.catalog-tab-on { background-color: #B9DAD9; box-shadow: inset 0 1px 0 #FFFFFFC7; }
+	.catalog-tab-t { font-size: 13px; }
+	.catalog-tab-t-on { color: #102127; font-size: 13px; font-weight: 700; }
+	.catalog-grid { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+	.catalog-card { width: 48.5%; margin-bottom: 16px; overflow: hidden; border-radius: 16px; border-width: 1px; border-style: solid; }
+	.catalog-cover { position: relative; width: 100%; height: 152px; overflow: hidden; }
+	.catalog-cover-i { width: 100%; height: 152px; }
+	.catalog-cover-ph { width: 100%; height: 152px; align-items: center; justify-content: center; }
+	.catalog-cover-shade { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-image: linear-gradient(180deg, rgba(8,13,19,0.02) 0%, rgba(8,13,19,0) 52%, rgba(8,13,19,0.34) 100%); }
+	.catalog-play { width: 24px; height: 24px; }
+	.catalog-badge { position: absolute; left: 7px; bottom: 7px; padding: 2px 7px; border-radius: 5px; background-color: rgba(13,24,41,0.82); color: #FFFFFF; font-size: 10px; }
+	.catalog-card-copy { padding: 12px; }
+	.catalog-card .catalog-name { font-size: 15px; line-height: 21px; font-weight: 650; lines: 2; text-overflow: ellipsis; overflow: hidden; }
+	.catalog-card .catalog-meta { display: block; margin-top: 4px; font-size: 11px; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.catalog-list { padding: 0 20px 20px; }
+	.th-d-screen .catalog-search { box-shadow: inset 0 1px 0 #FFFFFF12; }
+	.th-d-screen .catalog-tab-on { background-color: #29434B; }
+	.th-d-screen .catalog-tab-t-on { color: #B9DAD9; }
+	.th-d-screen .catalog-card { box-shadow: inset 0 1px 0 #FFFFFF12, 0 3px 9px #00000026; }
+
+	/* ==================== 我的作品（参考稿版式） ==================== */
+	.mc-dark { background-color: #0A0A0A !important; background-image: none !important; }
+	.mc-nav { height: 56px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 16px; }
+	.mc-back {
+		width: 34px;
+		height: 34px;
+		border-radius: 17px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+		align-items: center;
+		justify-content: center;
+	}
+	.mc-back-t { color: #F5F5F5; font-size: 20px; line-height: 20px; margin-top: -2px; }
+	.mc-back-ph { width: 34px; height: 34px; }
+	.mc-title { color: #F5F5F5; font-size: 16px; line-height: 21px; font-weight: 600; }
+
+	.mc-tabs {
+		margin: 4px 16px 0 16px;
+		height: 48px;
+		padding: 4px;
+		flex-direction: row;
+		border-radius: 12px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.mc-tab { flex: 1; align-items: center; justify-content: center; border-radius: 9px; }
+	.mc-tab-on { background-color: #F5F5F5; }
+	.mc-tab-t { color: #8A8A8A; font-size: 12.5px; line-height: 16px; }
+	.mc-tab-t-on { color: #0A0A0A; font-size: 12.5px; line-height: 16px; font-weight: 600; }
+
+	.mc-filter-row { margin: 10px 16px 0 16px; flex-direction: row; justify-content: flex-end; }
+	.mc-filter {
+		height: 30px;
+		padding-left: 12px;
+		padding-right: 12px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 15px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #2A2A2A;
+		background-color: #141414;
+	}
+	.mc-filter-t { color: #B8B8B8; font-size: 11px; line-height: 15px; }
+	.mc-filter-chev { margin-left: 4px; color: #8A8A8A; font-size: 11px; line-height: 15px; }
+
+	.mc-grid { padding: 12px 16px 20px 16px; flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+	.mc-card { width: 48.2%; margin-bottom: 18px; }
+	.mc-cover { position: relative; width: 100%; height: 234px; border-radius: 14px; overflow: hidden; background-color: #141414; }
+	.mc-cover-i { width: 100%; height: 234px; }
+	.mc-cover-ph { width: 100%; height: 234px; background-image: linear-gradient(150deg, #1A2430 0%, #141A20 55%, #10141A 100%); }
+	.mc-status {
+		position: absolute;
+		left: 8px;
+		top: 8px;
+		height: 22px;
+		padding-left: 8px;
+		padding-right: 8px;
+		flex-direction: row;
+		align-items: center;
+		border-radius: 11px;
+		background-color: rgba(10, 10, 10, 0.66);
+	}
+	.mc-dot { width: 6px; height: 6px; margin-right: 5px; border-radius: 3px; background-color: #3FBF7F; }
+	.mc-dot-off { background-color: #8A8A8A; }
+	.mc-status-t { color: #E8E8E8; font-size: 9.5px; line-height: 12px; }
+	.mc-del {
+		position: absolute;
+		right: 8px;
+		top: 8px;
+		height: 22px;
+		padding-left: 8px;
+		padding-right: 8px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 11px;
+		background-color: rgba(10, 10, 10, 0.66);
+	}
+	.mc-del-t { color: #FF9A9A; font-size: 9.5px; line-height: 12px; }
+	.theme-light .mc-del { background-color: rgba(255, 255, 255, 0.90); }
+	.theme-light .mc-del-t { color: #C33A54; }
+
+	.mc-name { display: block; margin-top: 9px; color: #F5F5F5; font-size: 13.5px; line-height: 18px; font-weight: 600; lines: 1; text-overflow: ellipsis; overflow: hidden; }
+	.mc-meta { display: block; margin-top: 4px; color: #7A7A7A; font-size: 10px; line-height: 14px; }
+
+	/* ==================== 亮色主题 ====================
+	   之前根节点永远挂 mc-dark，`.mc-dark { background:#0A0A0A !important }` 把
+	   亮色模式也锁成黑底；同时 mc-* 一堆写死的浅色字在白底上直接看不见。
+	   这里统一改成白底 + 深字，其他卡片/搜索框继续走 th-l-* token。 */
+	.theme-light .catalog-screen { background-color: #F5F5F5; }
+	.theme-light .mc-back { border-color: #E8E8E8; background-color: #FFFFFF; }
+	.theme-light .mc-back-t { color: #111111; }
+	.theme-light .mc-title { color: #111111; }
+
+	.theme-light .mc-tabs { border-color: #E8E8E8; background-color: #FFFFFF; }
+	.theme-light .mc-tab-on { background-color: #111111; }
+	.theme-light .mc-tab-t { color: #666666; }
+	.theme-light .mc-tab-t-on { color: #FFFFFF; }
+
+	.theme-light .mc-filter { border-color: #E8E8E8; background-color: #FFFFFF; }
+	.theme-light .mc-filter-t { color: #333333; }
+	.theme-light .mc-filter-chev { color: #999999; }
+
+	.theme-light .mc-cover { background-color: #F2F2F2; }
+	.theme-light .mc-cover-ph { background-image: linear-gradient(150deg, #F7F7F7 0%, #EFEFEF 55%, #E7E7E7 100%); }
+	.theme-light .mc-status { background-color: rgba(255, 255, 255, 0.82); }
+	.theme-light .mc-status-t { color: #333333; }
+	.theme-light .mc-name { color: #111111; }
+	.theme-light .mc-meta { color: #999999; }
+
+	.theme-light .catalog-screen .project-card,
+	.theme-light .catalog-screen .catalog-row { border-color: #E8E8E8; }
+	.theme-light .catalog-tab-on { background-color: #E8F1F1; }
+	.theme-light .catalog-tab-t-on { color: #102127; }
+</style>

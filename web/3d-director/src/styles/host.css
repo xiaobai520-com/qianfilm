@@ -1,0 +1,46 @@
+/*
+ * 直接挂载到 Vue 页面时的 Shadow DOM 根样式。
+ *
+ * 导演台源码原本是独立页面（:root 提供变量）。现在由 Vue 的 3D 节点
+ * createRoot 到 ShadowRoot 里，:root 不再命中，所以把深色主题变量补在 :host 上。
+ * 这样既保持样式隔离，也不会把整个千影页面改成导演台主题。
+ */
+:host {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  color-scheme: dark;
+  --bg-rgb: 9 9 9;
+  --surface-rgb: 26 26 26;
+  --surface-hover-rgb: 34 34 34;
+  --panel-rgb: 26 26 26;
+  --field-rgb: 10 10 12;
+  --border-rgb: 42 42 42;
+  --text-rgb: 255 255 255;
+  --text-muted-rgb: 136 136 136;
+  --text-dim-rgb: 95 95 95;
+  --accent-rgb: 3 150 255;
+  --accent-hover-rgb: 96 165 250;
+  --overlay-rgb: 0 0 0;
+  --ui-shadow-panel: 0 14px 34px rgba(0, 0, 0, 0.38);
+  --left-sidebar-width: 220px;
+  --right-sidebar-width: 300px;
+  --left-sidebar-content-width: 180px;
+  --right-sidebar-content-width: 260px;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: rgb(var(--bg-rgb));
+  color: rgb(var(--text-rgb));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:host * {
+  box-sizing: border-box;
+}
+
+:host .app-shell {
+  height: 100%;
+  min-height: 100%;
+}
