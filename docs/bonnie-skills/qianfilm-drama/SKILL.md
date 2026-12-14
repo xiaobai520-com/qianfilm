@@ -1,6 +1,6 @@
 ---
 name: qianfilm-drama
-description: 在 Bonnie 聊天里用千影一键短剧生成整剧或逐集视频。先报价，用户确认后创建运行，轮询进度并交付成片。
+description: 在 Bonnie 聊天里用千影一键短剧生成整剧或逐集视频。先报价，用户确认后创建运行，轮询进度并交付成片；也能读取项目资产图、分镜图和分镜视频、剧本。
 version: 1.0.0
 defaultEnabled: true
 ---
@@ -27,8 +27,11 @@ defaultEnabled: true
 7. 出现 `quote.updated` 时，把新的实际预估告诉用户；用户确认后调用
    `drama_run_action` 的 `approve_quote`，并带上事件里的 `quoteHash`。
 8. 运行完成或失败后调用 `drama_artifacts`，交付每集成片、字幕、全集合集和千影项目链接。
-9. 用户取消时调用 `drama_run_action` 的 `cancel`；不要用新的 `clientRunId` 重复创建。
-10. 失败时优先用原运行重试（`retry_stage` / `retry_episode`）；无法恢复时再向用户说明。
+9. 用户要某个项目的资产图、分镜图、分镜视频或剧本时，调用 `drama_project`。
+   `projectId` 可从项目链接或 `drama_artifacts` 获取，未知时让用户提供项目链接/ID；
+   有 `runId` 可直接传。需要单集时传 `episodeIndex`。
+10. 用户取消时调用 `drama_run_action` 的 `cancel`；不要用新的 `clientRunId` 重复创建。
+11. 失败时优先用原运行重试（`retry_stage` / `retry_episode`）；无法恢复时再向用户说明。
 
 ## 注意
 

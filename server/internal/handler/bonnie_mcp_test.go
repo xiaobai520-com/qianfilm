@@ -181,9 +181,12 @@ func TestBonnieMCPListsAndCallsQuoteTool(t *testing.T) {
 	for _, tool := range listed.Result.Tools {
 		names[tool.Name] = true
 	}
+	if len(names) != 9 {
+		t.Fatalf("expected 9 MCP tools, got %d: %+v", len(names), names)
+	}
 	for _, want := range []string{
 		"drama_models", "drama_quote", "drama_create_run", "drama_get_run", "drama_list_events",
-		"drama_run_action", "drama_artifacts", "drama_upload",
+		"drama_run_action", "drama_artifacts", "drama_project", "drama_upload",
 	} {
 		if !names[want] {
 			t.Fatalf("tools/list missing %s: %+v", want, names)

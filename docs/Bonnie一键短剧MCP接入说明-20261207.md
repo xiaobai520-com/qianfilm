@@ -259,6 +259,82 @@ run.completed
 `/media` 需要千影登录态，用户在千影网页打开即可；Bonnie 若要直接内嵌播放，
 应让千影配置 OSS/CDN，或由 Bonnie 侧通过用户浏览器打开项目链接。
 
+### `drama_project`
+
+读取一个项目的完整素材，用于用户要“这个项目的分镜图、分镜视频、资产图和剧本”。
+
+输入：
+
+```json
+{"projectId": "project-01"}
+```
+
+也可以传 `runId` 定位项目；两者二选一：
+
+```json
+{"runId": "run-01"}
+```
+
+可选 `episodeIndex`（从 1 开始）只返回指定集：
+
+```json
+{"projectId": "project-01", "episodeIndex": 1}
+```
+
+返回示例：
+
+```json
+{
+  "projectId": "project-01",
+  "title": "雨夜",
+  "projectUrl": "https://qianfilm.example.com/#/project/project-01",
+  "outline": "故事大纲",
+  "episodeCount": 1,
+  "assets": [
+    {
+      "id": "asset-01",
+      "kind": "character",
+      "name": "女主",
+      "imageUrl": "https://cdn.example.com/media/hero.png",
+      "appearances": [
+        {"id": "look-01", "name": "默认造型", "imageUrl": "https://cdn.example.com/media/hero-look.png"}
+      ]
+    }
+  ],
+  "episodes": [
+    {
+      "index": 1,
+      "title": "第 1 集",
+      "script": "女主走进雨里……",
+      "videoUrl": "https://cdn.example.com/media/episode-01.mp4",
+      "subtitleUrl": "https://cdn.example.com/media/episode-01.srt",
+      "shots": [
+        {
+          "index": 1,
+          "description": "雨夜街道",
+          "dialogue": "有人吗？",
+          "durationSeconds": 5,
+          "imageUrl": "https://cdn.example.com/media/shot-01.png",
+          "videoUrl": "https://cdn.example.com/media/shot-01.mp4"
+        }
+      ],
+      "segments": [
+        {
+          "index": 1,
+          "shotIds": ["shot-01"],
+          "durationSeconds": 5,
+          "videoUrl": "https://cdn.example.com/media/shot-01.mp4"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`assets` 是项目的角色、场景、道具资产；分镜图和视频在每个 `shots` 里。
+`episodes[].script` 是该集当前剧本，项目级 `outline` 是大纲。
+返回的媒体地址已经转成可直接打开的绝对地址；项目归属按当前 JWT `sub` 校验。
+
 ### `drama_upload`
 
 上传参考图或参考音频，返回 `uploadId`：
@@ -309,7 +385,7 @@ mcp_post --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protoc
 mcp_post -H 'MCP-Protocol-Version: 2025-06-18' --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-`tools/list` 应返回 8 个工具：
+`tools/list` 应返回 9 个工具：
 
 ```text
 drama_models
@@ -319,6 +395,7 @@ drama_get_run
 drama_list_events
 drama_run_action
 drama_artifacts
+drama_project
 drama_upload
 ```
 
@@ -332,20 +409,21 @@ drama_upload
 ```md
 ---
 name: qianfilm-drama
-description: 在 Bonnie 聊天里用千影一键短剧生成整剧或逐集视频。先报价，用户确认后创建运行，轮询进度并交付成片。
+description: 在 Bonnie 聊天里用千影一键短剧生成整剧或逐集视频。先报价，用户确认后创建运行，轮询进度并交付成片；也能读取项目资产图、分镜图和分镜视频、剧本。
 ---
 
 # 千影一键短剧
 
 1. 收集故事/剧本、整剧或逐集、集数、单集时长、画幅、语言和参考角色。
 2. 有参考图或参考音频时，先调用 `drama_upload`，把返回的 uploadId 放进 references。
-3. 调用 `drama_quote`。把预计积分、上限和是否整剧/逐集告诉用户。
-4. 只有用户明确确认费用后，才调用 `drama_create_run`，approval 传 confirmed。
+3. 调用 `drama_quote`。只展示预计积分、拆分和是否整剧/逐集。
+4. 只有用户明确确认预计费用后，才调用 `drama_create_run`，approval 传 confirmed。
 5. 用 `drama_get_run` 或 `drama_list_events` 轮询；不要把旧的 afterSeq 丢掉。
-6. 出现 quote.updated 时，把新的上限告诉用户；用户确认后调用
+6. 出现 quote.updated 时，把新的实际预估告诉用户；用户确认后调用
    `drama_run_action` 的 approve_quote，并带事件里的 quoteHash。
 7. 运行完成或失败后调用 `drama_artifacts`，交付每集成片、字幕、合集和千影项目链接。
-8. 用户取消时调用 `drama_run_action` 的 cancel；不要重复创建 clientRunId。
+8. 用户要项目资产图、分镜图/视频或剧本时，调用 `drama_project`，传 projectId 或 runId。
+9. 用户取消时调用 `drama_run_action` 的 cancel；不要重复创建 clientRunId。
 ```
 
 Skill 只提供流程说明，每一步仍通过 MCP 直连并由千影按 JWT `sub` 鉴权。

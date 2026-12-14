@@ -156,7 +156,7 @@ type mcpDramaCreateRunInput struct {
 	ClientRunID string `json:"clientRunId" jsonschema:"与报价时相同的 clientRunId"`
 	QuoteID     string `json:"quoteId" jsonschema:"drama_quote 返回的 quoteId"`
 	QuoteHash   string `json:"quoteHash" jsonschema:"drama_quote 返回的 quoteHash"`
-	Approval    string `json:"approval" jsonschema:"必须传 confirmed，表示用户已确认报价和费用上限"`
+	Approval    string `json:"approval" jsonschema:"必须传 confirmed，表示用户已确认报价"`
 }
 
 type mcpDramaGetRunInput struct {
@@ -179,6 +179,12 @@ type mcpDramaRunActionInput struct {
 
 type mcpDramaArtifactsInput struct {
 	RunID string `json:"runId" jsonschema:"运行 ID"`
+}
+
+type mcpDramaProjectInput struct {
+	ProjectID    string `json:"projectId,omitempty" jsonschema:"千影项目 ID；与 runId 二选一"`
+	RunID        string `json:"runId,omitempty" jsonschema:"短剧运行 ID；与 projectId 二选一"`
+	EpisodeIndex int    `json:"episodeIndex,omitempty" jsonschema:"可选，只返回指定集，从 1 开始"`
 }
 
 type mcpDramaUploadInput struct {
@@ -330,6 +336,20 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 			out.Episodes[i].Subtitle = h.publicMediaURL(out.Episodes[i].Subtitle)
 		}
 		out.FullSeriesVideo = h.publicMediaURL(out.FullSeriesVideo)
+		return nil, out, nil
+	})
+
+	mcpsdk.AddTool(server, &mcpsdk.Tool{
+		Name: "drama_project",
+		Description: "读取千影项目详情和素材：故事大纲、每集剧本、资产图片、分镜图、分镜视频、" +
+			"分集成片和字幕。projectId 或 runId 二选一；episodeIndex 可选，从 1 开始，只返回指定集。" +
+			"返回的媒体地址已经转成可访问的绝对地址。",
+		Annotations: readOnly,
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaProjectInput) (*mcpsdk.CallToolResult, any, error) {
+		out, err := h.projectForUser(principal.User, in)
+		if err != nil {
+			return nil, nil, mcpToolError(err)
+		}
 		return nil, out, nil
 	})
 
