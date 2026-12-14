@@ -1,0 +1,16 @@
+<template>
+	<web-view v-if="url.length > 0" :src="url" :ios-allows-inline-media-playback="true"></web-view>
+</template>
+
+<script setup lang="uts">
+	import { WEB_BASE } from '@/common/env.uts'
+
+	const url = ref('')
+
+	onLoad((options : OnLoadOptions) => {
+		const projectID : string = (options['project'] ?? '') as string
+		if (projectID.length > 0) {
+			url.value = WEB_BASE + '/#/canvas/' + encodeURIComponent(projectID)
+		}
+	})
+</script>

@@ -29,6 +29,17 @@
 				"navigationBarTextStyle": "white"
 			}
 		},
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		{
+			"path": "pages/canvas/canvas",
+			"style": {
+				"navigationBarTitleText": "画布",
+				"navigationBarBackgroundColor": "#0A0A0A",
+				"navigationBarTextStyle": "white",
+				"backgroundColor": "#0A0A0A"
+			}
+		},
+		// #endif
 		{
 			"path": "pages/catalog/catalog",
 			"style": {

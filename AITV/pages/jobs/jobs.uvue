@@ -423,6 +423,14 @@
 			toast(isEn.value ? 'This job has no project' : '任务没有关联项目')
 			return
 		}
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		if (j.kind === 'canvas-node') {
+			uni.navigateTo({
+				url: '/pages/canvas/canvas?project=' + encodeURIComponent(j.projectId)
+			})
+			return
+		}
+		// #endif
 		uni.navigateTo({
 			url: '/pages/storyboard/storyboard?project=' + encodeURIComponent(j.projectId)
 		})

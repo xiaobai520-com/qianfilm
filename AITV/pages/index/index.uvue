@@ -1067,6 +1067,24 @@
 			</view>
 		</view>
 
+		<!-- #ifdef APP-ANDROID || APP-IOS || APP-HARMONY -->
+		<!-- 加号展开：两个按钮从加号左右弹出，不是弹窗；点遮罩或再次点加号收起。 -->
+		<view v-if="createMenuMounted" class="cm-mask"
+			:style="{ bottom: (66 + tabGap) + 'px' }" @click="closeCreateMenu"></view>
+		<view v-if="createMenuMounted" class="cm-actions" :style="{ bottom: (tabGap + 76) + 'px' }">
+			<view class="cm-item cm-one" :class="createMenuIn ? 'cm-item-in' : ''"
+				hover-class="hv-pill" :hover-stay-time="80" @click="chooseCreate('one')">
+				<view class="cm-ico" :class="t.brand"><text class="cm-ico-t">✦</text></view>
+				<text class="cm-label" :class="t.title">{{ isEnLang ? 'One-tap' : '一键' }}</text>
+			</view>
+			<view class="cm-item cm-canvas" :class="createMenuIn ? 'cm-item-in' : ''"
+				hover-class="hv-pill" :hover-stay-time="80" @click="chooseCreate('canvas')">
+				<view class="cm-ico" :class="t.brand"><text class="cm-ico-t">▦</text></view>
+				<text class="cm-label" :class="t.title">{{ canvasCreating ? (isEnLang ? 'Creating…' : '创建中…') : (isEnLang ? 'Canvas' : '画布') }}</text>
+			</view>
+		</view>
+		<!-- #endif -->
+
 		<!-- ==================== 底部固定区：浮层，内容从它下面滑过去 ==================== -->
 		<!-- 整块做成绝对定位的浮层，胶囊两侧才看得到内容，不会出现一条通栏黑底 -->
 		<!-- 展开文件夹时整层收起：托盘是从底部升上来的，
@@ -1106,7 +1124,7 @@
 				<view class="tb-fl" :class="t.tabLow"></view>
 				<view v-for="tb in tabs" :key="tb.idx" class="tab" aria-role="button" :aria-label="tb.label"
 					hover-class="hv-pill" :hover-stay-time="80" @click="setTab(tb.idx)">
-					<view v-if="tb.idx === 1" class="tab-plus" :class="tab === tb.idx ? 'tab-plus-on' : ''">
+					<view v-if="tb.idx === 1" class="tab-plus" :class="[tab === tb.idx ? 'tab-plus-on' : '', createMenuIn ? 'tab-plus-open' : '']">
 						<text class="tab-plus-t">+</text>
 					</view>
 					<view v-else class="tab-pill" :class="tab === tb.idx ? 'tab-pill-active' : ''">
@@ -1526,6 +1544,77 @@
 		uni.navigateTo({ url: '/pages/create/create?mode=' + createMode })
 	}
 
+	// ==================== 加号展开：一键 / 画布 ====================
+	const createMenuMounted = ref(false)
+	const createMenuIn = ref(false)
+	let createMenuEpoch : number = 0
+	const canvasCreating = ref(false)
+
+	function openCreateMenu() : void {
+		if (!signedIn.value) {
+			openCreatePage(mode.value)
+			return
+		}
+		if (createMenuMounted.value) {
+			closeCreateMenu()
+			return
+		}
+		createMenuMounted.value = true
+		createMenuIn.value = false
+		createMenuEpoch = createMenuEpoch + 1
+		const epoch : number = createMenuEpoch
+		setTimeout(() => {
+			if (createMenuEpoch === epoch) { createMenuIn.value = true }
+		}, 20)
+	}
+
+	function closeCreateMenu() : void {
+		if (!createMenuMounted.value) { return }
+		createMenuIn.value = false
+		createMenuEpoch = createMenuEpoch + 1
+		const epoch : number = createMenuEpoch
+		setTimeout(() => {
+			if (createMenuEpoch === epoch) { createMenuMounted.value = false }
+		}, 240)
+	}
+
+	function chooseCreate(kind : string) : void {
+		if (kind === 'canvas') {
+			createCanvasProject()
+			return
+		}
+		closeCreateMenu()
+		openCreatePage(mode.value)
+	}
+
+	/** 画布走网页端同一个 CanvasView：先建空白画布项目，再用 App 内 web-view 打开。 */
+	function createCanvasProject() : void {
+		if (canvasCreating.value) { return }
+		canvasCreating.value = true
+		projectStore.create({
+			title: isEnLang.value ? 'Untitled canvas' : '未命名画布',
+			prompt: '',
+			inputMode: 'idea',
+			creationMode: 'canvas',
+			textModel: '',
+			imageModel: '',
+			style: '',
+			ratio: '16:9',
+			duration: 30,
+			episodeCount: 1,
+			language: isEnLang.value ? '英语' : '中文'
+		} as projectStore.NewProjectInput).then((p) => {
+			canvasCreating.value = false
+			if (p == null) {
+				const msg : string = projectStore.projectState.lastError
+				toast(msg.length > 0 ? msg : (isEnLang.value ? 'Could not create the canvas' : '创建画布失败，请重试'))
+				return
+			}
+			closeCreateMenu()
+			uni.navigateTo({ url: '/pages/canvas/canvas?project=' + encodeURIComponent(p!.id) })
+		})
+	}
+
 	function setTab(n : number, createMode : string = '') {
 		// #ifdef MP-WEIXIN
 		pendingTab = 0
@@ -1544,11 +1633,19 @@
 			return
 		}
 		// #endif
-		// 中间加号不再切到首页内的旧创作 tab，改为打开独立的「新建短剧」页。
+		// 中间加号在 App 上展开「一键 / 画布」；小程序保持直接打开新建页。
 		if (n === 1) {
-			openCreatePage(createMode.length > 0 ? createMode : mode.value)
+			let handled = false
+			// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+			handled = true
+			openCreateMenu()
+			// #endif
+			if (!handled) {
+				openCreatePage(createMode.length > 0 ? createMode : mode.value)
+			}
 			return
 		}
+		if (n !== 1) { closeCreateMenu() }
 		if (tab.value == n) { return }
 		// 离开创意页时先把页内视频停掉，避免切走后声音还在播。
 		if (tab.value === 4) { pauseReelVideo() }
@@ -1865,6 +1962,7 @@
 
 	onHide(() => {
 		homeVisible.value = false
+		closeCreateMenu()
 		psCleanup()
 	})
 
@@ -3699,6 +3797,12 @@
 			// 不能就地改，所以记一份「已算过的刻度」按 id 挂在这里。
 			tickCache[p.id] = ticksOf(full!)
 			tickVersion.value = tickVersion.value + 1
+			// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+			if (full!.creationMode === 'canvas') {
+				uni.navigateTo({ url: '/pages/canvas/canvas?project=' + encodeURIComponent(p.id) })
+				return
+			}
+			// #endif
 			// 目标分集：展开层点牌时带过来，没带就用第一集。
 			let ep : string = episodeId
 			if (ep.length === 0 && full!.episodes.length > 0) {
@@ -3873,6 +3977,7 @@
 	})
 
 	function openFold(i : number) : void {
+		closeCreateMenu()
 		foldIdx.value = i
 		foldLeaving.value = false
 		foldCardsIn.value = false
@@ -6889,10 +6994,81 @@
 	}
 	.tab-label { margin-top: 3px; font-size: 10px; line-height: 12px; }
 	.tab-label-active { color: #B6FFFF; }
-	.tab-plus { width: 41px; height: 41px; border-radius: 21px; border: 2px solid #DCE3EA; align-items: center; justify-content: center; }
+	.tab-plus { width: 41px; height: 41px; border-radius: 21px; border: 2px solid #DCE3EA; align-items: center; justify-content: center; transition-property: transform; transition-duration: 220ms; transition-timing-function: ease-out; }
 	.tab-plus-on { border-color: #B6FFFF; }
 	.tab-plus-t { color: #DCE3EA; font-size: 26px; line-height: 28px; font-weight: 300; margin-top: -2px; }
 	.tab-plus-on .tab-plus-t { color: #B6FFFF; }
+	.tab-plus-open { transform: rotate(45deg); }
+
+	/* 加号展开的两个入口：从加号左右弹出，点空白处或再次点加号收起。
+	   不用弹层/对话框，避免看起来像另一个页面。 */
+	.cm-mask {
+		position: fixed;
+		left: 0;
+		right: 0;
+		top: 0;
+		z-index: 40;
+		background-color: rgba(0, 0, 0, 0);
+	}
+	.cm-actions {
+		position: fixed;
+		left: 50%;
+		width: 0;
+		height: 0;
+		z-index: 41;
+	}
+	.cm-item {
+		position: absolute;
+		left: -43px;
+		top: -23px;
+		width: 86px;
+		height: 46px;
+		border-radius: 23px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		background-color: rgba(22, 30, 42, 0.94);
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+		opacity: 0;
+		transform: translateX(0px) translateY(26px) scale(0.6);
+		transition-property: transform, opacity;
+		transition-duration: 240ms;
+		transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.cm-item-in {
+		opacity: 1;
+	}
+	.cm-one.cm-item-in {
+		transform: translateX(-92px) translateY(0px) scale(1);
+	}
+	.cm-canvas.cm-item-in {
+		transform: translateX(92px) translateY(0px) scale(1);
+	}
+	.cm-ico {
+		width: 24px;
+		height: 24px;
+		border-radius: 12px;
+		align-items: center;
+		justify-content: center;
+		margin-right: 6px;
+	}
+	.cm-ico-t {
+		font-size: 14px;
+		line-height: 16px;
+		color: #0A0A0A;
+		font-weight: 700;
+	}
+	.cm-label {
+		font-size: 13px;
+		line-height: 16px;
+		font-weight: 600;
+	}
+	.theme-light .cm-item {
+		background-color: #FFFFFF;
+		border-color: rgba(16, 20, 32, 0.10);
+		box-shadow: 0 10px 26px rgba(20, 30, 50, 0.16);
+	}
 
 
 

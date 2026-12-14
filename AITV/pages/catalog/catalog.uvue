@@ -61,7 +61,7 @@
 
 				<view v-else class="mc-grid">
 					<view v-for="p in projects" :key="p.id" class="mc-card"
-						hover-class="hv-card" :hover-stay-time="80" @click="openProject(p.id)">
+						hover-class="hv-card" :hover-stay-time="80" @click="openProject(p)">
 						<view class="mc-cover">
 							<image v-if="p.cover.length > 0" class="mc-cover-i" :src="absUrl(p.cover)" mode="aspectFill"
 								lazy-load="true" @error="clearProjectCover(p)" />
@@ -235,8 +235,14 @@
 		uni.navigateTo({ url: '/pages/player/player?work=' + encodeURIComponent(w.id) })
 	}
 
-	function openProject(id : string) : void {
-		uni.navigateTo({ url: '/pages/storyboard/storyboard?project=' + encodeURIComponent(id) })
+	function openProject(p : ProjectSummary) : void {
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		if (p.creationMode === 'canvas') {
+			uni.navigateTo({ url: '/pages/canvas/canvas?project=' + encodeURIComponent(p.id) })
+			return
+		}
+		// #endif
+		uni.navigateTo({ url: '/pages/storyboard/storyboard?project=' + encodeURIComponent(p.id) })
 	}
 
 	const deletingId = ref('')
