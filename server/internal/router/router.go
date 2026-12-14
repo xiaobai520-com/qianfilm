@@ -288,6 +288,7 @@ func New(d Deps) *gin.Engine {
 		a := api.Group("/auth")
 		a.GET("/session", authH.Session)
 		a.POST("/sms-challenge", authH.SMSChallenge)
+		a.GET("/sms-challenge/:id/:kind", authH.SMSChallengeImage)
 		a.POST("/bonnie/phone/code", authH.BonniePhoneCode)
 		a.POST("/bonnie/login", authH.BonnieLogin)
 		// 密码登录：只保留给运营后台管理员和小程序旧通道。

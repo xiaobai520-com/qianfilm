@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/image/webp"
 
+	"qianfilm/internal/apipath"
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/auth"
 )
@@ -40,6 +41,8 @@ type smsChallengeAnswer struct {
 type smsPuzzle struct {
 	phone, flow, ip string
 	offset          int
+	top             int
+	seed            int
 	expires         time.Time
 }
 
@@ -100,6 +103,54 @@ func (s *smsChallenges) verify(answer *smsChallengeAnswer, phone, flow, ip strin
 	return puzzle.expires.After(time.Now()) && answer.Offset >= puzzle.offset-4 && answer.Offset <= puzzle.offset+4
 }
 
+func (s *smsChallenges) image(id, kind string) ([]byte, bool) {
+	s.mu.Lock()
+	puzzle, ok := s.pending[id]
+	s.mu.Unlock()
+	if !ok || !puzzle.expires.After(time.Now()) {
+		return nil, false
+	}
+	background, piece := smsPuzzlePNGs(puzzle.offset, puzzle.top, puzzle.seed)
+	switch kind {
+	case "background":
+		return background, true
+	case "piece":
+		return piece, true
+	default:
+		return nil, false
+	}
+}
+
+// SMSChallengeImage serves the generated puzzle without embedding a large
+// data URL in the JSON response. App image loaders handle short HTTPS URLs
+// more reliably than base64 data URLs.
+func (h *AuthHandler) SMSChallengeImage(c *gin.Context) {
+	data, ok := h.smsChallenges.image(c.Param("id"), c.Param("kind"))
+	if !ok {
+		apperr.Fail(c, apperr.NotFound("验证图片已过期，请换一张"))
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "image/png", data)
+}
+
+func smsChallengeImageURL(c *gin.Context, id, kind string) string {
+	host := strings.TrimSpace(c.GetHeader("X-Forwarded-Host"))
+	if host == "" {
+		host = c.Request.Host
+	}
+	if host == "" {
+		return ""
+	}
+	scheme := "https"
+	if proto := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0]); proto == "http" || proto == "https" {
+		scheme = proto
+	} else if c.Request.TLS == nil && (strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "[::1]")) {
+		scheme = "http"
+	}
+	return scheme + "://" + host + apipath.Join("/auth/sms-challenge/"+id+"/"+kind)
+}
+
 // WeChat versions use the same page-frame URL with a different version segment.
 func weChatMiniProgramRequest(c *gin.Context) bool {
 	const weChatOrigin = "https://servicewechat.com"
@@ -156,7 +207,10 @@ func (h *AuthHandler) SMSChallenge(c *gin.Context) {
 	n := int(seed.Int64())
 	x := 60 + n%(smsPuzzleWidth-smsPieceSize-72)
 	y := 12 + (n/211)%(smsPuzzleHeight-smsPieceSize-24)
-	id, err := h.smsChallenges.issue(smsPuzzle{phone: phone, flow: body.Flow, ip: c.ClientIP(), offset: x})
+	id, err := h.smsChallenges.issue(smsPuzzle{
+		phone: phone, flow: body.Flow, ip: c.ClientIP(),
+		offset: x, top: y, seed: n,
+	})
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -164,7 +218,9 @@ func (h *AuthHandler) SMSChallenge(c *gin.Context) {
 	background, piece := smsPuzzleImages(x, y, n)
 	c.JSON(http.StatusOK, gin.H{
 		"id": id, "image": background, "piece": piece, "top": y,
-		"width": smsPuzzleWidth, "height": smsPuzzleHeight,
+		"imageUrl": smsChallengeImageURL(c, id, "background"),
+		"pieceUrl": smsChallengeImageURL(c, id, "piece"),
+		"width":    smsPuzzleWidth, "height": smsPuzzleHeight,
 		"pieceSize": smsPieceSize, "maxOffset": smsPuzzleWidth - smsPieceSize,
 	})
 }
@@ -205,9 +261,9 @@ func smsBackgrounds() []image.Image {
 	return smsBackgroundCache.images
 }
 
-// smsPuzzleImages uses a real photo crop when available and falls back to the
+// smsPuzzlePNGs uses a real photo crop when available and falls back to the
 // old generated background only if the embedded set cannot be decoded.
-func smsPuzzleImages(left, top, seed int) (string, string) {
+func smsPuzzlePNGs(left, top, seed int) ([]byte, []byte) {
 	background := image.NewNRGBA(image.Rect(0, 0, smsPuzzleWidth, smsPuzzleHeight))
 	piece := image.NewNRGBA(image.Rect(0, 0, smsPieceSize, smsPieceSize))
 
@@ -272,7 +328,12 @@ func smsPuzzleImages(left, top, seed int) (string, string) {
 			background.SetNRGBA(x, y, base)
 		}
 	}
-	return smsPuzzlePNG(background), smsPuzzlePNG(piece)
+	return smsPuzzlePNGBytes(background), smsPuzzlePNGBytes(piece)
+}
+
+func smsPuzzleImages(left, top, seed int) (string, string) {
+	background, piece := smsPuzzlePNGs(left, top, seed)
+	return smsPuzzleDataURL(background), smsPuzzleDataURL(piece)
 }
 
 // paintSMSFallback is only used if the embedded photo set cannot be decoded.
@@ -367,8 +428,12 @@ func smsPieceMask(x, y int) bool {
 	return (x-21)*(x-21)+(y-9)*(y-9) <= 49 || (x-36)*(x-36)+(y-27)*(y-27) <= 49
 }
 
-func smsPuzzlePNG(img image.Image) string {
+func smsPuzzlePNGBytes(img image.Image) []byte {
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	return buf.Bytes()
+}
+
+func smsPuzzleDataURL(data []byte) string {
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
 }

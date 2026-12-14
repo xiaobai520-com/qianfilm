@@ -7,8 +7,8 @@
 			</view>
 			<text class="verification-help">{{ english ? 'Drag the slider to the gap and release to send.' : '拖动滑块对准缺口，松手直接发送验证码。' }}</text>
 			<view v-if="puzzle != null" class="verification-puzzle" :style="{ width: imageWidth + 'px', height: imageHeight + 'px' }">
-				<image class="verification-image" :src="puzzle!.image" mode="scaleToFill" />
-				<image class="verification-piece" :src="puzzle!.piece" mode="scaleToFill" :style="pieceStyle" />
+				<image class="verification-image" :src="backgroundSrc" mode="scaleToFill" @error="onPuzzleImageError" />
+				<image class="verification-piece" :src="pieceSrc" mode="scaleToFill" :style="pieceStyle" @error="onPuzzleImageError" />
 			</view>
 			<movable-area v-if="puzzle != null" class="verification-track" :style="{ width: imageWidth + 'px' }">
 				<view class="verification-fill" :style="{ width: (progress * 100) + '%' }"></view>
@@ -50,7 +50,21 @@
 	const puzzle = ref<SmsChallenge | null>(null)
 	const loading = ref(false)
 	const error = ref('')
+	const useInlineImages = ref(false)
 	let mounted = true
+
+	const backgroundSrc = computed(() : string => {
+		const p = puzzle.value
+		if (p == null) { return '' }
+		if (!useInlineImages.value && p.imageUrl.length > 0) { return p.imageUrl }
+		return p.image
+	})
+	const pieceSrc = computed(() : string => {
+		const p = puzzle.value
+		if (p == null) { return '' }
+		if (!useInlineImages.value && p.pieceUrl.length > 0) { return p.pieceUrl }
+		return p.piece
+	})
 
 	const pieceStyle = computed(() => ({
 		left: (offset.value * scale) + 'px',
@@ -71,6 +85,7 @@
 		offset.value = 0
 		thumbX.value = 0
 		error.value = ''
+		useInlineImages.value = false
 		fetchSmsChallenge(props.phone, props.flow).then((result) => {
 			if (!mounted) { return }
 			if (result.id.length > 0 && result.image.length > 0 && result.piece.length > 0) {
@@ -93,6 +108,15 @@
 		if (ratio > 1) { ratio = 1 }
 		offset.value = Math.round(ratio * 276)
 		thumbX.value = x
+	}
+
+	function onPuzzleImageError() : void {
+		if (!useInlineImages.value) {
+			// HTTPS 图片地址加载失败时退回接口里自带的 base64，兼容旧版服务端。
+			useInlineImages.value = true
+			return
+		}
+		error.value = props.english ? 'Could not load the puzzle' : '验证图片加载失败'
 	}
 
 	function verify() : void {

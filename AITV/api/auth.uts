@@ -40,6 +40,9 @@ export type SmsChallenge = {
 	id : string
 	image : string
 	piece : string
+	/** 短 HTTPS 图片地址；旧服务端没有这两个字段时退回 image/piece。 */
+	imageUrl : string
+	pieceUrl : string
 	top : number
 }
 
@@ -55,7 +58,9 @@ export function fetchSmsChallenge(phone : string, flow : string) : Promise<SmsCh
 	return post('/auth/sms-challenge', body).then((res) => {
 		return {
 			id: res.getString('id') ?? '', image: res.getString('image') ?? '',
-			piece: res.getString('piece') ?? '', top: res.getNumber('top') ?? 0
+			piece: res.getString('piece') ?? '',
+			imageUrl: res.getString('imageUrl') ?? '', pieceUrl: res.getString('pieceUrl') ?? '',
+			top: res.getNumber('top') ?? 0
 		} as SmsChallenge
 	})
 }

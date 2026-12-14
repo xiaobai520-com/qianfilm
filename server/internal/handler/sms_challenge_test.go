@@ -65,6 +65,7 @@ func TestWebPhoneCodeRequiresSingleUseChallenge(t *testing.T) {
 	app := gin.New()
 	app.Use(apperr.Recovery())
 	app.POST("/auth/sms-challenge", h.SMSChallenge)
+	app.GET("/qianapi/auth/sms-challenge/:id/:kind", h.SMSChallengeImage)
 	app.POST("/auth/phone/code", h.PhoneCode)
 	post := func(path string, value any, ref string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -92,6 +93,8 @@ func TestWebPhoneCodeRequiresSingleUseChallenge(t *testing.T) {
 	if result.Code != http.StatusOK || json.Unmarshal(result.Body.Bytes(), &public) != nil || public["offset"] != nil ||
 		!strings.HasPrefix(strOf(public["image"]), "data:image/png;base64,") ||
 		!strings.HasPrefix(strOf(public["piece"]), "data:image/png;base64,") ||
+		!strings.HasPrefix(strOf(public["imageUrl"]), "https://example.com/qianapi/auth/sms-challenge/") ||
+		!strings.HasPrefix(strOf(public["pieceUrl"]), "https://example.com/qianapi/auth/sms-challenge/") ||
 		int(numOr(public["width"], 0)) != smsPuzzleWidth ||
 		int(numOr(public["height"], 0)) != smsPuzzleHeight ||
 		int(numOr(public["pieceSize"], 0)) != smsPieceSize ||
@@ -99,6 +102,15 @@ func TestWebPhoneCodeRequiresSingleUseChallenge(t *testing.T) {
 		t.Fatal("challenge image unavailable, malformed, or contained its answer")
 	}
 	id := strOf(public["id"])
+	imageRequest := httptest.NewRequest(http.MethodGet, strOf(public["imageUrl"]), nil)
+	imageResponse := httptest.NewRecorder()
+	app.ServeHTTP(imageResponse, imageRequest)
+	if imageResponse.Code != http.StatusOK || imageResponse.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("challenge image URL failed: %d %s", imageResponse.Code, imageResponse.Body)
+	}
+	if _, err := png.Decode(bytes.NewReader(imageResponse.Body.Bytes())); err != nil {
+		t.Fatalf("challenge image URL is not a PNG: %v", err)
+	}
 	answer := smsChallengeAnswer{ID: id, Offset: h.smsChallenges.pending[id].offset}
 	if result := post("/auth/phone/code", gin.H{"phone": "13900139000", "challenge": answer}, site); result.Code != http.StatusForbidden {
 		t.Fatal("an answer was accepted for a different phone")
