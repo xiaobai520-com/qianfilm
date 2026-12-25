@@ -12,10 +12,8 @@ import { useRouter } from 'vue-router'
 import { useProjectStore } from '@/stores/project'
 import AppIcon from '@/components/AppIcon.vue'
 import { toast } from '@/composables/toast'
-import { billingApi } from '@/api/billing'
-import { confirmQuote } from '@/composables/billingDialogs'
 import { onJobEvent, jobStream } from '@/composables/useJobEvents'
-import { listJobsPage, listLibraryAssets, cancelJob, retryJob, type JobInfo, type LibraryEntry } from '@/api/workspace'
+import { listJobsPage, listLibraryAssets, cancelJob, segmentEnhanceVideoUrl, type JobInfo, type LibraryEntry } from '@/api/workspace'
 import { executionLines } from '@/utils/jobExecution'
 import { dateHtml, jobNames, statusNames } from '@/utils/format'
 import { useChunkedRender } from '@/composables/useChunkedRender'
@@ -63,6 +61,7 @@ const streamLabel = computed(() => {
 /** 任务归属名：资产库任务找资产，其余找项目标题（原版小字）。 */
 function ownerName(j: JobInfo): string {
   if (j.kind === 'canvas-text-stream') return '画布 AI 对话'
+  if (j.kind === 'bonnie-audio') return 'Bonnie'
   if (j.library) {
     const entry = library.value.find((e) => e.asset.id === j.projectId)
     return entry?.asset.name || '资产'
@@ -76,11 +75,6 @@ function openTarget(j: JobInfo): string {
   const p = projects.list.find((item) => item.id === j.projectId)
   if (p?.creationMode === 'canvas') return `/canvas/${j.projectId}`
   return `/project/${j.projectId}`
-}
-
-/** 已续作：存在以本任务为 retryOf 的后续任务。 */
-function hasRetry(j: JobInfo): boolean {
-  return jobs.value.some((next) => next.retryOf === j.id)
 }
 
 /** 服务商返回用量合计（tokens）。 */
@@ -150,7 +144,7 @@ function setPageSize(size: number) {
  * 静默刷新：**只重拉当前页**。
  *
  * 以前是「按已加载条数一次拉回前 N 条」，翻得越深请求越大；
- * 现在固定 limit/offset，SSE 重连或取消/重试后对齐一次即可，
+ * 现在固定 limit/offset，SSE 重连或取消后对齐一次即可，
  * 既不会把用户拉回第一页，也不会因为几千条任务拖慢请求。
  */
 async function refreshSilent() {
@@ -190,13 +184,17 @@ function upsert(job: JobInfo) {
 }
 
 async function cancel(j: JobInfo) {
+  if (j.cancelable === false) {
+    toast(t('任务已提交到上游服务商，无法取消'), true)
+    return
+  }
   working.value = j.id
   try {
     // 直接把服务端返回的任务落到列表里：SSE 会慢半拍，refreshSilent 也可能因为
     // 正在翻页/加载而被跳过，不落这一笔的话行会停在「排队中/执行中」，
     // 看起来就像「取消没反应、过一会儿又冒出来」。
     upsert(await cancelJob(j.id))
-    // 取消/重试后保留已翻出的分页深度，避免列表被打回第一页
+    // 取消后保留已翻出的分页深度，避免列表被打回第一页
     await refreshSilent()
     toast(t('任务已取消'))
   } catch (err) {
@@ -207,21 +205,6 @@ async function cancel(j: JobInfo) {
       return
     }
     toast(message || '取消失败', true)
-  } finally {
-    working.value = ''
-  }
-}
-
-async function retry(j: JobInfo) {
-  working.value = j.id
-  try {
-    const { data: quote } = await billingApi.retryQuote(j.id)
-    if (quote.required && !(await confirmQuote(quote))) return
-    upsert(await retryJob(j.id, quote.hash))
-    await refreshSilent()
-    toast(t('任务已重新排队'))
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '重试失败', true)
   } finally {
     working.value = ''
   }
@@ -257,7 +240,7 @@ onBeforeUnmount(() => {
       <div>
         <div class="eyebrow">TASK QUEUE</div>
         <h1>{{ t('任务中心') }}</h1>
-        <p>{{ t('每次生成都有记录，失败后由你决定是否重试。') }}</p>
+        <p>{{ t('每次生成都有记录，方便查看任务状态与失败原因。') }}</p>
       </div>
       <div class="jobs-head-actions">
         <span class="stream-badge" :class="jobStream.status" :title="t('任务状态实时推送连接状态')">{{ streamLabel }}</span>
@@ -318,29 +301,18 @@ onBeforeUnmount(() => {
             <td><time :data-q-date="j.createdAt">{{ dateHtml(j.createdAt) }}</time></td>
             <td>
               <div class="actions">
+                <a v-if="j.kind === 'segment-enhance' && j.status === 'completed'" class="btn small" :href="segmentEnhanceVideoUrl(j.id)" download>{{ t('下载高清版') }}</a>
                 <a v-if="j.projectId || j.library" class="btn small ghost" :href="openTarget(j)" @click.prevent="router.push(openTarget(j))">
                   {{ j.library ? t('打开资产库') : t('打开项目') }}
                 </a>
                 <button
-                  v-if="j.kind !== 'canvas-text-stream' && (j.status === 'queued' || j.status === 'running')"
+                  v-if="j.kind !== 'canvas-text-stream' && (j.status === 'queued' || j.status === 'running') && j.cancelable !== false"
                   class="btn small"
                   type="button"
                   :disabled="working === j.id"
                   @click="cancel(j)"
                 >
                   {{ t('取消') }}
-                </button>
-                <span v-else-if="(j.status === 'failed' || j.status === 'cancelled') && hasRetry(j)" class="badge">
-                  {{ t('已续作') }}
-                </span>
-                <button
-                  v-else-if="j.kind !== 'canvas-text-stream' && (j.status === 'failed' || j.status === 'cancelled')"
-                  class="btn small"
-                  type="button"
-                  :disabled="working === j.id"
-                  @click="retry(j)"
-                >
-                  {{ t('重试') }}
                 </button>
               </div>
             </td>

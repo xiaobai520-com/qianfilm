@@ -517,7 +517,7 @@ func editDubbing(p *domain.Project, e *domain.Episode, body *dubbingReq) error {
 		if err != nil {
 			return err
 		}
-		start, err := boundedNumber(orF(body.Start, 0), "配音起点", 0, 30)
+		start, err := boundedNumber(orF(body.Start, 0), "配音起点", 0, 600)
 		if err != nil {
 			return err
 		}
@@ -647,7 +647,8 @@ func editDubbing(p *domain.Project, e *domain.Episode, body *dubbingReq) error {
 		if target < shot.Duration {
 			target = shot.Duration
 		}
-		duration, err := boundedNumber(target, "镜头时长", 0.1, 30)
+		// 镜头时长是计划值；HappyWan 等模型可生成 45 秒，不能再把配音延展卡在 30 秒。
+		duration, err := boundedNumber(target, "镜头时长", 0.1, 600)
 		if err != nil {
 			return err
 		}

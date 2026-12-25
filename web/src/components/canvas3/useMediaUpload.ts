@@ -47,7 +47,7 @@ export function mimeOf(file: File, kind: MediaKind): string {
   return FALLBACK_MIME[ext] || `${kind}/octet-stream`
 }
 
-export function useMediaUpload(kind: MediaKind, onDone: (url: string, mimeType: string, file: File) => void) {
+export function useMediaUpload(kind: MediaKind, onDone: (url: string, mimeType: string, file: File, duration?: number) => void) {
   const input: Ref<HTMLInputElement | null> = ref(null)
   const uploading = ref(false)
   const progress = ref(0)
@@ -78,9 +78,9 @@ export function useMediaUpload(kind: MediaKind, onDone: (url: string, mimeType: 
         progress.value = Math.min(90, progress.value + 7)
       }, 220)
       try {
-        const { url } = await uploadMedia(kind, file)
+        const { url, duration } = await uploadMedia(kind, file)
         progress.value = 100
-        onDone(url, mimeOf(file, kind), file)
+        onDone(url, mimeOf(file, kind), file, duration)
       } finally {
         clearInterval(ticker)
       }

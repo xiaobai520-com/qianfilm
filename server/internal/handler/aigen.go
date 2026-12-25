@@ -17,6 +17,7 @@ import (
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/middleware"
+	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 )
 
@@ -176,7 +177,7 @@ func (h *AIGatewayHandler) generateSSE(c *gin.Context, cfg *provider.Config, req
 			messages = append([]map[string]any{{"role": "system", "content": note}}, messages...)
 		}
 	}
-	finish, err := h.beginTextCall(ctx, middleware.CurrentUser(c), cfg, messages, nil, 0)
+	finish, err := h.beginTextCall(ctx, middleware.CurrentUser(c), cfg, model.JobInlineCanvasText, messages, nil, 0)
 	if err != nil {
 		apperr.Fail(c, err)
 		return

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import http, { ApiClientError } from '@/api/http'
+import { copyCanvasWork } from '@/api/gallery'
 import type {
   Project,
   ProjectSummary,
@@ -18,6 +19,7 @@ export interface CreateProjectInput {
   creationMode?: string
   textModel?: string
   imageModel?: string
+  videoModel?: string
   language?: string
   ratio?: string
   duration?: number
@@ -240,6 +242,13 @@ export const useProjectStore = defineStore('project', () => {
     return data
   }
 
+  async function copyGalleryCanvas(workId: string) {
+    const project = await copyCanvasWork(workId)
+    list.value.unshift(summarize(project))
+    total.value += 1
+    return project
+  }
+
   async function archive(id: string, archived: boolean) {
     const revision = await projectRevision(id)
     const { data } = await http.post<Project>(`/projects/${encodeURIComponent(id)}/archive`, {
@@ -319,6 +328,7 @@ export const useProjectStore = defineStore('project', () => {
     updateMeta,
     rename,
     copy,
+    copyGalleryCanvas,
     archive,
     remove,
     fetchHistory,

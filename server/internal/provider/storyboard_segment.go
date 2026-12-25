@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 
@@ -55,8 +56,7 @@ func ShotLayoutScopeOf(episode map[string]any, input map[string]any) *SegmentSco
 	for i, id := range raw {
 		pos, ok := order[id]
 		if !ok || pos != first+i {
-			// 不连续或已失效：当作整集任务处理，而不是报错。
-			// 用户可能刚删过镜头，硬报错只会让人以为功能坏了。
+			// The caller rejects a stale scope rather than falling back to the episode.
 			return nil
 		}
 	}
@@ -181,28 +181,48 @@ func GenerateStoryboardSegment(ctx context.Context, client *http.Client, cfg *Co
 
 	// 段内预算：这一段的时长就是它现有镜头的时长之和（不是整集片长）。
 	// 否则模型会按整集目标把这一段撑成好几分钟。
-	sum := 0
+	sum := 0.0
 	for _, s := range target {
-		d := intOf(s["duration"])
+		d := floatOf(s["duration"])
 		if d <= 0 {
 			d = 5
 		}
 		sum += d
 	}
-	if sum < 2 {
-		sum = 2
-	}
 	batchProject := cloneMap(project)
-	batchProject["duration"] = sum
+	batchProject["duration"] = max(1, int(math.Round(sum)))
+	batchProject["storyboardWorkspace"] = project["creationMode"]
 	batchProject["creationMode"] = "canvas"
 
-	out, err := GenerateStoryboard(ctx, client, cfg, "shot-layout", batchProject, batchEpisode, input)
+	segmentConfig := *cfg
+	previousGeneration, _ := target[0]["generation"].(map[string]any)
+	model, resolution := ResolveVideoSelection(previousGeneration, &segmentConfig)
+	segmentConfig.VideoModel = model
+	out, err := generateStoryboard(ctx, client, &segmentConfig, "shot-layout", batchProject, batchEpisode, input, true)
 	if err != nil {
 		return nil, err
 	}
 	newShots := shotMapsOf(out["shots"])
 	if len(newShots) == 0 {
 		return nil, apperr.WithStatus(502, "模型没有返回这一段的分镜，本次未修改项目")
+	}
+	newGroups, _ := out["videoSegments"].([][]string)
+	if len(newGroups) == 0 || len(newGroups[0]) == 0 {
+		return nil, apperr.WithStatus(502, "模型未返回有效的视频分段，本次未修改项目")
+	}
+	for _, shot := range newShots {
+		// Replaced shots have new IDs; carry the selected video model forward.
+		if model != "" {
+			generation, _ := shot["generation"].(map[string]any)
+			generation = cloneMap(generation)
+			generation["model"] = model
+			if resolution != "" {
+				generation["resolution"] = resolution
+			}
+			shot["generation"] = generation
+		}
+		duration := floatOf(shot["duration"])
+		ResizeStaging(shot, duration, duration)
 	}
 
 	// 合并：前段原样 + 新段 + 后段原样。
@@ -215,15 +235,11 @@ func GenerateStoryboardSegment(ctx context.Context, client *http.Client, cfg *Co
 		mergedAny = append(mergedAny, s)
 	}
 
-	// 分段结构：原 videoSegments 里「包含本段镜头」的那一组，换成新段的 id；
-	// 其它组原样保留。原先没有 videoSegments（一镜一段）时，新段整体作为一组，
-	// 前后镜头各自成组 —— 与前端 segmentGroups 的回落规则一致。
-	segments := rebuildSegments(episode, scope.ShotIDs, newShots, merged)
+	segments := rebuildSegments(episode, scope.ShotIDs, newGroups, merged)
 
 	return map[string]any{
 		"shots":         mergedAny,
 		"videoSegments": segments,
-		"shotTiming":    out["shotTiming"],
 		"model":         cfg.TextModel,
 		"usage":         out["usage"],
 		"scope": map[string]any{
@@ -235,23 +251,21 @@ func GenerateStoryboardSegment(ctx context.Context, client *http.Client, cfg *Co
 }
 
 // rebuildSegments 把「这一段」替换后的分段结构算出来。
-func rebuildSegments(episode map[string]any, oldIDs []string, newShots []map[string]any, merged []map[string]any) []any {
-	newIDs := make([]any, 0, len(newShots))
-	for _, s := range newShots {
-		newIDs = append(newIDs, strOf(s["id"]))
-	}
+func rebuildSegments(episode map[string]any, oldIDs []string, newGroups [][]string, merged []map[string]any) []any {
 	oldSet := map[string]bool{}
 	for _, id := range oldIDs {
 		oldSet[id] = true
 	}
 	newSet := map[string]bool{}
-	for _, id := range newIDs {
-		newSet[strOf(id)] = true
+	for _, group := range newGroups {
+		for _, id := range group {
+			newSet[id] = true
+		}
 	}
+	replacement := segmentGroupsOf(newGroups)
 
 	existing, _ := episode["videoSegments"].([]any)
-	var out []any
-	replaced := false
+	byShot := map[string][]any{}
 	for _, g := range existing {
 		group, _ := g.([]any)
 		hit := false
@@ -262,25 +276,19 @@ func rebuildSegments(episode map[string]any, oldIDs []string, newShots []map[str
 			}
 		}
 		if hit {
-			out = append(out, newIDs)
-			replaced = true
 			continue
 		}
-		out = append(out, group)
+		for _, id := range group {
+			byShot[strOf(id)] = group
+		}
 	}
-	if replaced {
-		return out
-	}
-
-	// 没有可替换的分组（原先就没有 videoSegments，等于一镜一段）：
-	// 按 merged 的顺序逐镜成组，新段整体作为一组插在原位置。
 	var ordered []any
 	inserted := false
 	for _, s := range merged {
 		id := strOf(s["id"])
 		if newSet[id] {
 			if !inserted {
-				ordered = append(ordered, newIDs)
+				ordered = append(ordered, replacement...)
 				inserted = true
 			}
 			continue
@@ -288,10 +296,14 @@ func rebuildSegments(episode map[string]any, oldIDs []string, newShots []map[str
 		if oldSet[id] {
 			continue
 		}
-		ordered = append(ordered, []any{id})
+		if group := byShot[id]; len(group) == 0 {
+			ordered = append(ordered, []any{id})
+		} else if strOf(group[0]) == id {
+			ordered = append(ordered, group)
+		}
 	}
 	if !inserted {
-		ordered = append(ordered, newIDs)
+		ordered = append(ordered, replacement...)
 	}
 	return ordered
 }

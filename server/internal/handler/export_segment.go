@@ -31,6 +31,10 @@ func (h *ExportHandler) ExportSegment(c *gin.Context) {
 		apperr.Fail(c, apperr.New("分段导出参数不正确"))
 		return
 	}
+	if in.Enhance {
+		apperr.Fail(c, apperr.Conflict("请刷新页面后通过高清化任务提交"))
+		return
+	}
 	p, err := h.repo.GetOwned(c.Param("id"), middleware.UserID(c))
 	if err != nil {
 		apperr.Fail(c, err)
@@ -84,7 +88,7 @@ func (h *ExportHandler) ExportSegment(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
-	if err := render.RenderSegment(ctx, renderProject, segment, mediaDir, h.ffmpeg, h.ffprobe, path, in.Enhance); err != nil {
+	if err := render.RenderSegment(ctx, renderProject, segment, mediaDir, h.ffmpeg, h.ffprobe, path, false); err != nil {
 		apperr.Fail(c, err)
 		return
 	}

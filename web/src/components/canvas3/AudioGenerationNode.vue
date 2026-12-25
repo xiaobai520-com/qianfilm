@@ -30,14 +30,14 @@
  * 这样新拖出来的节点不选音色也能直接生成，不会卡在「请选择已配置的配音音色」。
  */
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed } from 'vue'
 import type { NodeProps } from '@vue-flow/core'
 import type { FlowNodeData } from '@/canvas3/adapter'
 import { fireNode } from '@/canvas3/adapter'
 import NodeSkeleton from './NodeSkeleton.vue'
 import PromptPanel from './PromptPanel.vue'
 import { mediaOf, useNum, useStr } from './nodeShared'
-import { speechVoices } from '@/config/studio'
+import { canvasSpeechModel, isSeedAudioModel, speechVoicesForModel } from '@/config/studio'
 import { voiceLabel, voiceGender } from '@/config/voices'
 import { t } from '@/i18n'
 
@@ -46,10 +46,18 @@ const props = defineProps<NodeProps<FlowNodeData>>()
 const prompt = useStr(props, 'prompt')
 const model = useStr(props, 'speechModel')
 const voiceId = useStr(props, 'voiceId')
+const voiceCharacter = useStr(props, 'voiceCharacter')
 const speed = useNum(props, 'speed', 1)
+const seedAudio = computed(() => isSeedAudioModel(model.value || canvasSpeechModel.value))
+const refs = computed(() => props.data.refs || [])
+function setRefs(next: unknown[]) {
+  props.data.refs = next as FlowNodeData['refs']
+  fireNode(props.data, props.id, 'dirty')
+}
 
-/** 音色列表：后端 /config 的 speechVoices（= 后台白名单 + 内置 44 音色的合并结果）。 */
-const voices = computed(() => speechVoices.value)
+const voices = computed(() => speechVoicesForModel(model.value || canvasSpeechModel.value)
+  .filter((id) => seedAudio.value || !/^(speaker|file):\/\//.test(id)))
+const displayedVoice = computed(() => voices.value.includes(voiceId.value) ? voiceId.value : '')
 
 /**
  * 按「男 / 女 / 童」分组，避免 40 来个音色在窄下拉里滚一长条。
@@ -82,7 +90,7 @@ const groups = computed(() => {
 })
 
 /** 当前选中的音色名（未选时显示后端会用的默认音色，让用户知道将听到谁的嗓子）。 */
-const voiceName = computed(() => (voiceId.value ? voiceLabel(voiceId.value) : t('默认音色')))
+const voiceName = computed(() => (displayedVoice.value ? voiceLabel(displayedVoice.value) : t('默认音色')))
 
 const src = computed(() => mediaOf(props, 'audio'))
 
@@ -112,36 +120,6 @@ const speedLabel = computed(() => SPEEDS.find(([v]) => Math.abs(v - speed.value)
 
 const generate = () => fireNode(props.data, props.id, 'run')
 
-/**
- * 试听：用浏览器自带 speechSynthesis 读一小段，不是真的调 TTS。
- *
- * 目的只是让用户「听个大概」判断男声女声、老年少年 —— 后端音色没法在
- * 客户端采样，真要精确试听得走一次付费 TTS，不适合放在下拉切换时触发。
- * 所以这里明确只做性别/年龄的粗略演示，且失败静默（很多环境没装中文语音）。
- */
-const previewing = ref(false)
-
-function previewVoice() {
-  const synth = window.speechSynthesis
-  if (!synth) return
-  synth.cancel()
-  const name = voiceName.value
-  const u = new SpeechSynthesisUtterance(`这是一段试听，当前音色是${name}`)
-  u.lang = 'zh-CN'
-  // 用音色名里的线索粗调音高，让不同音色听感上有点区分
-  const isFemale = /女|妹|姐|母|阿姨|奶奶|萌/.test(name)
-  const isChild = /童|学弟|学妹/.test(name)
-  const isElder = /长辈|老年|阿姨|奶奶|爷爷/.test(name)
-  u.pitch = isChild ? 1.4 : isFemale ? 1.15 : isElder ? 0.85 : 1
-  u.rate = speed.value
-  u.onstart = () => (previewing.value = true)
-  u.onend = () => (previewing.value = false)
-  u.onerror = () => (previewing.value = false)
-  synth.speak(u)
-}
-
-onBeforeUnmount(() => window.speechSynthesis?.cancel())
-
 /** 音频控件在底部，按波形区域时允许拖动节点。 */
 function onAudioPointerDown(event: PointerEvent) {
   const el = event.currentTarget as HTMLElement | null
@@ -160,9 +138,11 @@ function onAudioPointerDown(event: PointerEvent) {
           <div class="n3-aud-wave" aria-hidden="true">
             <i v-for="n in 22" :key="n" :style="{ height: `${18 + ((n * 37) % 62)}%` }" />
           </div>
-          <span>{{ failed && errorText ? errorText : t('生成后这里播放音频') }}</span>
+          <span>{{ running ? t('正在生成音频…') : t('生成后这里播放音频') }}</span>
         </div>
       </div>
+      <p v-if="failed && errorText" class="n3-aud-error" role="alert">{{ errorText }}</p>
+      <p v-else-if="running && src" class="n3-aud-status" role="status">{{ t('正在生成新音频…') }}</p>
     </div>
 
     <template #bottom>
@@ -171,32 +151,29 @@ function onAudioPointerDown(event: PointerEvent) {
         v-model:model="model"
         :node-id="props.id"
         kind="audio"
+        :pricing-feature="data.timelineDubbing ? 'canvas-timeline-dubbing' : 'speech'"
         optimize-kind="audio"
         :show-settings="true"
-        :settings-summary="`${voiceName} · ${speedLabel}`"
+        :settings-summary="voiceCharacter ? `${t('角色音色参考')} · ${voiceCharacter}` : `${voiceName} · ${speedLabel}`"
         :running="running"
+        :refs="refs"
+        @update:refs="setRefs"
         @generate="generate"
       >
         <template #settings>
           <section class="n3-aud-settings">
+            <label v-if="!data.timelineDubbing" class="n3-aud-role">
+              <span>{{ t('角色音色参考') }}</span>
+              <input v-model.trim="voiceCharacter" class="nodrag" maxlength="80" :placeholder="t('填写角色名；留空则用作配音')" />
+            </label>
             <label class="n3-aud-voice">
               <span>{{ t('音色') }}</span>
-              <select :value="voiceId" :title="voiceName" @change="voiceId = ($event.target as HTMLSelectElement).value">
-                <option v-if="!voiceId" value="">{{ t('默认音色') }}</option>
+              <select :value="displayedVoice" :title="voiceName" @change="voiceId = ($event.target as HTMLSelectElement).value">
+                <option value="">{{ t(seedAudio ? '不指定固定音色' : '默认音色') }}</option>
                 <optgroup v-for="g in groups" :key="g.key" :label="g.label">
                   <option v-for="v in g.items" :key="v.id" :value="v.id">{{ v.label }}</option>
                 </optgroup>
               </select>
-              <button
-                type="button"
-                class="n3-aud-try"
-                :class="{ 'is-on': previewing }"
-                :title="t('试听（系统语音粗听音色，不是最终合成效果）')"
-                :disabled="!voices.length"
-                @click.stop="previewVoice"
-              >
-                ♫
-              </button>
             </label>
             <label class="n3-aud-speed">
               <span>{{ t('语速') }}</span>
@@ -295,13 +272,17 @@ function onAudioPointerDown(event: PointerEvent) {
   flex: 0 0 74px;
 }
 
+.n3-aud-role {
+  flex: 1 0 100%;
+}
+
 .n3-aud-settings span {
   flex: none;
   color: var(--cn-dim);
   font-size: 10.5px;
 }
 
-.n3-aud-settings select {
+.n3-aud-settings :is(select, input) {
   flex: 1;
   min-width: 0;
   height: 20px;
@@ -312,8 +293,9 @@ function onAudioPointerDown(event: PointerEvent) {
   color: var(--cn-muted);
   font: inherit;
   font-size: 10.5px;
-  cursor: pointer;
 }
+
+.n3-aud-settings select { cursor: pointer; }
 
 /* 展开后的选项面板是**操作系统原生控件**，不吃 `background: transparent`。
    暗色主题下它的背景由 `color-scheme: dark` 决定（深色），所以这里绝不能再写
@@ -333,34 +315,7 @@ function onAudioPointerDown(event: PointerEvent) {
   font-weight: 600;
 }
 
-.n3-aud-try {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
-  color: var(--cn-muted);
-  font-size: 9px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.n3-aud-try:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cn-accent) 24%, transparent);
-  color: var(--cn-text);
-}
-
-.n3-aud-try.is-on {
-  background: color-mix(in srgb, var(--cn-ok) 26%, transparent);
-  color: var(--cn-ok);
-}
-
-.n3-aud-try:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
+.n3-aud-error, .n3-aud-status { margin: 0; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.n3-aud-error { color: #fa9292; }
+.n3-aud-status { color: var(--cn-muted); }
 </style>

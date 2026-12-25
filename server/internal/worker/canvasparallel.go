@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/canvas"
@@ -309,21 +308,7 @@ func (w *Worker) runCanvasParallel(ctx context.Context, job *model.Job, input, p
 					out.err = apperr.WithStatus(499, "任务已取消")
 					return
 				}
-				res, err := w.executeWithTrace(execCtx, job, cloneMap(projectSnapshot), sub, index)
-				for attempt := 1; attempt <= 2 && err != nil && retryableBatchErr(err) && execCtx.Err() == nil; attempt++ {
-					wait := time.Duration(attempt) * 3 * time.Second
-					log.Printf("worker: job %s 画布节点 %s 遇限流/网关错误，%s 后重试：%v",
-						job.ID, canvasNodeID(sub), wait, err)
-					select {
-					case <-time.After(wait):
-					case <-execCtx.Done():
-					}
-					if execCtx.Err() != nil {
-						break
-					}
-					res, err = w.executeWithTrace(execCtx, job, cloneMap(projectSnapshot), sub, index)
-				}
-				out.result, out.err = res, err
+				out.result, out.err = w.executeWithTrace(execCtx, job, projectSnapshot, sub, index)
 			}(index, sub, snapshot)
 		}
 		if started {

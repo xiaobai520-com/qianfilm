@@ -14,20 +14,6 @@ import (
 	"qianfilm/internal/worker"
 )
 
-// recognizeMainImage 读任务输入里的「按主图识别子图」开关。
-// JSON 反序列化得到 bool；字符串形态一并兼容（批次 target 有时是字符串传）。
-func recognizeMainImage(input map[string]any) bool {
-	switch v := input["recognizeFromMainImage"].(type) {
-	case bool:
-		return v
-	case string:
-		return v == "true" || v == "1"
-	case float64:
-		return v != 0
-	}
-	return false
-}
-
 // validateJob 对齐原 index.mjs 的 validateJob：入队前的前置校验。
 // 只迁移与数据/确认态相关的守卫；纯 provider 请求构造（imageRequest 等）
 // 由 worker 执行阶段完成，不在此重复。
@@ -40,6 +26,19 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 		return validateBatch(p, cfg, input)
 	case "canvas-node":
 		return validateCanvasNodes(p, cfg, input)
+	case domain.EpisodeMergeJob:
+		draft := p.EpisodeMerges[strOf(input["mergeId"])]
+		if p.Archived || p.CreationMode == "canvas" || draft == nil {
+			return apperr.NotFound("找不到可导出的合并草稿")
+		}
+		if input["mergeRevision"] != float64(draft.Revision) {
+			return apperr.Conflict("合并草稿已更新，请重新打开后再导出")
+		}
+		if input["recognizeTimelineSubtitles"] == true && !cfg.AsrReady() {
+			return apperr.Conflict(cfg.AsrHint())
+		}
+		_, err := canvas.ResolveRun(&domain.Project{Canvas: &draft.Board, Ratio: p.Ratio}, domain.EpisodeMergeTimelineID)
+		return err
 	case provider.DirectorImageJob:
 		if p.CreationMode != "canvas" || p.Archived || strOf(input["image"]) == "" {
 			return apperr.New("请在创作中的自由画布选择识图素材")
@@ -48,7 +47,7 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 			return err
 		}
 		return validateDirectorImageModel(cfg)
-	case provider.CanvasStructureJob, provider.CanvasPromptOptimizeJob:
+	case provider.CanvasStructureJob, provider.CanvasPromptOptimizeJob, provider.CanvasSubtitleTranslateJob:
 		if p.CreationMode != "canvas" || p.Archived {
 			return apperr.WithStatus(409, "请在创作中的自由画布使用此功能")
 		}
@@ -61,9 +60,25 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 		return cfg.AssertReady("text")
 	case provider.VoiceDesignJob:
 		if p.Archived || cfg.Mode != "live" {
-			return apperr.Conflict("AI 生成音色需要可编辑的角色以及已启用的文本和语音服务")
+			return apperr.Conflict("AI 生成音色需要可编辑的角色和已启用的语音服务")
 		}
-		if _, err := provider.VoiceDesignInput(projectToMap(p), strOf(input["assetId"])); err != nil {
+		project := projectToMap(p)
+		asset, err := provider.VoiceDesignCharacter(project, strOf(input["assetId"]))
+		if err != nil {
+			return err
+		}
+		if voice := provider.BoundRoleVoice(asset, cfg.SpeechModel); voice.ID != "" {
+			return cfg.ValidateBoundRoleVoice(voice)
+		}
+		if provider.IsSeedAudioModel(cfg.SpeechModel) {
+			if _, refs, err := provider.SeedAudioJobInputs(input); err != nil {
+				return err
+			} else if err := refs.Validate(""); err != nil {
+				return err
+			}
+			return cfg.AssertReady("speech")
+		}
+		if _, err := provider.VoiceDesignInput(project, input); err != nil {
 			return err
 		}
 		if err := cfg.AssertReady("text"); err != nil {
@@ -128,15 +143,26 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 		if kind == "video" {
 			shotID = worker.VideoShotID(input)
 		}
-		if _, err := shotOf(e, shotID); err != nil {
+		shot, err := shotOf(e, shotID)
+		if err != nil {
 			return err
 		}
 		if p.CreationMode != "canvas" && (!e.ScriptConfirmed || !e.AssetsConfirmed) {
 			return apperr.WithStatus(409, "请先确认剧本与资产")
 		}
 		if kind == "video" {
-			if err := cfg.AssertReady("video"); err != nil && cfg.Mode == "live" {
+			settings := provider.ShotVideoSettings(map[string]any{"videoModel": p.VideoModel},
+				map[string]any{"generation": e.Generation}, map[string]any{"generation": shot.Generation})
+			model, resolution := provider.ResolveVideoSelection(settings, cfg)
+			if err := cfg.CheckVideoPlatform(model); err != nil {
 				return err
+			}
+			if cfg.Mode == "live" {
+				selected := *cfg
+				selected.VideoModel, selected.VideoResolution = model, resolution
+				if err := selected.AssertReady("video"); err != nil {
+					return err
+				}
 			}
 		} else if cfg.Mode == "live" {
 			if err := cfg.AssertReady("image"); err != nil {
@@ -286,31 +312,6 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 		if _, hasReferenceMode := input["imageReferenceMode"]; hasReferenceMode {
 			return validateAssetReference(asset, cfg, input)
 		}
-		// 「AI 识别子图」：以主图为参考重画造型图。
-		//
-		// 前置条件必须在这里拦：没有主图时跑了也白跑 —— worker 侧会退回普通
-		// 资产生图（等于「什么都没变，但又扣了一次积分」），用户只会觉得按钮没用。
-		//
-		// 目标也必须是**子形象**：用户的原话是「主图不要动，第一张就是主图、主形象图」，
-		// 识别子图是"按新主图把子形象补出来"，不是"把主图再画一遍"。
-		// 不拦的话 initial / 空 appearanceId 会让写回落到 asset.image 上，
-		// 用户看到的就是「点了识别子图，主图被换了，我加的子形象还是空的」。
-		if recognizeMainImage(input) {
-			if asset.Kind != "character" {
-				return apperr.WithStatus(409, "只有角色资产可以识别子图")
-			}
-			if strings.TrimSpace(asset.Image) == "" && mainImageURL(asset) == "" {
-				return apperr.WithStatus(409, "请先上传或生成一张主图，AI 需要以主图为参考识别子图")
-			}
-			// 主形象本身：initial 或无 appearanceId。这两种一律拒绝。
-			//
-			// 「只有一套造型（就是 initial）且从没建过子形象」的用户点了按钮怎么办？
-			// 让他先新增子形象 —— 那是他要的结果（一张子形象图），
-			// 而不是花一次钱把主图重画一遍（他已经有主图了）。
-			if isMainLook(asset, strOf(input["appearanceId"])) {
-				return apperr.WithStatus(409, "请先新增或选中一个子形象（如「麻衣」），AI 识别子图只补子形象，不改主图")
-			}
-		}
 		if cfg.Mode == "live" {
 			if err := cfg.AssertReady("image"); err != nil {
 				return err
@@ -379,7 +380,17 @@ func validateJob(p *domain.Project, cfg *provider.Config, kind string, input map
 		}
 		// 按段重排：范围必须落在本集现存的镜头里，且连续。
 		// 不校验就只能等到执行期才发现这一段没了，任务白排一次。
-		if ids := stringIDsOf(input["segmentShotIds"]); len(ids) > 0 {
+		if input["segmentShotIds"] != nil {
+			ids := stringIDsOf(input["segmentShotIds"])
+			if kind != "shot-layout" || len(ids) == 0 {
+				return apperr.Conflict("未找到要重新识别的分段，请刷新后重试")
+			}
+			if cfg.Mode != "live" {
+				return apperr.Conflict("重新识别本段需要启用文字模型")
+			}
+			if err := cfg.AssertReady("text"); err != nil {
+				return err
+			}
 			pos := map[string]int{}
 			for i, s := range e.Shots {
 				pos[s.ID] = i
@@ -485,9 +496,6 @@ func validateBatch(p *domain.Project, cfg *provider.Config, input map[string]any
 			// appearanceId 必须透传：批量补子形象时每个 target 指向不同造型，
 			// 漏传会让校验放过不存在的造型，执行阶段才报错（积分已扣）。
 			"appearanceId": tm["appearanceId"],
-			// recognizeFromMainImage 同理：批量「按主图识别全部子图」时每个 target
-			// 都靠这个开关走主图参考分支，漏传会让子任务退回「拿子形象旧图重画」。
-			"recognizeFromMainImage": tm["recognizeFromMainImage"],
 		}
 		if err := validateJob(p, cfg, strOf(tm["kind"]), sub); err != nil {
 			return err
@@ -543,6 +551,7 @@ func validateCanvasNodes(p *domain.Project, cfg *provider.Config, input map[stri
 	if len(targets) > 200 {
 		return apperr.New("单次最多运行 200 个画布节点")
 	}
+	needText := false
 	// 节点还在不在：入队到执行之间用户可能刚删掉它。
 	//
 	// 这里只做「存在性」检查，不重跑 CheckRunnable —— 那一层在 expandCanvasTargets
@@ -575,9 +584,30 @@ func validateCanvasNodes(p *domain.Project, cfg *provider.Config, input map[stri
 				}
 			}
 			if spec.TaskKind == "image" {
-				model := orDefault(spec.Model, cfg.ImageModel)
-				if _, err := provider.ImageQualityFor(model).Resolve(spec.ImageQuality, spec.ImageSize); err != nil {
+				if spec.ImageUpscale {
+					if err := cfg.AssertCanvasUpscaleReady(); err != nil {
+						return err
+					}
+					continue
+				}
+				model := orDefault(strOf(tm[canvas.TargetModel]), cfg.ImageModel)
+				if _, err := cfg.ImageModelQuality(model).Resolve(spec.ImageQuality, spec.ImageSize); err != nil {
 					return err
+				}
+				selected := *cfg
+				selected.ImageModel = model
+				if spec.ImageReferenceRequired {
+					if selected.Mode != "live" || !selected.ImageSupportsReference() {
+						if spec.Operation == "image-edit" {
+							return apperr.Conflict("元素编辑需要支持参考图的图片模型，请检查后台默认模型")
+						}
+						return apperr.Conflict("多角度生成需要支持参考图的图片模型，请检查后台默认模型")
+					}
+				}
+				if selected.Mode == "live" {
+					if err := selected.AssertReady("image"); err != nil {
+						return err
+					}
 				}
 			}
 			if spec.TaskKind == "video" && cfg.Mode == "live" {
@@ -585,12 +615,34 @@ func validateCanvasNodes(p *domain.Project, cfg *provider.Config, input map[stri
 				if err := cfg.ValidateVideoSelection(model, resolution); err != nil {
 					return err
 				}
+				if spec.VideoMode == "frames" {
+					if err := cfg.ValidateCanvasVideoFrames(model); err != nil {
+						return err
+					}
+				}
+				refs, err := canvas.VideoAudioReferences(*p.Canvas, nodeID)
+				if err != nil {
+					return err
+				}
+				if err := cfg.ValidateCanvasAudioReferences(model, spec.VideoMode == "frames", len(refs)); err != nil {
+					return err
+				}
+				if len(refs) > 0 {
+					images, videos := canvas.VideoHasReferenceVisuals(*p.Canvas, nodeID)
+					if err := cfg.ValidateVideoAudioInputs(model, len(refs), images, videos); err != nil {
+						return err
+					}
+				}
 				duration := int(intValMap(tm[canvas.TargetDuration]))
 				if duration <= 0 {
 					duration = spec.Duration
 				}
-				if err := provider.ValidateVideoDuration(model, duration); err != nil {
-					return err
+				if seconds := canvas.VideoPromptDuration(spec.Prompt); seconds > 0 && seconds != float64(int(seconds)) {
+					return apperr.Conflict(fmt.Sprintf("提示词中的视频时长为 %g 秒，请改成整数秒。", seconds))
+				}
+				if err := cfg.ValidateVideoDuration(model, duration); err != nil {
+					min, max := cfg.VideoModelDurationBounds(model)
+					return apperr.Conflict(fmt.Sprintf("当前模型「%s」不支持 %d 秒（支持 %d–%d 秒）。请选择支持该时长的模型，或修改视频时长。", model, duration, min, max))
 				}
 			}
 		}
@@ -600,7 +652,6 @@ func validateCanvasNodes(p *domain.Project, cfg *provider.Config, input map[stri
 	if cfg.Mode != "live" {
 		return nil
 	}
-	needText, needImage, needVideo, needSpeech := false, false, false, false
 	for _, t := range targets {
 		tm, ok := t.(map[string]any)
 		if !ok {
@@ -609,26 +660,23 @@ func validateCanvasNodes(p *domain.Project, cfg *provider.Config, input map[stri
 		switch strOf(tm["kind"]) {
 		case "text":
 			needText = true
-		case "image":
-			needImage = true
 		case "video":
-			needVideo = true
+			model, resolution := provider.ResolveVideoSelection(tm, cfg)
+			selected := *cfg
+			selected.VideoModel, selected.VideoResolution = model, resolution
+			if err := selected.AssertReady("video"); err != nil {
+				return err
+			}
 		case "speech":
-			needSpeech = true
+			selected := *cfg
+			selected.SelectSpeechModel(strOf(tm[canvas.TargetModel]))
+			if err := selected.AssertReady("speech"); err != nil {
+				return err
+			}
 		}
 	}
-	for _, item := range []struct {
-		need bool
-		kind string
-	}{
-		{needText, "text"}, {needImage, "image"}, {needVideo, "video"}, {needSpeech, "speech"},
-	} {
-		if !item.need {
-			continue
-		}
-		if err := cfg.AssertReady(item.kind); err != nil {
-			return err
-		}
+	if needText {
+		return cfg.AssertReady("text")
 	}
 	return nil
 }
@@ -662,34 +710,6 @@ func appearanceExists(a *domain.Asset, lookID string) bool {
 	return appearanceByID(a, lookID) != nil
 }
 
-// mainImageURL 取资产的「主图地址」，兼容两种历史形态。
-//
-// 早期资产的顶层 image 是主图；后来引入造型概念后，主图被固化到第一套
-// 造型（initial）的 image 上，顶层 image 反而可能为空。
-// 只认顶层 image 会把「明明有主图」的资产判成没主图 —— 用户点
-// 「AI 识别子图」直接被 409 拦下，正是这次实测踩到的。
-func mainImageURL(a *domain.Asset) string {
-	if a == nil {
-		return ""
-	}
-	if strings.TrimSpace(a.Image) != "" {
-		return a.Image
-	}
-	for _, look := range a.Appearances {
-		if look.ID == "initial" || look.Image == "" {
-			continue
-		}
-		return look.Image
-	}
-	// 没有 initial 但有造型：第一套就是主形象
-	for _, look := range a.Appearances {
-		if strings.TrimSpace(look.Image) != "" {
-			return look.Image
-		}
-	}
-	return ""
-}
-
 // isMainLook 判断目标是不是「主形象」（用户眼里的第一张：主图）。
 // 两种情况都算主形象：
 //  1. 空 appearanceId —— 后端会投影到 activeAppearance，通常是主形象；
@@ -718,9 +738,6 @@ func validateAssetReference(asset *domain.Asset, cfg *provider.Config, input map
 	mode := strOf(input["imageReferenceMode"])
 	if mode != provider.AssetReferenceOnly && mode != provider.AssetReferenceWithPrompt {
 		return apperr.New("请选择有效的参考图模式")
-	}
-	if recognizeMainImage(input) {
-		return apperr.New("请选择一种图片生成方式")
 	}
 	if cfg.Mode != "live" || !cfg.ImageSupportsReference() {
 		return apperr.Conflict("当前图片模型不支持参考图生成")

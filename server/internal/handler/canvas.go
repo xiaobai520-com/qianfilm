@@ -130,7 +130,10 @@ func addCanvasItem(p *domain.Project, body map[string]any) (string, error) {
 			return "", err
 		}
 		duration := int(numOr(body["duration"], 5))
-		if duration < 1 || duration > 30 {
+		// 镜头时长是分镜计划值，不等于一次视频请求的时长；HappyWan 单次
+		// 可生成 45 秒，旧版写死 30 会把合法的 31–45 秒镜头拦在新建阶段。
+		// 真正能否生成由生成时的模型能力校验决定，这里只做 1–600 的兜底。
+		if duration < 1 || duration > 600 {
 			return "", apperr.New("镜头时长无效")
 		}
 		shot := domain.Shot{
@@ -281,13 +284,13 @@ func (h *CanvasHandler) ToShots(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			dur := math.Min(30, math.Max(1, numOr(data["duration"], 5)))
+			dur := math.Min(600, math.Max(1, numOr(data["duration"], 5)))
 			// 有视频就以视频真实时长为准（见 SetMedia 的注释）。
 			// 保留到毫秒：取整会把 5.088 秒截成 5.0，成片里每段都少几帧。
-			// 超过 30 秒的部分不取（镜头时长上限 30，多取会和素材长度校验打架）。
+			// 超过 600 秒的部分不取（单集目标时长上限 600；HappyWan 45 秒要能原样保留）。
 			if video != "" {
 				if d := h.probeVideoSeconds(video); d > 0.2 {
-					dur = math.Round(math.Min(d, 30)*1000) / 1000
+					dur = math.Round(math.Min(d, 600)*1000) / 1000
 				}
 			}
 			shot := domain.Shot{

@@ -1,3 +1,5 @@
+import { speechVoiceLabels } from './studio'
+
 /**
  * 配音音色清单（MiniMax 系统音色）。
  *
@@ -140,5 +142,5 @@ export function voiceGender(id: string): 'male' | 'female' | 'child' | '' {
 
 /** id → 中文名，未命中回落 id。 */
 export function voiceLabel(id: string): string {
-  return VOICE_NAMES[id] || id
+  return speechVoiceLabels.value[id] || VOICE_NAMES[id] || id
 }

@@ -32,6 +32,30 @@ export interface DirectorTransform {
   scale: [number, number, number];
 }
 
+export type DirectorLightType = "ambient" | "directional" | "point" | "spot";
+
+/**
+ * 场景自定义灯光。AI 识图会按参考图的光向、色温和明暗生成，
+ * 用户也可以在场景面板里增删和调强度。
+ */
+export interface DirectorSceneLight {
+  id: string;
+  type: DirectorLightType;
+  name?: string;
+  color: string;
+  intensity: number;
+  /** 场景局部坐标，和物件同一套坐标系（米）。ambient 忽略位置。 */
+  position: [number, number, number];
+  /** directional / spot 的照射点。 */
+  target?: [number, number, number];
+  /** point / spot 的有效距离，0 表示不衰减到 0。 */
+  distance?: number;
+  /** spot 的锥角（度）。 */
+  angle?: number;
+  /** spot 边缘羽化 0~1。 */
+  penumbra?: number;
+}
+
 export interface SceneSettings {
   scale: number;
   position: [number, number, number];
@@ -44,6 +68,14 @@ export interface SceneSettings {
   showGround: boolean;
   groundOpacity: number;
   groundHeight: number;
+  /** 基础环境光强度，默认 1.15。夜景可以调到 0.2~0.5。 */
+  ambientIntensity?: number;
+  /** 主方向光强度，默认 1.2。 */
+  sunIntensity?: number;
+  /** 色调映射曝光，默认 1。 */
+  exposure?: number;
+  /** 场景自定义灯光，最多 8 盏。 */
+  lights?: DirectorSceneLight[];
 }
 
 export interface CharacterRigState {

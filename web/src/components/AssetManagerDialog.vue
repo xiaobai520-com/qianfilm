@@ -17,11 +17,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getAssetVoiceHistory, getJob, patchLibraryAsset, suggestAssetProfile, uploadMedia, useAssetVoiceHistory } from '@/api/workspace'
 import type { QuoteResult } from '@/api/billing'
-import { mediaUrl } from '@/utils/media'
+import { mediaFallback, mediaUrl } from '@/utils/media'
 import { waitJob } from '@/composables/useJobEvents'
 import { toast } from '@/composables/toast'
 import {
-  speechVoices,
+  speechVoicesForModel,
+  speechModel,
+  speechModelReady,
+  storySpeechModels,
+  isSeedAudioModel,
+  seedAudioVoices,
   imageReferenceReady,
   liveMode,
   textReady,
@@ -29,8 +34,8 @@ import {
   voiceDesignEnabled,
 } from '@/config/studio'
 import { voiceLabel } from '@/config/voices'
-import type { Asset, AssetProfile, Appearance, VoiceHistoryEntry } from '@/types'
-import { BATCH_LIMIT } from '@/utils/shot-core'
+import type { Asset, AssetProfile, Appearance, ImageAnnotations as SceneAnnotations, VoiceHistoryEntry } from '@/types'
+import ImageAnnotations from './canvas3/ImageAnnotations.vue'
 import { t } from '@/i18n'
 
 const props = withDefaults(
@@ -73,6 +78,9 @@ const emit = defineEmits<{ (e: 'updated', asset: Asset): void }>()
 
 const isCharacter = computed(() => props.asset.kind === 'character')
 const isScene = computed(() => props.asset.kind === 'scene')
+const sceneImageEl = ref<HTMLImageElement>()
+const annotatingScene = ref(false)
+watch(() => [props.asset.id, props.asset.image], () => { annotatingScene.value = false })
 const isProp = computed(() => props.asset.kind === 'prop')
 const imageNoun = computed(() => (isCharacter.value ? '形象图' : isScene.value ? '场景图' : '道具图'))
 
@@ -106,15 +114,19 @@ async function doPatch(patch: Record<string, unknown>): Promise<Asset> {
  * Go 返回 voiceSample:null / speechVoice:null 时会省略字段；只做
  * Object.assign 会把弹窗打开时的旧 URL 留在原对象上，直到整页刷新才消失。
  */
-function apply(a: Asset) {
+function apply(a: Asset, sync = true) {
   const raw = a as unknown as Record<string, unknown>
   const target = props.asset as unknown as Record<string, unknown>
   Object.assign(target, raw)
-  for (const key of ['voiceSample', 'speechPreview', 'speechVoice', 'audio', 'audioName', 'visualDescription']) {
+  for (const key of ['voiceSample', 'speechPreview', 'speechVoice', 'seedAudioVoice', 'seedAudioPreview', 'audio', 'audioName', 'visualDescription', 'imageAnnotations']) {
     if (!Object.prototype.hasOwnProperty.call(raw, key)) delete target[key]
   }
   emit('updated', props.asset)
-  syncDrafts()
+  if (sync) syncDrafts()
+}
+
+function saveSceneAnnotations(value?: SceneAnnotations) {
+  void run('annotations', async () => apply(await doPatch({ imageAnnotations: value ?? null }), false))
 }
 
 // ---------- 生成中反馈 ----------
@@ -140,12 +152,14 @@ const gen = reactive({
 let genTimer: ReturnType<typeof setInterval> | null = null
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
 const pendingQuote = ref<QuoteResult>()
+const quotePanel = ref<HTMLElement | null>(null)
 let finishQuote: ((approved: boolean) => void) | undefined
 let disposed = false
 
 function confirmGenerationQuote(quote: QuoteResult): Promise<boolean> {
   if (disposed) return Promise.resolve(false)
   pendingQuote.value = quote
+  void nextTick(() => quotePanel.value?.scrollIntoView({ block: 'nearest' }))
   return new Promise((resolve) => { finishQuote = resolve })
 }
 
@@ -225,7 +239,7 @@ async function refreshAsset() {
  * 「点一下之后所有按钮都点不动，只能刷新页面」。宁可超时后放开按钮让用户重试，
  * 也不能把弹窗锁死。
  */
-async function followJob(raw: string | void | false, successMessage?: string) {
+async function followJob(raw: string | void | false, successMessage?: string, timeoutMs = 5 * 60 * 1000) {
   if (raw === false) {
     stopGen()
     return false
@@ -238,7 +252,6 @@ async function followJob(raw: string | void | false, successMessage?: string) {
     return true
   }
   // 生图实测 30~90 秒；给 5 分钟余量，超时就当作「已提交、后台继续跑」。
-  const TIMEOUT_MS = 5 * 60 * 1000
   let timedOut = false
   const result = await Promise.race([
     waitJob(
@@ -250,12 +263,14 @@ async function followJob(raw: string | void | false, successMessage?: string) {
         const state = await getJob(jobId)
         return { status: state.status, error: state.error }
       },
+      8_000,
+      timeoutMs + 1_000,
     ),
     new Promise<{ status: string; error?: string }>((resolve) => {
       setTimeout(() => {
         timedOut = true
         resolve({ status: 'completed' })
-      }, TIMEOUT_MS)
+      }, timeoutMs)
     }),
   ])
   if (timedOut) {
@@ -318,13 +333,6 @@ const looks = computed(() => appearances(props.asset))
 const currentLook = computed(() => activeAppearance(props.asset))
 /** 主形象：initial 优先，没有就是第一套（与后端 mainLookIDOf 同一口径）。主形象不可删。 */
 const mainLook = computed(() => looks.value.find((l) => l.id === 'initial') || looks.value[0])
-const subLooks = computed(() => looks.value.filter((l) => l.id !== mainLook.value?.id))
-
-/** 主图：顶层 image 恒等于主形象；老数据回落到第一张有图的造型。 */
-const mainImage = computed(() => {
-  if (props.asset.image) return props.asset.image
-  return looks.value.find((l) => l.id === 'initial')?.image || looks.value.find((l) => l.image)?.image || ''
-})
 
 /** 当前展示的图：角色看选中造型，场景/道具看顶层。 */
 const shownImage = computed(() => (isCharacter.value ? currentLook.value?.image || '' : props.asset.image || ''))
@@ -686,30 +694,6 @@ async function generateImage() {
   })
 }
 
-/** 改了主图之后：按主图把所有子形象重画一遍（主图不动）。 */
-async function recognizeAllLooks() {
-  if (!props.jobFn) return
-  // 有多少子形象就重画多少（原来 slice(0,40) 会静默截断）。
-  const targets = subLooks.value.slice(0, BATCH_LIMIT).map((l) => ({
-    kind: 'image',
-    assetId: props.asset.id,
-    appearanceId: l.id,
-    recognizeFromMainImage: true,
-  }))
-  await run(
-    'recognizeAll',
-    async () => {
-      startGen(`正在按主图重画 ${targets.length} 个子形象`)
-      try {
-        await followJob(await props.jobFn!('batch', { targets, parallel: true }, `已提交 ${targets.length} 个子形象的重画任务`,
-          confirmGenerationQuote))
-      } catch (err) {
-        failGen(err instanceof Error ? err.message : '提交重画任务失败')
-      }
-    },
-  )
-}
-
 /** 从图片历史里挑一张当当前形象图。 */
 async function useVersion(i: number) {
   await run('version', async () => apply(await doPatch({ selectImage: i })), '已设为当前形象图')
@@ -720,11 +704,83 @@ const versions = computed(() => props.asset.versions || [])
 // ---------- 音色 ----------
 
 const voiceDraft = ref('')
-const voiceOptions = computed(() => speechVoices.value.map((id) => ({ id, label: voiceLabel(id) })))
+const roleSpeechModel = ref('')
+const voiceDirection = ref('')
+watch(() => props.asset.id, () => {
+  roleSpeechModel.value = ''
+  voiceDirection.value = ''
+})
+const roleSpeechModels = computed(() => [...new Set([speechModel.value, ...storySpeechModels.value].filter(Boolean))])
+const selectedRoleSpeechModel = computed(() => roleSpeechModel.value ||
+  (props.asset.seedAudioVoice || props.asset.seedAudioPreview ? roleSpeechModels.value.find(isSeedAudioModel) : '') || speechModel.value)
+const voiceOptions = computed(() => speechVoicesForModel(selectedRoleSpeechModel.value)
+  .filter((id) => !/^(speaker|file):\/\//.test(id)).map((id) => ({ id, label: voiceLabel(id) })))
+const roleUsesSeedAudio = computed(() => isSeedAudioModel(selectedRoleSpeechModel.value))
+const boundRoleVoice = computed(() =>
+  String((roleUsesSeedAudio.value ? props.asset.seedAudioVoice : props.asset.speechVoice?.voiceId) || '').trim())
+const roleVoiceReady = computed(() => speechModelReady.value[selectedRoleSpeechModel.value] ?? voiceReady.value)
+type SeedReferenceKind = 'audio' | 'image' | 'video'
+const seedPrompt = ref('')
+const seedRefs = ref<Array<{ kind: SeedReferenceKind; url: string; name: string }>>([])
+const seedVideoAddress = ref('')
+const seedReferenceTypes = [
+  { kind: 'audio', label: '添加音频', accept: '.wav,.mp3' },
+  { kind: 'image', label: '添加图片', accept: 'image/png,image/jpeg,image/webp' },
+  { kind: 'video', label: '添加视频', accept: '.mp4' },
+] as const
+const seedAudioInputError = computed(() => {
+  const images = seedRefs.value.filter((ref) => ref.kind === 'image').length
+  const videos = seedRefs.value.filter((ref) => ref.kind === 'video').length
+  const audios = seedRefs.value.filter((ref) => ref.kind === 'audio').length + Number(!!props.asset.seedAudioVoice)
+  if (images > 1 || videos > 1 || audios > 6 || (images > 0 && videos + audios > 0)) {
+    return t('最多 6 段音频（含固定音色）和 1 段视频；图片最多 1 张，不能和音频或视频混用。')
+  }
+  return ''
+})
+
+async function uploadSeedReference(kind: SeedReferenceKind, event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || isRunning('seedReference')) return
+  await run('seedReference', async () => {
+    const { url } = await uploadMedia(kind, file)
+    seedRefs.value = [...seedRefs.value, { kind, url, name: file.name }]
+  })
+}
+
+function addSeedVideoAddress() {
+  try {
+    const url = new URL(seedVideoAddress.value.trim())
+    if (!['https:', 'http:', 'tos:'].includes(url.protocol) || !url.host || url.username || url.password) throw new Error()
+    seedRefs.value = [...seedRefs.value, { kind: 'video', url: url.toString(), name: t('参考视频地址') }]
+    seedVideoAddress.value = ''
+  } catch {
+    toast(t('请填写有效的 HTTP、HTTPS 或 TOS 视频地址'), true)
+  }
+}
+
+function voiceGenerationInputs() {
+  if (boundRoleVoice.value) return {}
+  if (!roleUsesSeedAudio.value) return { voiceDirection: voiceDirection.value.trim() }
+  return {
+    seedAudioPrompt: seedPrompt.value.trim(),
+    seedAudioRefs: Object.fromEntries(seedReferenceTypes.map(({ kind }) => [kind, seedRefs.value.filter((ref) => ref.kind === kind).map((ref) => ref.url)])),
+  }
+}
+const requestedRoleSpeech = computed(() => selectedRoleSpeechModel.value
+  ? { requestedModels: { speech: selectedRoleSpeechModel.value } } : {})
+
+async function saveSeedAudioVoice(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const id = select.value
+  await run('seedAudioVoice', async () => apply(await doPatch({ seedAudioVoice: id })), t('音色已保存'))
+  select.value = props.asset.seedAudioVoice || ''
+}
+
 const voicePickerOpen = ref(false)
 const voiceSearch = ref('')
 const pickedVoice = ref('')
-const audioEl = ref<HTMLAudioElement | null>(null)
 const voiceSampleEl = ref<HTMLAudioElement | null>(null)
 const soundBlockEl = ref<HTMLElement | null>(null)
 const generatedVoiceName = 'AI 生成音色样本'
@@ -732,42 +788,57 @@ const generatedVoiceName = 'AI 生成音色样本'
 const voiceSampleUrl = computed(() => {
   return props.asset.voiceSample?.url || (isCharacter.value ? props.asset.audio || '' : '')
 })
-const hasExplicitVoiceSample = computed(() => Boolean(props.asset.voiceSample?.url))
+const hasRoleAudio = computed(() => Boolean(voiceSampleUrl.value ||
+  (isCharacter.value && (props.asset.seedAudioPreview?.url || props.asset.speechPreview?.url))))
+const changingRoleAudio = computed(() => gen.active ||
+  ['voice', 'seedAudioVoice', 'voiceRollback', 'uploadVoice', 'clearVoice', 'segmentVoice', 'designVoice'].some(isRunning))
 /** 音色样本的原始文件名，给「参考音色」块显示，用户能确认传的是哪一段。 */
 const voiceSampleName = computed(() => {
   return props.asset.voiceSample?.name || (isCharacter.value ? props.asset.audioName || '' : '')
 })
-const speechPreview = computed(
-  () =>
-    props.asset.speechPreview as
-      | { url?: string; voiceId?: string; speed?: number; pitch?: number; style?: string; text?: string }
-      | null,
-)
-const previewUrl = computed(() => speechPreview.value?.url || '')
-/** 这段试听念的是哪句话（后端设计时用的固定 demo 句）。 */
-const previewText = computed(() => speechPreview.value?.text || '')
-/**
- * 已生成的样音是不是「当前这把嗓子」的。
- *
- * 只比 voiceId 是不够的：AI 按资料设计音色时，很多时候基底音色没换，
- * 改的是 pitch（音高）和语速 —— 用户点了试听仍旧听到设计之前那版，
- * 于是投诉「我在角色配音里面听不到我 AI 生成的音色」。
- * 三个参数任一不同都算过期，必须重新合成。
- */
-const previewStale = computed(() => {
-  const p = speechPreview.value
-  if (!p) return true
-  if ((p.voiceId || '') !== voiceDraft.value) return true
-  if (!p.voiceId) return false
-  const cur = savedVoice.value
-  const near = (a: unknown, b: unknown, d = 0.001) =>
-    Math.abs((Number(a) || 0) - (Number(b) || 0)) <= d
-  if (!near(p.pitch, cur?.pitch)) return true
-  // 老样音没有 speed 字段时按 1 处理；资产卡上也是 1 就算一致。
-  return !near(p.speed ?? 1, cur?.speed ?? 1)
-})
-const audioSrc = computed(() => mediaUrl(previewUrl.value || voiceSampleUrl.value))
+const displayedAudio = computed(() => {
+  const sample = { url: voiceSampleUrl.value, name: voiceSampleName.value, design: '' }
+  if (!isCharacter.value) return sample
 
+  const samplePath = mediaFallback(sample.url)
+  const generatedSample = sample.name === generatedVoiceName ||
+    samplePath === mediaFallback(props.asset.seedAudioPreview?.url) || samplePath === mediaFallback(props.asset.speechPreview?.url)
+  const selected = roleUsesSeedAudio.value ? props.asset.seedAudioPreview : props.asset.speechPreview
+  const matchesVoice = (selected?.voiceId || '') === boundRoleVoice.value &&
+    (roleUsesSeedAudio.value || (
+      (selected?.speed || 1) === (savedVoice.value?.speed || 1) &&
+      (selected?.pitch || 0) === (savedVoice.value?.pitch || 0)
+    ))
+  const matchesResult = selected?.url && matchesVoice && (!selected.model || selected.model === selectedRoleSpeechModel.value)
+  if (matchesResult && (boundRoleVoice.value || !sample.url || generatedSample)) {
+    return {
+      url: selected.url,
+      name: t('当前模型生成的音频'),
+      design: roleUsesSeedAudio.value ? props.asset.seedAudioPreview?.design || '' : voiceSetting.value,
+    }
+  }
+  if (sample.url && !generatedSample) return sample
+
+  const legacySample = !roleUsesSeedAudio.value && !props.asset.seedAudioPreview && !props.asset.speechPreview
+  return generatedSample && !legacySample ? { url: '', name: '', design: '' } : sample
+})
+const seedSegmentAudio = computed(() => {
+  const result = props.asset.seedAudioPreview
+  return isCharacter.value && roleUsesSeedAudio.value && result?.url === displayedAudio.value.url ? result?.url || '' : ''
+})
+const seedSegmentAudioBound = computed(() => !!seedSegmentAudio.value && (
+  props.asset.voiceSample?.url === seedSegmentAudio.value ||
+  (!!props.asset.seedAudioVoice && props.asset.seedAudioVoice === props.asset.seedAudioPreview?.voiceId &&
+    (!props.asset.voiceSample?.url || props.asset.voiceSample.name === generatedVoiceName))
+))
+
+async function bindSeedSegmentAudio() {
+  const url = seedSegmentAudio.value
+  if (!url || changingRoleAudio.value || seedSegmentAudioBound.value) return
+  await run('segmentVoice', async () => {
+    apply(await doPatch({ voiceSample: { url, name: 'Seed-Audio 分段音色' } }))
+  }, t('已绑定为分段音色'))
+}
 const filteredVoices = computed(() => {
   const q = voiceSearch.value.trim().toLowerCase()
   if (!q) return voiceOptions.value
@@ -786,41 +857,21 @@ type SpeechVoice = {
 
 const savedVoice = computed(() => (props.asset.speechVoice as SpeechVoice | null) || null)
 
-/**
- * 保存音色。
- *
- * 手动换成另一个基底音色时，要**清掉** pitch/style/reason：
- * 它们是上一个嗓子（AI 按人物资料设计出来的）的塑形参数，套到新音色上
- * 会变成「明明选了温柔女孩，听着却像低音炮」。语速保留 —— 那是用户偏好。
- * 同一个音色只改语速时，整套参数原样留着。
- */
+/** 手选预设时使用原音色，不继承之前按描述设计的音调和语速。 */
 async function saveVoice(voiceId: string) {
-  const cur = savedVoice.value
-  const sameVoice = !!cur && cur.voiceId === voiceId
-  const next: SpeechVoice | null = voiceId
-    ? sameVoice
-      ? { ...cur, voiceId, speed: Number(cur.speed) || 1 }
-      : { voiceId, speed: Number(cur?.speed) || 1 }
-    : null
+  const next: SpeechVoice | null = voiceId ? { voiceId, speed: 1 } : null
+  let saved = false
   await run(
     'voice',
     async () => {
       apply(await doPatch({ speechVoice: next }))
-      voiceDirty.value = false
+      saved = true
     },
     voiceId ? '音色已保存' : '已解除音色绑定',
   )
+  voiceDraft.value = savedVoice.value?.voiceId || ''
+  return saved
 }
-
-/**
- * 用户改过音色、但还没落库。
- *
- * 原来 audition() 是拿 props.asset.speechVoice.voiceId 跟下拉框比对来决定
- * 要不要先保存 —— 但 PATCH 回来之后 props 是下一帧才更新的，AI 设计完
- * 紧接着试听会误判成「用户换过音色」，于是再存一次，而那一版 saveVoice
- * 看到 voiceId 变了就会把刚设计出来的 pitch/style 清掉。用一个显式标记最稳。
- */
-const voiceDirty = ref(false)
 
 // ---------- 音色历史 ----------
 const voiceHistoryList = ref<VoiceHistoryEntry[]>([])
@@ -859,70 +910,37 @@ const voiceStyle = computed(() => String(savedVoice.value?.style || ''))
 const voiceReason = computed(() => String(savedVoice.value?.reason || ''))
 /** AI 写出的声音设定原文（「沙哑、气声重的中年男声，语速慢」这种）。 */
 const voiceSetting = computed(() => String(savedVoice.value?.voice || ''))
-const canGenerateVoice = computed(() => Boolean(props.jobFn && liveMode.value && textReady.value && voiceReady.value))
+const canGenerateVoice = computed(() => Boolean(props.jobFn && liveMode.value && roleVoiceReady.value &&
+  (boundRoleVoice.value || roleUsesSeedAudio.value || textReady.value)))
+const voiceGenerationHint = computed(() => t(roleUsesSeedAudio.value
+  ? 'Seed-Audio 尚未就绪，请检查后台模型配置'
+  : boundRoleVoice.value ? '语音服务尚未就绪，请检查后台模型配置' : 'AI 生成音色需要启用文本和语音服务'))
 
 async function designVoice() {
-  if (!props.jobFn || !canGenerateVoice.value || gen.active || isRunning('uploadVoice') || isRunning('clearVoice')) return
-  if (editingProfile.value) return toast('请先保存人物简介和资料，再生成音色', true)
+  if (!props.jobFn || !canGenerateVoice.value || changingRoleAudio.value) return
+  const useBoundVoice = Boolean(boundRoleVoice.value)
+  if (!useBoundVoice && editingProfile.value) return toast('请先保存人物简介和资料，再生成音色', true)
+  if (!useBoundVoice && roleUsesSeedAudio.value && seedAudioInputError.value) return toast(seedAudioInputError.value, true)
   const jobFn = props.jobFn
+  voiceGenerationError.value = ''
   await run('designVoice', async () => {
-    startGen(t('正在按角色资料生成音色'))
+    startGen(t(useBoundVoice ? '正在使用所选音色生成样音' : roleUsesSeedAudio.value ? '正在生成角色音频' : '正在按角色资料生成音色'))
     try {
-      const job = await jobFn('voice-design', { assetId: props.asset.id }, t('AI 音色任务已提交'), confirmGenerationQuote)
-      if (!(await followJob(job, t('角色音色已生成')))) return
-      voiceDirty.value = false
+      const job = await jobFn('voice-design', { assetId: props.asset.id, ...requestedRoleSpeech.value, ...voiceGenerationInputs() }, t('音频任务已提交'), confirmGenerationQuote)
+      if (!(await followJob(job, t('角色音频已生成'), roleUsesSeedAudio.value ? 13 * 60 * 1000 : undefined))) return
       await nextTick()
       await voiceSampleEl.value?.play().catch(() => {})
     } catch (err) {
-      failGen(err instanceof Error ? err.message : t('音色生成失败'))
+      voiceGenerationError.value = err instanceof Error ? err.message : t('音色生成失败')
+      failGen(voiceGenerationError.value)
     }
   })
 }
 
+const voiceGenerationError = ref('')
+
 function onVoiceChange() {
-  voiceDirty.value = true
   void saveVoice(voiceDraft.value)
-}
-
-/** 真正让后端合成一句样音并播放（音色必须已经落库，后端据此取参数）。返回是否拿到了新样音。 */
-async function generatePreview(): Promise<boolean> {
-  if (!props.jobFn) {
-    toast('当前环境不支持生成试听', true)
-    return false
-  }
-  const jobId = await props.jobFn(
-    'speech',
-    { preview: true, assetId: props.asset.id, speechText: '你好，很高兴与你一起开始这个故事。' },
-    '试听生成中，完成后自动播放',
-  )
-  // 资产中心只「入队即返回」，不拿着 jobId 等终态的话，speechPreview 还是
-  // 上一版样音（甚至根本没有），下面 play() 要么放旧声音、要么静默失败，
-  // 用户看到的就是「换了音色点试听，一直生成不出来」。
-  // 项目工作台的 jobFn 会等到终态并合并资产，返回空，这里直接跳过。
-  if (jobId) await followJob(jobId)
-  await nextTick()
-  // 样音没换新（任务没入队 / 失败 / 还没回来）就别播旧声音冒充当次试听。
-  const fresh = Boolean(previewUrl.value) && !previewStale.value
-  if (!fresh) return false
-  try {
-    await audioEl.value?.play()
-  } catch {
-    // 浏览器拦截自动播放时静默：样音已经在下面，用户点一下就能听。
-  }
-  return true
-}
-
-/** 试听：当前音色已经生成过样音就直接放，没有（或换了音色）就让后端生成一句。 */
-async function audition() {
-  if (!voiceDraft.value) return toast('请先选择音色', true)
-  if (previewUrl.value && !previewStale.value) {
-    await audioEl.value?.play()
-    return
-  }
-  await run('audition', async () => {
-    if (voiceDirty.value) await saveVoice(voiceDraft.value)
-    await generatePreview()
-  })
 }
 
 function openVoicePicker() {
@@ -934,37 +952,31 @@ function openVoicePicker() {
 
 async function confirmVoice() {
   if (!pickedVoice.value) return toast('请选择一个音色', true)
-  voiceDraft.value = pickedVoice.value
-  await saveVoice(pickedVoice.value)
-  voicePickerOpen.value = false
+  if (await saveVoice(pickedVoice.value)) voicePickerOpen.value = false
 }
 
-/** 音色库里的「试听」= 切换成这个音色并生成一句样音（要保存才能试听，见后端 resolveSpeechVoiceInput）。 */
-async function auditionVoice(id: string) {
-  voiceDraft.value = id
-  if ((props.asset.speechVoice as { voiceId?: string } | null)?.voiceId !== id) await saveVoice(id)
-  await audition()
-}
 
 async function onVoicePicked(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
+  if (!file || changingRoleAudio.value) return
+  const replacement = hasRoleAudio.value
   await run(
     'uploadVoice',
     async () => {
       const upload = await uploadMedia('audio', file)
       apply(await doPatch({ voiceSample: { url: upload.url, name: file.name.slice(0, 120) } }))
     },
-    t('已绑定参考声音'),
+    t(replacement ? '音频已替换，分段将引用新音频' : '已绑定参考声音'),
   )
 }
 
 async function clearVoiceSample() {
+  if (changingRoleAudio.value || !hasRoleAudio.value) return
   await run('clearVoice', async () => {
     apply(await doPatch({ voiceSample: null }))
-  }, t('已移除声音样本'))
+  }, t('音频已移除'))
 }
 
 // ---------- 状态摘要 ----------
@@ -1013,22 +1025,10 @@ onMounted(() => {
     <aside class="ae-visual">
       <header class="ae-head">
         <h3>{{ isCharacter ? '形象选择' : isScene ? '场景图' : '道具图' }}</h3>
-        <div class="ae-head-tools">
-          <button
-            v-if="isCharacter && jobFn && mainImage && subLooks.length"
-            class="ae-link"
-            type="button"
-            :disabled="isRunning('recognizeAll') || gen.active"
-            :title="`以主图为参考，把 ${subLooks.length} 个子形象各重画一张，主图不动`"
-            @click="recognizeAllLooks"
-          >
-            按主图重画子形象
-          </button>
-        </div>
       </header>
 
       <!-- 生成中横幅：左栏顶部常驻，用户在哪一栏都看得到 -->
-      <div v-if="pendingQuote" class="ae-gen" role="group" aria-label="确认生成费用">
+       <div v-if="pendingQuote" ref="quotePanel" class="ae-gen" role="group" aria-label="确认生成费用">
         <div class="ae-gen-body">
           <strong>本次生成扣除 {{ pendingQuote.total }} Bonnie 积分</strong>
           <small v-if="insufficientCredits">可用积分不足</small>
@@ -1128,17 +1128,26 @@ onMounted(() => {
           <!-- 场景/道具只有一个主体，点图就是看大图（角色那边的缩略图点下去是「选形象」，语义不同） -->
           <div
             class="ae-look-frame"
-            :data-preview-image="asset.image ? mediaUrl(asset.image) : undefined"
+            :class="{ 'is-scene-frame': isScene && asset.image }"
+            :data-preview-image="asset.image && !annotatingScene ? mediaUrl(asset.image) : undefined"
             :data-preview-title="asset.name"
           >
-            <img v-if="asset.image" :src="mediaUrl(asset.image)" :alt="asset.name" />
+            <img v-if="asset.image" ref="sceneImageEl" :src="mediaUrl(asset.image)" :alt="asset.name" />
             <span v-else class="ae-look-empty">{{ isScene ? '暂无场景图' : '暂无道具图' }}</span>
+            <ImageAnnotations v-if="isScene && asset.image" :model-value="asset.imageAnnotations" :src="mediaUrl(asset.image)"
+              :image="sceneImageEl" :active="annotatingScene && !gen.active" :hidden="gen.active" :saving="isRunning('annotations')"
+              inline-name
+              @update:model-value="saveSceneAnnotations" />
             <div v-if="gen.active" class="ae-cover">
               <span class="ae-spin" aria-hidden="true" />
               <span class="ae-cover-text">{{ gen.progress < 0 ? '生成中' : `${gen.progress}%` }}</span>
             </div>
           </div>
           <span class="ae-look-name">{{ asset.name }}</span>
+          <button v-if="isScene && asset.image" type="button" class="btn small" :aria-pressed="annotatingScene"
+            :disabled="gen.active || isRunning('annotations')" @click="annotatingScene = !annotatingScene">
+            {{ t(annotatingScene ? '完成标注' : '标注') }}
+          </button>
         </div>
       </div>
 
@@ -1150,10 +1159,6 @@ onMounted(() => {
           <button class="btn small" type="button" @click="showCreate = false">取消</button>
         </div>
       </form>
-
-      <p v-if="isCharacter && subLooks.length && mainImage && jobFn" class="ae-hint">
-        子形象按主图定长相，只换这套形象的服装与配饰；主图不会被改动。
-      </p>
 
       <!-- 图片历史 -->
       <details v-if="versions.length" class="ae-history">
@@ -1422,77 +1427,121 @@ onMounted(() => {
         <header class="ae-block-head">
           <h3>{{ t(isCharacter ? '角色音色' : isScene ? '场景环境声' : '道具音效') }}</h3>
         </header>
-        <div class="ae-voice-row">
+        <div v-if="isCharacter" class="ae-voice-fields">
+          <div v-if="roleSpeechModels.length" class="ae-voice-field">
+            <label for="ae-role-speech-model">{{ t('生成模型') }}</label>
+            <select id="ae-role-speech-model" :value="selectedRoleSpeechModel" :disabled="gen.active || isRunning('voice') || isRunning('seedAudioVoice')"
+              @change="roleSpeechModel = ($event.target as HTMLSelectElement).value">
+              <option v-for="id in roleSpeechModels" :key="id" :value="id">{{ id }}</option>
+            </select>
+          </div>
+          <div class="ae-voice-field">
+            <label for="ae-role-speaker">{{ t(roleUsesSeedAudio ? '参考音色' : '配音音色') }}</label>
+            <div class="ae-voice-row">
+              <template v-if="roleUsesSeedAudio">
+                <select id="ae-role-speaker" :value="asset.seedAudioVoice || ''"
+                  :disabled="gen.active || isRunning('seedAudioVoice')" @change="saveSeedAudioVoice">
+                  <option value="">{{ t('自动生成 / 使用已上传样音') }}</option>
+                  <option v-for="id in seedAudioVoices" :key="id" :value="id">{{ voiceLabel(id) }}</option>
+                </select>
+              </template>
+              <template v-else>
+                <select id="ae-role-speaker" v-model="voiceDraft" :disabled="gen.active || isRunning('voice')" @change="onVoiceChange">
+                  <option value="">{{ t('未绑定音色') }}</option>
+                  <option v-for="v in voiceOptions" :key="v.id" :value="v.id">{{ v.label }}</option>
+                </select>
+              </template>
+            </div>
+          </div>
+        </div>
+        <p v-if="isCharacter && boundRoleVoice" class="ae-hint">
+          {{ t('生成时使用所选音色「{0}」。取消绑定后可按文字描述生成。', voiceLabel(boundRoleVoice)) }}
+        </p>
+        <div v-else-if="isCharacter && roleUsesSeedAudio" class="ae-seed-inputs">
+          <label class="ae-voice-field">
+            <span>{{ t('生成提示词') }}</span>
+            <textarea v-model="seedPrompt" class="ae-textarea" rows="3" maxlength="10000" :disabled="gen.active"
+              :placeholder="t('描述对白、配乐、环境声或音效；留空则按角色资料生成样音')" />
+          </label>
+          <div class="ae-actions">
+            <label v-for="type in seedReferenceTypes" :key="type.kind" class="btn small ae-upload-reference" :class="{ 'is-disabled': gen.active || isRunning('seedReference') }">
+              {{ t(type.label) }}
+              <input type="file" :accept="type.accept" :disabled="gen.active || isRunning('seedReference')" @change="uploadSeedReference(type.kind, $event)" />
+            </label>
+          </div>
+          <div class="ae-voice-row">
+            <input v-model="seedVideoAddress" class="ae-reference-address" type="text" :aria-label="t('参考视频地址')" :placeholder="t('可填写公网或 TOS 视频地址')" />
+            <button class="btn small" type="button" :disabled="gen.active || !seedVideoAddress.trim()" @click="addSeedVideoAddress">{{ t('添加地址') }}</button>
+          </div>
+          <div v-for="(reference, index) in seedRefs" :key="`${reference.url}:${index}`" class="ae-seed-reference-row">
+            <span>{{ reference.kind === 'audio' ? `@音频${seedRefs.slice(0, index + 1).filter((item) => item.kind === 'audio').length}` : t(reference.kind === 'image' ? '图片' : '视频') }} · {{ reference.name }}</span>
+            <button class="btn small" type="button" :disabled="gen.active" @click="seedRefs = seedRefs.filter((_, i) => i !== index)">{{ t('移除') }}</button>
+          </div>
+          <p v-if="seedAudioInputError" class="ae-warn">{{ seedAudioInputError }}</p>
+          <p v-else class="ae-hint">{{ t('支持纯文本、音频、图片、视频和音视频参考。图片不能与音频（含音色）或视频混用。') }}</p>
+        </div>
+        <div v-else-if="isCharacter" class="ae-seed-inputs">
+          <label class="ae-voice-field">
+            <span>{{ t('本次音色要求') }}</span>
+            <textarea v-model="voiceDirection" class="ae-textarea" rows="2" maxlength="1500" :disabled="gen.active"
+              :placeholder="t('例如：20岁女生，声音粗糙，豪爽。留空则按角色资料设计。')" />
+          </label>
+        </div>
+        <div class="ae-actions ae-voice-actions">
           <button
             v-if="isCharacter"
             class="btn small primary"
             type="button"
-            :disabled="!canGenerateVoice || gen.active || isRunning('designVoice') || isRunning('uploadVoice') || isRunning('clearVoice')"
-            :title="canGenerateVoice ? undefined : t('AI 生成音色需要启用文本和语音服务')"
+            :disabled="!canGenerateVoice || changingRoleAudio || (!boundRoleVoice && roleUsesSeedAudio && (isRunning('seedReference') || !!seedAudioInputError))"
+            :title="canGenerateVoice ? undefined : voiceGenerationHint"
             @click="designVoice"
-          >{{ isRunning('designVoice') ? t('生成音色中…') : t('AI 生成音色') }}</button>
-          <button class="btn small" type="button" :disabled="isRunning('uploadVoice') || isRunning('designVoice')" @click="voiceInput?.click()">
-            {{ isRunning('uploadVoice') ? t('上传中…') : (voiceSampleUrl ? t('替换声音') : t('上传参考声音')) }}
+          >{{ isRunning('designVoice') ? t('生成音色中…') : t(boundRoleVoice ? '按所选音色生成' : roleUsesSeedAudio ? '生成角色音频' : 'AI 生成音色') }}</button>
+          <button class="btn small" type="button" :disabled="changingRoleAudio" @click="voiceInput?.click()">
+            {{ isRunning('uploadVoice') ? t('上传中…') : t(hasRoleAudio ? '替换音频' : '上传参考声音') }}
           </button>
           <button
-            v-if="hasExplicitVoiceSample"
+            v-if="hasRoleAudio"
             class="btn small ghost"
             type="button"
-            :disabled="isRunning('clearVoice') || isRunning('designVoice')"
+            :disabled="changingRoleAudio"
             @click="clearVoiceSample"
           >
-            移除
+            {{ t('移除音频') }}
           </button>
+          <button v-if="isCharacter && !roleUsesSeedAudio" class="btn small" type="button" :disabled="gen.active" @click="openVoicePicker">▤ {{ t('从音色库选择') }}</button>
         </div>
 
-        <p v-if="isCharacter && !canGenerateVoice" class="ae-hint">{{ t('AI 生成音色需要启用文本和语音服务') }}</p>
-        <audio v-if="voiceSampleUrl" ref="voiceSampleEl" class="ae-audio" controls preload="metadata" :src="mediaUrl(voiceSampleUrl)" />
-        <p v-if="voiceSampleName" class="ae-hint">{{ voiceSampleName }}</p>
-        <p v-if="voiceSampleName === generatedVoiceName && voiceSetting" class="ae-voice-design">{{ voiceSetting }}</p>
+        <p v-if="isCharacter && !canGenerateVoice" class="ae-hint">{{ voiceGenerationHint }}</p>
+        <p v-if="isCharacter && voiceGenerationError" class="ae-warn" role="alert">{{ voiceGenerationError }}</p>
+        <audio v-if="displayedAudio.url" :key="`${selectedRoleSpeechModel}:${displayedAudio.url}`" ref="voiceSampleEl"
+          class="ae-audio" controls preload="metadata" :src="mediaUrl(displayedAudio.url)" />
+        <p v-if="displayedAudio.name" class="ae-hint">{{ displayedAudio.name }}</p>
+        <p v-if="displayedAudio.design" class="ae-voice-design">{{ displayedAudio.design }}</p>
+        <div v-if="seedSegmentAudio" class="ae-actions">
+          <span v-if="seedSegmentAudioBound" class="ae-hint">{{ t('已用作分段音色') }}</span>
+          <button v-else type="button" class="btn small" :disabled="changingRoleAudio" @click="bindSeedSegmentAudio">
+            {{ t('用作分段音色') }}
+          </button>
+        </div>
+        <p v-else-if="isCharacter && roleUsesSeedAudio && asset.seedAudioVoice && !displayedAudio.url" class="ae-hint">
+          {{ t('已选 Seed-Audio 音色；需要先生成一段角色声音，分段视频才能引用音频文件。') }}
+        </p>
       </article>
 
       <!-- 音色：自定义音色整套入口。
            2026-11-20 用户要求「把自定义音色都先去掉，就用视频模型自己的声音，不要合成声音」，
            所以整块只在 voiceDesignEnabled 为真时出现；关掉时下面那个只读说明块顶上。 -->
-      <article v-if="isCharacter && voiceDesignEnabled" class="ae-block">
+      <article v-if="isCharacter && !roleUsesSeedAudio && voiceDesignEnabled" class="ae-block">
         <header class="ae-block-head">
           <h3>当前音色</h3>
         </header>
 
-        <div class="ae-voice-row">
-          <select v-model="voiceDraft" :disabled="isRunning('voice')" @change="onVoiceChange">
-            <option value="">视频模型自行配音</option>
-            <option v-for="v in voiceOptions" :key="v.id" :value="v.id">{{ v.label }}</option>
-          </select>
-          <button
-            class="btn small"
-            type="button"
-            :disabled="!voiceDraft || !voiceReady || isRunning('audition')"
-            :title="voiceReady ? '播放已有样音，没有就生成一句' : '语音模型未配置'"
-            @click="audition"
-          >
-            ♫ 试听
-          </button>
-        </div>
-
-        <audio v-if="audioSrc" ref="audioEl" class="ae-audio" controls preload="none" :src="audioSrc" />
-
-        <!-- 试听要念哪句话，明确写出来。
-             这是 Tago 的设计：用户点播放之前就知道会听到什么内容，
-             不会误以为「它要念我的台词」。 -->
-        <p v-if="previewUrl && previewText" class="ae-hint">试听内容：{{ previewText }}</p>
-
-        <!-- 样音过期要说出来：AI 设计音色后，播放器里挂着的还是旧音频，
-             不提示的话用户会以为「AI 生成的音色根本没生效」。 -->
-        <p v-if="previewUrl && previewStale" class="ae-warn">
-          这段样音还是上一次音色合成的（当前：{{ voiceLabel(voiceDraft) || '未选' }}）。点「♫ 试听」会按现在的音色重新生成。
-        </p>
 
         <p v-if="!voiceDraft" class="ae-hint">
           当前未绑定声音，视频模型会自行为角色配音。
           如需指定声音，可从音色库选择。
         </p>
-        <p v-else class="ae-hint">角色台词与试听都用这个声音合成；口音在配音工作台里调。</p>
+        <p v-else class="ae-hint">角色台词使用这个音色合成。</p>
         <!-- 口音统一交给视频模型自带：这是当前生成链路的实际行为，必须写清楚，
              否则用户会在配音工作台里翻半天找不到「口音」开关。 -->
         <p v-if="!voiceDesignEnabled" class="ae-hint">
@@ -1524,28 +1573,12 @@ onMounted(() => {
             ✕ 移除声音绑定
           </button>
           <button
-            v-if="voiceReady"
-            class="btn small primary"
-            type="button"
-            :disabled="!voiceDraft || isRunning('audition')"
-            @click="audition"
-          >
-            ◈ 生成试听
-          </button>
-          <button class="btn small" type="button" :disabled="isRunning('uploadVoice')" @click="voiceInput?.click()">
-            ⤒ 上传音色
-          </button>
-          <button class="btn small" type="button" @click="openVoicePicker">▤ 从音色库选择</button>
-          <button
             class="btn small"
             type="button"
             :disabled="voiceHistoryLoading"
             @click="loadVoiceHistory"
           >
             {{ voiceHistoryLoaded ? '↺ 刷新历史' : '⟳ 音色历史' }}
-          </button>
-          <button v-if="hasExplicitVoiceSample" class="ae-link danger" type="button" :disabled="isRunning('clearVoice')" @click="clearVoiceSample">
-            移除样本
           </button>
         </div>
 
@@ -1603,12 +1636,12 @@ onMounted(() => {
 
     <!-- 音色库：浮在弹窗内的选择面板（不再借用全局 dialog，避免把资产弹窗顶掉）。
          音色入口收起时整个浮层也不挂载 —— 否则残留的 openVoicePicker 调用会露出半屏面板。 -->
-    <div v-if="voicePickerOpen && voiceDesignEnabled" class="ae-picker-mask" @click.self="voicePickerOpen = false">
+    <div v-if="voicePickerOpen && !roleUsesSeedAudio" class="ae-picker-mask" @click.self="voicePickerOpen = false">
       <section class="ae-picker">
         <header class="ae-picker-head">
           <div>
             <h3>从音色库选择</h3>
-            <p>{{ asset.name }}</p>
+            <p>{{ asset.name }} · <a href="https://platform.minimax.cn/docs/faq/system-voice-id" target="_blank" rel="noopener noreferrer">MiniMax 官方系统音色表</a></p>
           </div>
           <button class="icon-btn" type="button" aria-label="关闭" @click="voicePickerOpen = false">×</button>
         </header>
@@ -1629,14 +1662,6 @@ onMounted(() => {
               <strong>{{ v.label }}</strong>
             </div>
             <small>{{ v.id }}</small>
-            <button
-              class="ae-link"
-              type="button"
-              :disabled="!voiceReady || isRunning('audition') || isRunning('voice')"
-              @click.stop="auditionVoice(v.id)"
-            >
-              ▶ 试听
-            </button>
           </article>
           <p v-if="!filteredVoices.length" class="ae-empty">没有匹配的音色</p>
         </div>
@@ -1713,9 +1738,9 @@ onMounted(() => {
 .ae-link:hover:not(:disabled) {
   color: var(--ae-accent);
 }
-.ae-link.danger:hover:not(:disabled) {
-  color: #ff8a8a;
-}
+.ae-link.danger { color: #b52d36; }
+:global(html:not([data-theme='light']) .asset-editor .ae-link.danger) { color: #ff9da3; }
+:global(html:not([data-theme='light']) .asset-editor .ae-link.danger:hover:not(:disabled)) { color: #ffd0d3; }
 .ae-link:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -1846,6 +1871,17 @@ onMounted(() => {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.ae-look-frame.is-scene-frame {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  min-height: 132px;
+  max-height: 50dvh;
+}
+.ae-look-frame.is-scene-frame > img {
+  position: absolute;
+  inset: 0;
+  display: block;
 }
 .ae-look-empty {
   color: var(--ae-muted);
@@ -2393,12 +2429,28 @@ onMounted(() => {
 }
 
 /* ---------- 音色 ---------- */
+.ae-voice-fields {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ae-voice-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.ae-voice-field label {
+  font-size: 12px;
+  color: var(--ae-muted, #8491a2);
+}
 .ae-voice-row {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.ae-voice-row select {
+.ae-voice-field select {
+  width: 100%;
+  min-height: 38px;
   flex: 1 1 auto;
   min-width: 0;
   padding: 9px 11px;
@@ -2408,6 +2460,16 @@ onMounted(() => {
   color: var(--ae-text);
   font-size: 13px;
 }
+.ae-voice-row .btn { flex-shrink: 0; }
+.ae-voice-actions { margin-top: 12px; }
+.ae-seed-inputs { display: grid; gap: 9px; }
+.ae-seed-inputs textarea, .ae-reference-address { background: #10141a; color: var(--ae-text); border: 1px solid var(--ae-line); border-radius: 7px; padding: 8px 10px; }
+.ae-reference-address { flex: 1; min-width: 0; }
+.ae-seed-reference-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; overflow-wrap: anywhere; }
+.ae-upload-reference { position: relative; }
+.ae-upload-reference input { position: absolute; width: 100%; height: 100%; inset: 0; opacity: 0; cursor: pointer; }
+.ae-upload-reference:focus-within { outline: 2px solid currentColor; }
+.ae-upload-reference.is-disabled { opacity: .6; }
 .ae-audio {
   width: 100%;
   margin-top: 12px;

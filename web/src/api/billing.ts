@@ -1,4 +1,4 @@
-// 账务 / 推广 / 团队 / 管理后台 API（对应原 billing/service.mjs + teams.mjs 路由）。
+// 创作端的账务、推广和团队 API。
 import http from '@/api/http'
 
 export interface BillingOverview {
@@ -14,7 +14,14 @@ export interface BillingOverview {
   products: Array<{ id: string; version: number; published: boolean; data: Record<string, any>; purchase?: Record<string, any> }>
   /** name/endsAt：当前生效中等级最高、到期最晚的那条会员（无会员时为空） */
   membership: { active: boolean; annual: boolean; tier: number; name?: string; endsAt?: string; kind?: string; membershipDays?: number }
-  wallet: { available: number; held: number; total: number; currency: string } | null
+  wallet: {
+    available: number
+    held: number
+    total: number
+    currency: string
+    memberships?: Array<{ name: string; starts_at: string; ends_at: string }> | null
+    expiring?: Array<{ credits: number; expires_at: string }> | null
+  } | null
   walletSource?: 'local' | 'bonnie'
   walletError?: string
   bonnieWalletAvailable?: boolean
@@ -25,7 +32,7 @@ export interface BillingOverview {
   orders: any[]
   nextOrderCursor?: string
   refunds: any[]
-  ledger: any[]
+  ledger: Array<{ id: string; kind: string; credit_delta: number; created_at: string; note: string | null }> | null
   holds: any[]
   wechatBound: boolean
 }
@@ -69,6 +76,7 @@ export interface QuoteItem {
   inputSeconds?: number
   credits: number
   label?: string
+  featureLabel?: string
   tokenPricing?: Record<string, number>
 }
 
@@ -92,7 +100,6 @@ export const billingApi = {
     http.post<QuoteResult>('/billing/quote', { projectId, ...input }, { signal }),
   libraryQuote: (assetId: string, input: Record<string, unknown>) =>
     http.post<QuoteResult>(`/assets/${assetId}/jobs/quote`, input),
-  retryQuote: (jobId: string) => http.get<QuoteResult>(`/jobs/${jobId}/retry/quote`),
   createOrder: (input: Record<string, any>) => http.post('/billing/orders', input),
   getOrder: (id: string) => http.get(`/billing/orders/${id}`),
   checkout: (id: string, mode: string) => http.post(`/billing/orders/${id}/checkout`, { mode }),
@@ -117,55 +124,4 @@ export const billingApi = {
   teamsMember: (id: string, input: Record<string, any>) => http.post(`/teams/${id}/member`, input),
   teamsAction: (id: string, action: string, input: Record<string, any>) =>
     http.post(`/teams/${id}/${action}`, input),
-
-  adminOverview: () => http.get<Record<string, any>>('/billing/admin'),
-  adminSaveProduct: (input: Record<string, any>) => http.post('/billing/admin/products', input),
-  // 支付配置：按套餐档位分组的会员权益（后台可增删条目，不用改代码）
-  adminBenefits: () => http.get<Record<string, any>>('/billing/admin/benefits'),
-  adminSaveBenefits: (groups: Array<{
-    key: string
-    items?: string[]
-    pricing?: Array<{
-      id: string
-      amountFen: number
-      compareAmountFen: number
-      credits: number
-      showOnWeb: boolean
-      showOnMini: boolean
-    }>
-  }>) =>
-    http.post('/billing/admin/benefits', { groups }),
-  adminDeletePlan: (key: string) => http.post('/billing/admin/benefits/delete', { key }),
-  adminRefundAction: (id: string, input: Record<string, any>) => http.post(`/billing/admin/refunds/${id}`, input),
-  adminHoldAction: (id: string, input: Record<string, any>) => http.post(`/billing/admin/holds/${id}`, input),
-  adminInvoices: () => http.get<any[]>('/billing/admin/invoices'),
-  adminInvoiceAction: (id: string, input: Record<string, any>) => http.post(`/billing/admin/invoices/${id}`, input),
-  adminQueryOrder: (id: string) => http.post(`/billing/admin/orders/${id}`, {}),
-  adminReferenceCatalog: () => http.post('/billing/admin/reference-catalog', {}),
-  adminPromotion: () => http.get<Record<string, any>>('/billing/admin/promotion'),
-  adminPromotionAction: (action: string, input: Record<string, any>, subId?: string) =>
-    http.post(`/billing/admin/promotion/${action}${subId ? '/' + subId : ''}`, input),
-
-  // 计价与积分赠送（对应原 billing/service.mjs admin 分支）
-  adminCreditPolicy: () => http.get<Record<string, any>>('/billing/admin/credit-policy'),
-  adminCreditPolicySave: (input: Record<string, any>) => http.post('/billing/admin/credit-policy', input),
-  adminPricingSave: (input: Record<string, any>) => http.post('/billing/admin/pricing', input),
-  adminPricingHistory: () => http.get<any[]>('/billing/admin/pricing/history'),
-  adminReferencePricing: () => http.post('/billing/admin/reference-pricing', {}),
-
-  // 模型与密钥：存在数据库里，后台改完立即生效（不用改 .env、不用重启）
-  adminProviders: () => http.get<Record<string, any>>('/billing/admin/providers'),
-  adminProvidersSave: (data: Record<string, any>) =>
-    http.post<Record<string, any>>('/billing/admin/providers', { data }),
-  adminProvidersTest: (data: Record<string, any>) =>
-    http.post<Record<string, any>>('/billing/admin/providers/test', { data }),
-
-  // 系统管理员控制台（对应原 admin.mjs）
-  adminDashboard: () => http.get<Record<string, any>>('/admin'),
-  adminUsers: (search: string, page: number) =>
-    http.get<Record<string, any>>(`/admin/users?search=${encodeURIComponent(search)}&page=${page}`),
-  adminUserPatch: (id: string, input: Record<string, any>) => http.patch(`/admin/users/${id}`, input),
-  adminUserReset: (id: string) => http.post(`/admin/users/${id}/reset`, {}),
-  adminJobs: () => http.get<any[]>('/admin/jobs'),
-  adminAudit: () => http.get<any[]>('/admin/audit'),
 }

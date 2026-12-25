@@ -4,7 +4,7 @@ import { useVueFlow, type NodeProps } from '@vue-flow/core'
 import { fireNode, type FlowNodeData } from '@/canvas3/adapter'
 import { storyboardText, type CanvasShot, type StoryboardVideoMode } from '@/canvas3/storyboard'
 import { useUpstreamItems } from '@/canvas3/upstream'
-import { canvasTextModel, textModels } from '@/config/studio'
+import { canvasTextModel, modelLabel, textModels } from '@/config/studio'
 import { t } from '@/i18n'
 import NodeSkeleton from './NodeSkeleton.vue'
 import { emitOutput, useNum, useStr } from './nodeShared'
@@ -67,8 +67,8 @@ async function place() {
         <label>{{ t('目标时长（秒）') }}<input v-model.number="duration" type="number" min="5" max="600" step="1" :disabled="running || data.canvasReadonly" /></label>
         <label>{{ t('文本模型') }}
           <select v-model="model" :disabled="running || data.canvasReadonly">
-            <option value="">{{ canvasTextModel || t('默认模型') }}</option>
-            <option v-for="item in textModels" :key="item" :value="item">{{ item }}</option>
+            <option value="">{{ canvasTextModel ? modelLabel('text', canvasTextModel) : t('默认模型') }}</option>
+            <option v-for="item in textModels" :key="item" :value="item">{{ modelLabel('text', item) }}</option>
           </select>
         </label>
       </div>

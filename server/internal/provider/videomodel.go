@@ -12,12 +12,19 @@ import (
 // videoModelName / videoResolutions / videoDurationBounds / videoModelRetired / availableVideoModels。
 
 var (
-	cdance25Re   = regexp.MustCompile(`^cdance2\.5-`)
-	cdanceMiniRe = regexp.MustCompile(`^cdance2\.0-mini-`)
-	cdanceFastRe = regexp.MustCompile(`^cdance2\.0-fast-`)
-	cdance20Re   = regexp.MustCompile(`^cdance2\.0-`)
-	wan27Re      = regexp.MustCompile(`^wan2\.7-t2v`)
-	cdanceRe     = regexp.MustCompile(`^cdance`)
+	cdance25Re         = regexp.MustCompile(`^cdance2\.5-`)
+	cdanceMiniRe       = regexp.MustCompile(`^cdance2\.0-mini-`)
+	cdanceFastRe       = regexp.MustCompile(`^cdance2\.0-fast-`)
+	cdance20Re         = regexp.MustCompile(`^cdance2\.0-`)
+	wan27Re            = regexp.MustCompile(`^wan2\.7-t2v`)
+	cdanceRe           = regexp.MustCompile(`^cdance`)
+	cdanceVideoModelRe = regexp.MustCompile(`^cdance2\.[05](?:-fast|-mini)?-\d{4}$`)
+	// Yuanjet 网关上的另外两个视频模型。上游 /models 只返回 openai
+	// endpoint，没有 type/capabilities，必须在这里维护能力。
+	// 模型 ID 大小写以用户配置为准，匹配时忽略大小写；官方 ID 只有
+	// happywan / happywan-prime，不要放宽到任意前缀，避免误吃别的模型。
+	happywanRe  = regexp.MustCompile(`(?i)^happywan(?:-|$)`)
+	museVideoRe = regexp.MustCompile(`^(?:muse-video(?:-cdn)?|magi-2)$`)
 
 	// 火山方舟原生模型 ID（doubao-seedance-*）。
 	//
@@ -43,18 +50,16 @@ var (
 // 两套判据，前端能选、后端发出去被 400）。
 func isArkSeedance(id string) bool { return arkSeedanceRe.MatchString(id) }
 
-// arkSeedanceSupportsAudio 这几个模型能不能带参考音频（content 里 reference_audio）。
-//
-// 按官方能力表：Seedance 2.5 系列（含 flash）支持音频参考与
-// 图片+音频 / 视频+音频 / 图片+视频+音频 的组合参考；2.0 系列**音频必须
-// 搭配图片或视频**，不能「纯文本 + 音频」，也不支持纯音频输入。
-// 这条差异要在请求体构造时区分，否则 2.0 传纯文本+音频会被上游 400。
-func arkSeedanceSupportsAudio(id string) bool { return arkSeedance25Re.MatchString(id) }
-
 // videoModelName 对齐 videoModelName(id)。
 func videoModelName(id string) string {
 	if id == "minimax-h3" {
 		return "MiniMax H3"
+	}
+	if happywanRe.MatchString(id) {
+		return "HappyWan"
+	}
+	if museVideoRe.MatchString(id) {
+		return "Muse Video"
 	}
 	// 方舟原生 ID 精确匹配：这几个名字是官方文档里的固定串，不要用正则拼，
 	// 免得将来 2.6 / 2.7 撞上前缀被错认成 2.5。
@@ -89,6 +94,13 @@ func videoResolutions(id string) []string {
 	if id == "minimax-h3" {
 		return []string{"768p", "2k"}
 	}
+	if happywanRe.MatchString(id) {
+		return []string{"480p", "720p", "1080p"}
+	}
+	if museVideoRe.MatchString(id) {
+		// Sand.ai Muse / MAGI 原生接口只支持 1080p。
+		return []string{"1080p"}
+	}
 	// 方舟原生 Seedance 的档位来自官方模型能力表。
 	if isArkSeedance(id) {
 		if strings.Contains(id, "-flash-") || strings.Contains(id, "-fast-") || strings.Contains(id, "-mini-") {
@@ -122,6 +134,15 @@ func VideoResolutions(id string) []string { return videoResolutions(id) }
 func videoDurationBounds(id string) (min, max int) {
 	if id == "minimax-h3" {
 		return 4, 15
+	}
+	if happywanRe.MatchString(id) {
+		// 官方 DashScope 契约是 2–45 秒。Yuanjet 的兼容层可能更严（4 秒起），
+		// 后台「模型能力」里可以按当前网关覆盖成 4–45。
+		return 2, 45
+	}
+	if museVideoRe.MatchString(id) {
+		// Sand.ai 原生接口 4–30 秒；duration=-1 由模型自选。
+		return 4, 30
 	}
 	// cdance 全线最短 4 秒 —— 不管走哪种通道。
 	//
@@ -171,6 +192,9 @@ func videoSegmentBounds(cfg *Config) (int, int) {
 		model = cfg.VideoModel
 	}
 	minSec, maxSec := videoDurationBounds(model) // 未匹配到型号时返回 2–15
+	if cfg != nil {
+		minSec, maxSec = cfg.VideoModelDurationBounds(model)
+	}
 	if minSec < 2 {
 		minSec = 2
 	}
@@ -220,6 +244,9 @@ func ResolveVideoSelection(value map[string]any, cfg *Config) (model, resolution
 	resolution = strings.ToLower(strings.TrimSpace(strOf(value["resolution"])))
 	if resolution == "" {
 		allowed := videoResolutions(model)
+		if cfg != nil {
+			allowed = cfg.VideoModelResolutions(model)
+		}
 		resolution = cfg.VideoDefaultResolutions[model]
 		if resolution == "" {
 			resolution = strings.ToLower(strings.TrimSpace(cfg.VideoResolution))
@@ -229,6 +256,34 @@ func ResolveVideoSelection(value map[string]any, cfg *Config) (model, resolution
 		}
 	}
 	return model, resolution
+}
+
+// ShotVideoSettings supplies the episode's model and resolution when a shot
+// has no override. An explicit shot model never inherits another model's resolution.
+func ShotVideoSettings(project, episode, shot map[string]any) map[string]any {
+	generation, _ := shot["generation"].(map[string]any)
+	defaults, _ := episode["generation"].(map[string]any)
+	model := strings.TrimSpace(strOf(generation["model"]))
+	episodeModel := strings.TrimSpace(strOf(defaults["model"]))
+	if episodeModel == "" {
+		if model != "" || strings.TrimSpace(strOf(project["videoModel"])) == "" {
+			return generation
+		}
+		settings := cloneMap(generation)
+		settings["model"] = strOf(project["videoModel"])
+		return settings
+	}
+	if model != "" && model != episodeModel {
+		return generation
+	}
+	settings := cloneMap(generation)
+	if model == "" {
+		settings["model"] = episodeModel
+	}
+	if strings.TrimSpace(strOf(settings["resolution"])) == "" && strings.TrimSpace(strOf(defaults["resolution"])) != "" {
+		settings["resolution"] = defaults["resolution"]
+	}
+	return settings
 }
 
 // ApplyJobModels 在配置副本上恢复入队时保存的模型和清晰度。
@@ -279,7 +334,10 @@ func (cfg *Config) ApplyJobModels(models map[string]any) {
 }
 
 func (cfg *Config) VideoModelEnabled(model string) bool {
-	if model == "" || videoModelRetired(model) {
+	if model == "" || videoModelRetired(model) || !cfg.VideoPlatformEnabled(model) {
+		return false
+	}
+	if selected := cfg.ForVideoModel(model); cfg.Mode == "live" && selected.videoRouteBound && !selected.boundVideoConnectionReady() {
 		return false
 	}
 	if len(cfg.VideoModels) == 0 {
@@ -289,13 +347,19 @@ func (cfg *Config) VideoModelEnabled(model string) bool {
 }
 
 func (cfg *Config) ValidateVideoSelection(model, resolution string) error {
+	if err := cfg.CheckVideoPlatform(model); err != nil {
+		return err
+	}
 	if videoModelRetired(model) {
 		return apperr.WithStatus(409, "此视频模型已停用，请重新选择视频模型")
 	}
 	if !cfg.VideoModelEnabled(model) {
 		return apperr.WithStatus(409, "视频模型尚未开通")
 	}
-	if !containsStr(videoResolutions(model), resolution) {
+	if cfg.ForVideoModel(model).VideoProvider == BeatAPIProvider {
+		return cfg.validateBeatAPIVideo(model, resolution)
+	}
+	if !containsStr(cfg.VideoModelResolutions(model), resolution) {
 		return apperr.WithStatus(409, "当前模型不支持所选生成分辨率")
 	}
 	return nil

@@ -3,7 +3,7 @@
  * 团队协作，1:1 对应原 teams-ui.js createTeamTools。
  * 列表态：团队卡片网格 + 空态引导；详情态（/teams/:id）：指标、成员与月度额度、
  * 团队项目、积分明细、最近任务、邀请授权、我的发票申请。
- * 弹窗：加入 / 邀请成员 / 修改名称 / 成员权限 / 移出团队 / 申请发票 / 处理发票。
+ * 弹窗：加入 / 邀请成员 / 修改名称 / 成员权限 / 移出团队 / 申请发票。
  */
 import { computed, h, onMounted, ref, watch, type VNode } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -103,9 +103,6 @@ function openProject(id: string) {
 
 /* ---------------- 弹窗（对应原版 openDialog + form） ---------------- */
 
-const noteField = (label: string, name: string, maxlength = 2000, required = true) =>
-  h('label', null, [t(label), h('textarea', { name, required, maxlength })])
-
 function formDialog(title: string, action: string, body: VNode[], id = '', onSaved?: (result: any) => void) {
   openDialog(
     title,
@@ -122,9 +119,7 @@ async function onSubmit(e: Event, action: string, id: string, onSaved?: (result:
   const values = Object.fromEntries(new FormData(form) as unknown as Array<[string, string]>)
   try {
     let result: any
-    if (action === 'invoice-review') {
-      result = (await billingApi.adminPromotionAction('invoices/' + id, values)).data
-    } else if (action === 'invoice') {
+    if (action === 'invoice') {
       result = (await billingApi.teamsInvoice({ ...values, orderId: id })).data
     } else if (action === 'join') {
       result = (await billingApi.teamsJoin(String(values.token || ''))).data
@@ -225,23 +220,6 @@ function act(name: string, id = '') {
     return
   }
   if (name === 'invoice') return invoiceForm(id)
-  if (name === 'invoice-review') {
-    formDialog(t('处理发票'), 'invoice-review', [
-      h(
-        'label',
-        null,
-        [
-          t('状态'),
-          h(
-            'select',
-            { name: 'status' },
-            ['issued', 'rejected', 'red_issued'].map((v) => h('option', { value: v }, t(statuses[v]))),
-          ),
-        ],
-      ),
-      noteField('处理说明与发票号码', 'note'),
-    ], id)
-  }
 }
 
 function invoiceForm(orderId: string) {
@@ -268,7 +246,6 @@ const inviteUsable = (i: any) => !i.used_by && Date.parse(i.expires_at) > Date.n
         <p>{{ t('成员、项目、资产和账务集中管理') }}</p>
       </div>
       <div class="actions">
-        <RouterLink class="btn" to="/billing">{{ t('购买团队套餐') }}</RouterLink>
         <button class="btn small" type="button" @click="act('join')">{{ t('使用邀请码加入') }}</button>
       </div>
     </div>
@@ -285,8 +262,8 @@ const inviteUsable = (i: any) => !i.used_by && Date.parse(i.expires_at) > Date.n
         </div>
       </article>
       <section v-if="!teams.length" class="settings-card">
-        <h2>{{ t('组建你的创作团队') }}</h2>
-        <p>{{ t('购买团队套餐后自动建立独立工作区；已有团队可使用授权码加入。') }}</p>
+        <h2>{{ t('暂无团队空间') }}</h2>
+        <p>{{ t('可使用邀请码加入已有团队。') }}</p>
       </section>
     </div>
 
@@ -453,7 +430,7 @@ const inviteUsable = (i: any) => !i.used_by && Date.parse(i.expires_at) > Date.n
     </template>
 
     <h2>{{ t('我的发票申请') }}</h2>
-    <p>{{ t('在积分与订单页，对已支付订单申请发票。管理员开具后登记发票信息并发送至接收邮箱。') }}</p>
+    <p>{{ t('已支付订单可在「积分与订单」中申请发票，开具后将发送到接收邮箱。') }}</p>
     <div class="table-wrap">
       <table>
         <thead>

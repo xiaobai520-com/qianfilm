@@ -47,20 +47,21 @@ type dramaRunRow struct {
 	EpisodeCountSource string `gorm:"type:varchar(16);not null"`
 	EstimatedCredits   int    `gorm:"not null"`
 	// Legacy column kept for schema and rollback compatibility.
-	UpperCredits     int    `gorm:"not null"`
-	Progress         int    `gorm:"not null;default:0"`
-	CancelRequested  bool   `gorm:"not null;default:false"`
-	ApprovalRequired bool   `gorm:"not null;default:false"`
-	FinalQuoteHash   string `gorm:"type:varchar(80);not null;default:''"`
-	FinalCredits     int    `gorm:"not null;default:0"`
-	ApprovedAt       *time.Time
-	ErrorCode        string `gorm:"type:varchar(64);not null;default:''"`
-	ErrorMessage     string `gorm:"type:text"`
-	FullSeriesVideo  string `gorm:"type:varchar(255);not null;default:''"`
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
+	UpperCredits        int    `gorm:"not null"`
+	Progress            int    `gorm:"not null;default:0"`
+	CancelRequested     bool   `gorm:"not null;default:false"`
+	ApprovalRequired    bool   `gorm:"not null;default:false"`
+	FinalQuoteHash      string `gorm:"type:varchar(80);not null;default:''"`
+	FinalCredits        int    `gorm:"not null;default:0"`
+	ApprovedAt          *time.Time
+	ErrorCode           string `gorm:"type:varchar(64);not null;default:''"`
+	ErrorMessage        string `gorm:"type:text"`
+	GenerationErrorCode string `gorm:"type:varchar(500);not null;default:''"`
+	FullSeriesVideo     string `gorm:"type:varchar(255);not null;default:''"`
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	StartedAt           *time.Time
+	FinishedAt          *time.Time
 }
 
 func (dramaRunRow) TableName() string { return "drama_runs" }

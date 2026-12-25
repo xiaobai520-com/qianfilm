@@ -1,6 +1,11 @@
 package canvas
 
-import "strings"
+import (
+	"strings"
+
+	"qianfilm/internal/domain"
+	"qianfilm/internal/provider"
+)
 
 // 画布节点运行的「待执行清单」。
 //
@@ -18,14 +23,17 @@ import "strings"
 // 提示词在入队那一刻还没算上游素材（下游节点依赖上游结果），
 // 落一份过期提示词进 job.input 会让重试沿用旧素材。
 const (
-	TargetNodeID   = "canvasNodeId"
-	TargetNodeKind = "canvasNodeKind"
-	TargetTaskKind = "kind"     // image | video | speech | text
-	TargetDuration = "duration" // 秒（视频）
-	TargetModel    = "model"
-	TargetRes      = "resolution"
-	TargetVoiceID  = "voiceId"
-	TargetPrompt   = "prompt" // 仅文本节点：入队时把指令带上，便于计价估算 token
+	TargetNodeID                 = "canvasNodeId"
+	TargetNodeKind               = "canvasNodeKind"
+	TargetTaskKind               = "kind"     // image | video | speech | text
+	TargetDuration               = "duration" // 秒（视频）
+	TargetModel                  = "model"
+	TargetRes                    = "resolution"
+	TargetVoiceID                = "voiceId"
+	TargetPrompt                 = "prompt"            // 仅文本节点：入队时把指令带上，便于计价估算 token
+	TargetPromptLimit            = "canvasPromptLimit" // 提交生成时生效的提示词上限
+	TargetOperation              = "operation"
+	TargetImageReferenceRequired = "imageReferenceRequired"
 	// TargetLabel 任务中心里的展示名（节点标题，没有标题就用 kind）。
 	// 没有它，任务中心只能显示「正在生成：image」，用户看不出是画布上哪一格。
 	TargetLabel = "label"
@@ -81,34 +89,76 @@ func RunTargetsOpts(project map[string]any, nodeIDs []string, includeUpstream bo
 		if err != nil || spec.TaskKind == "" {
 			continue
 		}
-		label := ""
-		if n := FindNode(*p.Canvas, spec.NodeID); n != nil {
-			label = n.Title
-			if label == "" {
-				label = n.Kind
-			}
+		node := FindNode(*p.Canvas, spec.NodeID)
+		label := node.Title
+		if label == "" {
+			label = node.Kind
+		}
+		if spec.Operation == "canvas-prompt-reverse" && spec.Model == "" {
+			spec.Model = provider.CanvasPromptReverseModel
 		}
 		if spec.NodeKind == "shot-breakdown" {
 			texts, _, _, _ := Upstream(*p.Canvas, id)
 			spec.Prompt = strings.Join(texts, "\n\n")
 		}
-		out = append(out, map[string]any{
-			TargetTaskKind: spec.TaskKind,
-			TargetNodeID:   spec.NodeID,
-			TargetNodeKind: spec.NodeKind,
-			TargetDuration: float64(spec.Duration),
-			TargetModel:    spec.Model,
-			TargetRes:      spec.Resolution,
-			TargetVoiceID:  spec.VoiceID,
-			TargetPrompt:   spec.Prompt,
-			TargetLabel:    label,
-			TargetStatus:   "queued",
-		})
+		target := map[string]any{
+			TargetTaskKind:  spec.TaskKind,
+			TargetNodeID:    spec.NodeID,
+			TargetNodeKind:  spec.NodeKind,
+			TargetDuration:  float64(spec.Duration),
+			TargetModel:     spec.Model,
+			TargetRes:       spec.Resolution,
+			TargetVoiceID:   spec.VoiceID,
+			TargetPrompt:    spec.Prompt,
+			TargetOperation: spec.Operation,
+			TargetLabel:     label,
+			TargetStatus:    "queued",
+		}
+		if spec.ImageReferenceRequired {
+			target[TargetImageReferenceRequired] = true
+		}
+		out = append(out, target)
 	}
 	if len(out) == 0 {
 		return nil, fail("画布里还没有可运行的节点（分组和旧版卡片不能直接运行）", 409)
 	}
 	return out, nil
+}
+
+func nodeOperation(node domain.CanvasNode, spec RunSpec) string {
+	if spec.ImageUpscale {
+		return "image-upscale"
+	}
+	switch node.Kind {
+	case "shot-breakdown":
+		return "canvas-shot-breakdown"
+	case "text":
+		if spec.PromptReverse {
+			return "canvas-prompt-reverse"
+		}
+	case "imageEdit":
+		return "image-edit"
+	case "storyboard", "cover":
+		return "canvas-storyboard-image"
+	case "image":
+		if dataStr(node.Data, "imageAngleSource") != "" {
+			return "image-angle"
+		}
+		if dataStr(node.Data, "imageElementSource") != "" {
+			return "image-edit"
+		}
+		switch dataStr(node.Data, "imageEditMode") {
+		case "region":
+			return "image-edit"
+		case "upscale":
+			return "image-upscale" // Old grid operations retain their billing category.
+		}
+	case "audio":
+		if dataBool(node.Data, "timelineDubbing", false) {
+			return "canvas-timeline-dubbing"
+		}
+	}
+	return spec.TaskKind
 }
 
 // NodeLabelOf 取节点的展示名，供任务中心显示「正在生成：第 3 个节点」这类文案。

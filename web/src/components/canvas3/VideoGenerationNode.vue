@@ -23,6 +23,7 @@ import { useFrameCapture } from './useFrameCapture'
 import type { CameraMovementPreset } from './cameraMovements'
 import { availableVideoResolutions, canvasVideoModel, defaultVideoResolution } from '@/config/studio'
 import { videoDurationBounds } from '@/utils/shot-core'
+import { videoPromptDuration } from '@/canvas3/videoPromptDuration'
 import { t } from '@/i18n'
 
 const props = defineProps<NodeProps<FlowNodeData>>()
@@ -31,7 +32,9 @@ const flow = useVueFlow()
 const prompt = useStr(props, 'prompt')
 const model = useStr(props, 'model')
 const resolution = useStr(props, 'resolution')
-const duration = useNum(props, 'duration', 5)
+const manualDuration = useNum(props, 'duration', 5)
+const promptDuration = computed(() => videoPromptDuration(prompt.value))
+const duration = computed(() => promptDuration.value ?? manualDuration.value)
 const storedVideoMode = useStr(props, 'videoMode')
 
 /** 旧节点可能将比例保存在 aspect 中。选择 Auto 时保存空字符串。 */
@@ -250,6 +253,7 @@ function onVideoPointerDown(event: PointerEvent) {
         :ratio="ratio"
         :resolution="currentResolution"
         :duration="duration"
+        :duration-from-prompt="promptDuration !== undefined"
         :resolutions="resolutions"
         :duration-min="bounds.min"
         :duration-max="bounds.max"
@@ -261,7 +265,7 @@ function onVideoPointerDown(event: PointerEvent) {
         @update:movements="setMovements"
         @update:ratio="ratio = $event"
         @update:resolution="resolution = $event"
-        @update:duration="duration = $event"
+        @update:duration="manualDuration = $event"
         @update:audio="generateAudio = $event"
         @update:video-config="setVideoConfig"
         @generate="generate"

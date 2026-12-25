@@ -13,17 +13,19 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { CanvasNode } from '@/types'
 import { metaOf } from '@/canvas/kinds'
 import { mediaUrl } from '@/utils/media'
-import { videoResolutions, videoRate, generationRate, estimateTextCredits, estimateCallCredits, resolveVideoResolution } from '@/utils/shot-core'
+import { videoResolutions, videoDurationBounds, videoRate, generationRate, estimateTextCredits, estimateCallCredits, resolveVideoResolution } from '@/utils/shot-core'
 import {
   capResolutions,
   generationCatalog,
-  imageModel,
+  canvasImageModel as imageModel,
   textMaxTokens,
-  textModel,
+  canvasTextModel as textModel,
   videoCatalog,
   canvasVideoModel as videoModel,
   videoModels,
   canvasVideoResolution as videoResolution,
+  modelLabel,
+  type ModelKind,
 } from '@/config/studio'
 import { t } from '@/i18n'
 
@@ -166,6 +168,11 @@ const modelOptions = computed<string[]>(() => {
   return out
 })
 
+/** 下拉文案：有别名显示别名，value 仍是原模型 ID。 */
+function optionLabel(id: string) {
+  return modelKind.value ? modelLabel(modelKind.value as ModelKind, id) : id
+}
+
 const imageSrc = computed(() => mediaUrl(data.value.imageUrl as string | undefined))
 const videoSrc = computed(() => mediaUrl(data.value.videoUrl as string | undefined))
 const cells = computed(() => (data.value.cells as Array<{ url: string }> | undefined) || [])
@@ -190,6 +197,12 @@ const effectiveVideoModel = computed(() => String(data.value.model || videoModel
 const resolutionOptions = computed<string[]>(() =>
   props.node.kind === 'video' ? capResolutions(videoResolutions(effectiveVideoModel.value)) : [],
 )
+
+/** 视频时长区间同样按当前模型能力算，HappyWan 后台配到 45 秒时不能再卡 30。 */
+const durationBounds = computed(() => {
+  const bounds = videoDurationBounds(effectiveVideoModel.value)
+  return { min: Math.max(1, bounds.min), max: Math.max(1, bounds.max) }
+})
 
 /**
  * 模型换了之后把已存的清晰度收敛回合法档位。
@@ -217,6 +230,19 @@ function convergeResolution() {
 watch(
   () => [modelKind.value, String(data.value.model || ''), videoModel.value, videoModels.value.length].join('|'),
   () => convergeResolution(),
+  { immediate: true },
+)
+
+/** 换模型后把已填时长收敛回该模型区间，避免 45 秒留在只支持 15 秒的模型上。 */
+watch(
+  () => [effectiveVideoModel.value, durationBounds.value.min, durationBounds.value.max].join('|'),
+  () => {
+    if (props.node.kind !== 'video') return
+    const current = Number(data.value.duration || 0)
+    if (!Number.isFinite(current) || current <= 0) return
+    const next = Math.min(durationBounds.value.max, Math.max(durationBounds.value.min, current))
+    if (next !== current) data.value.duration = next
+  },
   { immediate: true },
 )
 
@@ -290,20 +316,14 @@ const callCost = computed(() => {
   // 图片节点有模型下拉，留空表示用站点默认图片模型。
   const model = String(data.value.model || '') || imageModel.value
   if (!model) return null
-  // 候选里该模型一条规则都没有时，退回「这类目第一条」——
-  // 后端文本类目允许退化、图片/配音不允许，但前端宁可显示一个保守值也不要
-  // 让整格没有数字（用户会以为免费）。真正扣多少仍由后端报决定。
-  const rate =
-    generationRate(generationCatalog.value, pricingKind, model, 'canvas') ||
-    generationCatalog.value.find((r) => r.kind === pricingKind) ||
-    null
+  const rate = generationRate(generationCatalog.value, pricingKind, model, 'canvas')
   const total = estimateCallCredits(rate, 0)
   if (!total) return null
   return { total, model, perCall: Number(rate?.creditsPerCall || 0) }
 })
 
 /** 合成节点左侧接了几段（由画布算好传进来，卡片不碰连线）。 */
-const mergeInputCount = computed(() => Math.max(0, props.inCount || 0))
+const timelineInputCount = computed(() => Math.max(0, props.inCount || 0))
 
 /** 分组里装了几个节点（同样由画布算）。 */
 const groupMembers = computed(() => Math.max(0, props.members || 0))
@@ -551,8 +571,8 @@ function cancelTitle() {
               v-model.number="data.duration as number"
               class="cv-input"
               type="number"
-              min="1"
-              max="30"
+              :min="durationBounds.min"
+              :max="durationBounds.max"
               :disabled="readonly"
               @change="markDirty()"
               @pointerdown.stop
@@ -624,16 +644,16 @@ function cancelTitle() {
           </p>
         </template>
 
-        <!-- 合成节点：多个上游视频 → 一条成片 -->
-        <template v-else-if="node.kind === 'merge'">
+		<!-- 多轨时间线：多个上游视频 → 一条成片 -->
+		<template v-else-if="node.kind === 'timeline'">
           <div class="cv-media">
             <video v-if="videoSrc" :src="videoSrc" controls playsinline preload="metadata" @pointerdown.stop />
             <div v-else class="cv-empty">
-              <span>{{ t('把视频节点接到左边（可接多条），点「运行」按连线顺序拼成一条成片') }}</span>
+              <span>{{ t('把视频节点接到左边（可接多条），点「运行」打开多轨时间线') }}</span>
             </div>
           </div>
           <p class="cv-group-hint">
-            {{ t('接了几个片段：{0}', String(mergeInputCount)) }}
+            {{ t('接了几个片段：{0}', String(timelineInputCount)) }}
           </p>
           <p class="cv-group-hint">{{ t('连线上带数字的圆点就是拼接顺序，点它可以把这一段往后挪一位。') }}</p>
         </template>
@@ -692,7 +712,7 @@ function cancelTitle() {
           @pointerdown.stop
         >
           <option value="">{{ t('默认模型') }}</option>
-          <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
+          <option v-for="m in modelOptions" :key="m" :value="m">{{ optionLabel(m) }}</option>
         </select>
       </div>
 

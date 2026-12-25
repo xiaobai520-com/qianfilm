@@ -1,8 +1,4 @@
 // 功能开关：只影响「创作端是否暴露入口」。
-//
-// 运营后台统一使用独立构建产物 art-design-pro，部署在 /admin-pro/；
-// 创作端 web 里不再保留旧 /admin 页面。
-export const ADMIN_ENTRY_ENABLED = true
 
 /**
  * 「下载客户端」入口。

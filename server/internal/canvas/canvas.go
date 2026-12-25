@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"unicode/utf8"
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/domain"
@@ -69,9 +70,9 @@ func orStr(v, def string) string {
 
 // Kinds 2 代画布的节点种类。与 Tago 一致：kind 决定这个节点能干什么。
 //
-// cover / merge 是 2026-11-18 加的两个：
+// cover / timeline 是画布的封面与多轨时间线节点：
 //   - cover：整集封面图（用户口径「画布里的分镜图改为封面图」），能力与 image 相同；
-//   - merge：把多段上游视频按连线顺序拼成一条成片（用户口径「A→B、C→D、B→合成、D→合成」）。
+//   - timeline：把多段上游视频按时间线顺序剪辑成一条成片。
 //
 // 前端 @/canvas/kinds 的 KIND_META 必须与这里同步：前端多一种而后端不认，
 // 用户保存画布时会直接 400「画布节点类型无效」，而且报错点离「加了哪个节点」很远。
@@ -85,7 +86,7 @@ func orStr(v, def string) string {
 var Kinds = map[string]bool{
 	"text": true, "image": true, "imageEdit": true,
 	"video": true, "audio": true, "storyboard": true,
-	"cover": true, "merge": true,
+	"cover": true, "timeline": true,
 	"script": true, "shot-breakdown": true, "clip": true, "style": true, "video-switch": true,
 	// 结构节点：不参与生成，只做组织。
 	"group": true,
@@ -119,7 +120,7 @@ var NodePorts = map[string]struct{ Out, In []string }{
 	"style":          {Out: []string{"image", "text"}, In: []string{"image"}},
 	"video-switch":   {Out: []string{"video"}, In: []string{"video"}},
 	"clip":           {Out: []string{"video"}, In: []string{"video"}},
-	"merge":          {Out: []string{"video"}, In: []string{"video"}},
+	"timeline":       {Out: []string{"video"}, In: []string{"video", "audio"}},
 	"group":          {Out: nil, In: nil},
 	// tool：拉片/导演台/白模预演都不产出可连线的媒体，端口只在前端按 dataType 校验。
 	"tool": {Out: nil, In: nil},
@@ -142,8 +143,8 @@ func NodeDefaults(kind string) map[string]any {
 	case "cover":
 		// 封面图：一张主视觉，所以格数固定 1（前端 node-data 同样是 1）。
 		return map[string]any{"prompt": "", "imageUrl": "", "model": "", "aspect": "16:9", "grid": 1, "cells": []any{}}
-	case "merge":
-		// 合成节点没有生成参数：只有成片与首帧，外加一个状态位。
+	case "timeline":
+		// 时间线没有生成参数：只有成片与首帧，外加一个状态位。
 		return map[string]any{"videoUrl": "", "imageUrl": ""}
 	}
 	return map[string]any{}
@@ -151,6 +152,9 @@ func NodeDefaults(kind string) map[string]any {
 
 // normalize2 校验 2 代节点。返回补齐后的节点与错误。
 func normalize2(n domain.CanvasNode, exists map[string]bool, pruneMissing bool) (domain.CanvasNode, bool, error) {
+	if n.Kind == "merge" {
+		n.Kind = "timeline"
+	}
 	if !Kinds[n.Kind] {
 		return n, false, fail("画布节点类型无效")
 	}
@@ -185,11 +189,11 @@ func normalize2(n domain.CanvasNode, exists map[string]bool, pruneMissing bool) 
 		out.Data[k] = v
 	}
 	// 文本体量设上限，防止一个节点撑爆整份项目 JSON。
-	if s, ok := out.Data["text"].(string); ok && len([]rune(s)) > 20000 {
-		return n, false, fail("节点文本过长（上限 20000 字）")
+	if s, ok := out.Data["text"].(string); ok && utf8.RuneCountInString(s) > domain.CanvasTextMaxChars {
+		return n, false, fail(fmt.Sprintf("节点文本过长（上限 %d 字）", domain.CanvasTextMaxChars))
 	}
-	if s, ok := out.Data["prompt"].(string); ok && len([]rune(s)) > 8000 {
-		return n, false, fail("节点提示词过长（上限 8000 字）")
+	if s, ok := out.Data["prompt"].(string); ok && utf8.RuneCountInString(s) > domain.CanvasPromptMaxChars {
+		return n, false, fail(fmt.Sprintf("节点提示词过长（上限 %d 字）", domain.CanvasPromptMaxChars))
 	}
 	if n.Subflow != nil {
 		if len(n.Subflow.Nodes) > 200 || len(n.Subflow.Edges) > 400 {

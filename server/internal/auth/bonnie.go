@@ -126,6 +126,14 @@ func (s *Service) LocalAccountNeedsBonnieLink(phone string) (bool, error) {
 // LinkBonnieUser 把已验证的 Bonnie 用户 ID 绑定到当前本地账号，并补齐缺失的手机号。
 // 本地账号和业务数据都不改 ID，只写 users.bonnie_sub（必要时写 users.phone），并保证一对一。
 func (s *Service) LinkBonnieUser(ctx context.Context, userID, subject, phone string) (*model.User, error) {
+	return s.linkBonnieUser(ctx, userID, subject, phone, false)
+}
+
+func (s *Service) LinkWechatMiniBonnie(ctx context.Context, userID, subject, phone string) (*model.User, error) {
+	return s.linkBonnieUser(ctx, userID, subject, phone, true)
+}
+
+func (s *Service) linkBonnieUser(ctx context.Context, userID, subject, phone string, requireSamePhone bool) (*model.User, error) {
 	if userID == "" {
 		return nil, apperr.Unauthorized("请先登录千影账号")
 	}
@@ -148,7 +156,7 @@ func (s *Service) LinkBonnieUser(ctx context.Context, userID, subject, phone str
 			}
 			return err
 		}
-		if phone != "" && user.Phone != "" && user.Phone != phone {
+		if phone != "" && (requireSamePhone || user.Phone != "") && user.Phone != phone {
 			return apperr.Conflict("请使用该千影账号已绑定的手机号完成 Bonnie 验证")
 		}
 		if user.BonnieSub != nil {

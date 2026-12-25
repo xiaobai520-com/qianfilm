@@ -15,29 +15,37 @@ type mcpDramaProjectAppearance struct {
 }
 
 type mcpDramaProjectAsset struct {
-	ID          string                      `json:"id"`
-	Kind        string                      `json:"kind"`
-	Name        string                      `json:"name"`
-	Description string                      `json:"description,omitempty"`
-	ImageURL    string                      `json:"imageUrl,omitempty"`
-	AudioURL    string                      `json:"audioUrl,omitempty"`
-	Archived    bool                        `json:"archived,omitempty"`
-	Appearances []mcpDramaProjectAppearance `json:"appearances,omitempty"`
+	ID             string                      `json:"id"`
+	Kind           string                      `json:"kind"`
+	Name           string                      `json:"name"`
+	Description    string                      `json:"description,omitempty"`
+	ImageURL       string                      `json:"imageUrl,omitempty"`
+	AudioURL       string                      `json:"audioUrl,omitempty"`
+	VoiceID        string                      `json:"voiceId,omitempty"`
+	VoiceSpeed     float64                     `json:"voiceSpeed,omitempty"`
+	SeedAudioVoice string                      `json:"seedAudioVoice,omitempty"`
+	VoiceSampleURL string                      `json:"voiceSampleUrl,omitempty"`
+	Archived       bool                        `json:"archived,omitempty"`
+	Appearances    []mcpDramaProjectAppearance `json:"appearances,omitempty"`
 }
 
 type mcpDramaProjectShot struct {
-	ID              string  `json:"id"`
-	Index           int     `json:"index"`
-	Description     string  `json:"description,omitempty"`
-	Dialogue        string  `json:"dialogue,omitempty"`
-	DurationSeconds float64 `json:"durationSeconds,omitempty"`
-	ImageURL        string  `json:"imageUrl,omitempty"`
-	VideoURL        string  `json:"videoUrl,omitempty"`
-	PreviewVideoURL string  `json:"previewVideoUrl,omitempty"`
-	Status          string  `json:"status,omitempty"`
+	ID                string   `json:"id"`
+	Index             int      `json:"index"`
+	Description       string   `json:"description,omitempty"`
+	Dialogue          string   `json:"dialogue,omitempty"`
+	DurationSeconds   float64  `json:"durationSeconds,omitempty"`
+	ImageURL          string   `json:"imageUrl,omitempty"`
+	VideoURL          string   `json:"videoUrl,omitempty"`
+	PreviewVideoURL   string   `json:"previewVideoUrl,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	Camera            string   `json:"camera,omitempty"`
+	ReferenceAssetIDs []string `json:"referenceAssetIds,omitempty"`
+	AssetIDs          []string `json:"assetIds,omitempty"`
 }
 
 type mcpDramaProjectSegment struct {
+	ID              string   `json:"id"`
 	Index           int      `json:"index"`
 	ShotIDs         []string `json:"shotIds"`
 	DurationSeconds float64  `json:"durationSeconds,omitempty"`
@@ -60,6 +68,7 @@ type mcpDramaProjectEpisode struct {
 
 type mcpDramaProjectOutput struct {
 	ProjectID     string                   `json:"projectId"`
+	Revision      int64                    `json:"revision"`
 	Title         string                   `json:"title"`
 	ProjectURL    string                   `json:"projectUrl,omitempty"`
 	InputMode     string                   `json:"inputMode,omitempty"`
@@ -112,6 +121,7 @@ func (h *BonnieDramaHandler) projectForUser(user *model.User, in mcpDramaProject
 
 	out := &mcpDramaProjectOutput{
 		ProjectID:     project.ID,
+		Revision:      project.Revision,
 		Title:         project.Title,
 		InputMode:     project.InputMode,
 		Mode:          project.CreationMode,
@@ -129,20 +139,7 @@ func (h *BonnieDramaHandler) projectForUser(user *model.User, in mcpDramaProject
 	}
 
 	for _, asset := range project.Assets {
-		item := mcpDramaProjectAsset{
-			ID: asset.ID, Kind: asset.Kind, Name: asset.Name,
-			Description: asset.Description,
-			ImageURL:    h.publicMediaURL(asset.Image),
-			AudioURL:    h.publicMediaURL(asset.Audio),
-			Archived:    asset.Archived,
-		}
-		for _, appearance := range asset.Appearances {
-			item.Appearances = append(item.Appearances, mcpDramaProjectAppearance{
-				ID: appearance.ID, Name: appearance.Name,
-				ImageURL: h.publicMediaURL(appearance.Image),
-			})
-		}
-		out.Assets = append(out.Assets, item)
+		out.Assets = append(out.Assets, h.mcpProjectAsset(asset))
 	}
 
 	start, end := 0, len(project.Episodes)
@@ -168,7 +165,8 @@ func (h *BonnieDramaHandler) projectForUser(user *model.User, in mcpDramaProject
 		for shotIndex, shot := range episode.Shots {
 			item.Shots = append(item.Shots, mcpDramaProjectShot{
 				ID: shot.ID, Index: shotIndex + 1,
-				Description: shot.Description, Dialogue: shot.Dialogue,
+				Description: shot.Description, Dialogue: shot.Dialogue, Camera: shot.Camera,
+				ReferenceAssetIDs: shot.ReferenceAssetIDs, AssetIDs: shot.AssetIDs,
 				DurationSeconds: shot.Duration,
 				ImageURL:        h.publicMediaURL(shotImage(shot)),
 				VideoURL:        h.publicMediaURL(shotVideo(shot)),
@@ -182,8 +180,30 @@ func (h *BonnieDramaHandler) projectForUser(user *model.User, in mcpDramaProject
 	return out, nil
 }
 
+func (h *BonnieDramaHandler) mcpProjectAsset(asset domain.Asset) mcpDramaProjectAsset {
+	item := mcpDramaProjectAsset{
+		ID: asset.ID, Kind: asset.Kind, Name: asset.Name, Description: asset.Description,
+		ImageURL: h.publicMediaURL(asset.Image), AudioURL: h.publicMediaURL(asset.Audio), Archived: asset.Archived,
+		VoiceID: dramaAssetVoiceID(asset), SeedAudioVoice: asset.SeedAudioVoice,
+	}
+	if voice, ok := asset.SpeechVoice.(map[string]any); ok {
+		item.VoiceSpeed = numOr(voice["speed"], 0)
+	}
+	if sample, ok := asset.VoiceSample.(map[string]any); ok {
+		item.VoiceSampleURL = h.publicMediaURL(strOfMap(sample["url"]))
+	} else if sample, ok := asset.VoiceSample.(string); ok {
+		item.VoiceSampleURL = h.publicMediaURL(sample)
+	}
+	for _, appearance := range asset.Appearances {
+		item.Appearances = append(item.Appearances, mcpDramaProjectAppearance{
+			ID: appearance.ID, Name: appearance.Name, ImageURL: h.publicMediaURL(appearance.Image),
+		})
+	}
+	return item
+}
+
 func (h *BonnieDramaHandler) projectSegments(episode *domain.Episode) []mcpDramaProjectSegment {
-	if episode == nil || len(episode.Shots) == 0 || len(episode.VideoSegments) == 0 {
+	if episode == nil || len(episode.Shots) == 0 {
 		return nil
 	}
 	shots := make(map[string]domain.Shot, len(episode.Shots))
@@ -193,7 +213,7 @@ func (h *BonnieDramaHandler) projectSegments(episode *domain.Episode) []mcpDrama
 	groups := groupShotIDs(episode.Shots, episode.VideoSegments)
 	out := make([]mcpDramaProjectSegment, 0, len(groups))
 	for index, ids := range groups {
-		segment := mcpDramaProjectSegment{Index: index + 1, ShotIDs: ids}
+		segment := mcpDramaProjectSegment{ID: ids[0], Index: index + 1, ShotIDs: ids}
 		for _, id := range ids {
 			shot, ok := shots[id]
 			if !ok {

@@ -22,6 +22,7 @@ import type { NodeData, NodeOutputs } from './dataType'
 import { isNodeOutput } from './dataType'
 import { fieldsToOutputs, outputsToFields, shapeOf, typeFromKind } from './backend'
 import type { CanvasShot, ScriptScene, StoryboardVideoMode } from './storyboard'
+import type { ImageAngleRequest } from './imageAngles'
 
 export const GROUP_TYPE = 'canvasGroup'
 
@@ -33,9 +34,35 @@ const TN_KEY = 'tn'
 /** 素材节点的标记：不给运行按钮、不向用户要提示词。 */
 export const READONLY_KEY = 'readonly'
 
+export interface TimelineClip {
+  id: string
+  source: string
+  start: number
+  end: number
+  speed: number
+  volume: number
+  holdStart?: number
+  holdEnd?: number
+  at?: number
+}
+
+export interface TimelineSubtitle {
+  start: number
+  end: number
+  text: string
+  hidden?: boolean
+  style?: Partial<{
+    font: string; size: number; color: string; bold: boolean; italic: boolean
+    spacing: number; lineHeight: number; stroke: string; strokeWidth: number; strokeOpacity: number
+    position: number; width: number; align: 'left' | 'center' | 'right'
+  }>
+}
+
 export interface FlowNodeData extends NodeData {
   /** 画布 → 组件的事件桥（不参与序列化，装配节点时注入） */
   emit?: FlowNodeEmit
+  /** 后端保存的最近一次节点执行状态。 */
+  status?: string
   /** 运行中/失败状态，由 SSE 推来，不落库 */
   runtime?: {
     status?: string
@@ -43,10 +70,13 @@ export interface FlowNodeData extends NodeData {
     progress?: number
     /** 产生这条状态的后台任务 ID；节点「取消」按钮靠它找到要停的任务。 */
     jobId?: string
+    /** 后端尚未提交到上游时才能取消；false 时隐藏取消入口。 */
+    cancelable?: boolean
   }
   /** 素材节点：产物由用户提供，不跑模型 */
   readonly?: boolean
   canvasReadonly?: boolean
+  directorSceneId?: string
   scriptScenes?: ScriptScene[]
   scriptMode?: StoryboardVideoMode
   shots?: CanvasShot[]
@@ -54,17 +84,31 @@ export interface FlowNodeData extends NodeData {
   selectedVideoSource?: string
   joinOrder?: string[]
   joinClips?: Array<{ source: string; start: number; end: number; speed: number; volume: number }>
+  timeline?: { video: TimelineClip[]; audio: TimelineClip[] }
+  timelineSubtitles?: TimelineSubtitle[]
+  timelineAspect?: string
+  timelineNotes?: Array<{ at: number; text: string }>
   videoMode?: 'reference' | 'frames'
   clipStart?: number
   clipEnd?: number
   /** 节点自己的生成参数（落在 data 里，后端原样保存） */
   prompt?: string
   model?: string
+  voiceId?: string
+  voiceCharacter?: string
+  characterTemplate?: { id: string; name: string; description: string; prompt: string; image?: string }
+  aiImageStage?: 'character' | 'scene' | 'storyboard'
   resolution?: string
   aspect?: string
   ratio?: string
   size?: string
   quality?: string
+  imageAngleSource?: string
+  imageElementSource?: string
+  imageUpscaleSource?: string
+  imageAnnotations?: import('@/types').ImageAnnotations
+  imageEditMode?: 'region' | 'upscale'
+  timelineDubbing?: boolean
   duration?: number
   /**
    * 自己上传的参考素材（`@` 引用用）。
@@ -86,6 +130,11 @@ export type FlowNode = Node<FlowNodeData>
 
 export interface FlowNodeEmit {
   run: (id: string) => void
+  recognizeTimelineSubtitles: (id: string) => void
+  generateTimelineDubbing: (id: string, text: string, voiceId: string, addClip: (source: string) => boolean) => Promise<void>
+  addTimelineMedia: (id: string, media: { kind: 'video' | 'audio'; url: string; label: string; mimeType: string }, addClip: (source: string) => boolean) => void
+  connectTimelineMedia: (id: string, source: string, kind: 'video' | 'audio', addClip: (source: string) => boolean) => boolean
+  pickTimelineMedia: (id: string, kind: 'video' | 'audio', from: 'library' | 'canvas', addClip: (source: string) => boolean) => void
   remove: (id: string) => void
   duplicate: (id: string) => void
   open: (id: string, url: string) => void
@@ -93,34 +142,22 @@ export interface FlowNodeEmit {
   ungroup: (id: string) => void
   toggleFold: (id: string) => void
   history: (id: string) => void
+  disconnectInputs: (id: string, edgeIds: ReadonlySet<string>, updateReferences: () => void) => boolean
+  /** 打开画布 Agent，并把当前节点作为 @ 引用插入输入框。 */
+  agent: (id: string, label?: string) => void
+  /** 创建一个引用原图的图片生成节点来执行编辑。 */
+  editImage: (id: string, prompt: string) => Promise<boolean>
+  splitImage: (id: string, source: string) => void
+  angleImage: (id: string, request: ImageAngleRequest) => Promise<boolean>
   /** 取消这个节点正在跑的后台任务。 */
   cancel: (id: string) => void
   placeStoryboard: (id: string, shots: CanvasShot[], mode: StoryboardVideoMode) => Promise<void>
-  runStoryboard: (id: string, missingOnly: boolean) => void
+  runStoryboard: (id: string) => void
   splitClip: (id: string, start: number, splitAt: number, end: number) => void
   /** 上传/选择素材后写回产物 */
   setOutput: (id: string, handleId: string, output: NodeOutputs[string]) => void
   /** 拉片/预演这类「打开工作台」的动作 */
   openTool: (id: string, tool: string) => void
-  /**
-   * 三维引擎导出：自查画布有没有图片/视频节点插件。
-   *
-   * 缺了就在引擎里立刻抛错，别让用户等进度条跑完才失败。
-   */
-  checkExport: (id: string, needs: { image: boolean; video: boolean }) => void
-  /**
-   * 三维引擎导出：把成品铺到**真实画布**，返回铺出的节点数。
-   *
-   * 为什么必须由画布实现：引擎（trumanMap）当独立工程打开时，
-   * 它内部那块 vue-flow 是宿主临时起的隐藏画布，`flow.addNodes()`
-   * 铺上去用户永远看不见。所以 `exportCanvas.deliver` 必须落到这里。
-   */
-  placeExport: (
-    id: string,
-    bundle: unknown,
-    signal: AbortSignal,
-    onNode?: () => void,
-  ) => Promise<number>
   /** 三维导演台截图：上传图片并在源节点右侧创建图片节点，返回图片 URL 给节点预览。 */
   placeImages: (
     id: string,
@@ -263,6 +300,7 @@ export function flowNodeOf(
     'remote-audioGenerationNode': [320, 504, 622],
     'remote-frameAnalysisNode': [360, 504],
     'remote-director3dNode': [380, 504, 622],
+    'remote-videoTimelineNode': [300, 622, 1080],
   }
   // 视频节点刚改过一次高度（350 → 420），旧保存里已有的默认高度也要迁移。
   const legacyHeights: Record<string, number[]> = {
@@ -270,6 +308,7 @@ export function flowNodeOf(
     'remote-videoGenerationNode': [284, 350],
     'remote-imageNode': [350],
     'remote-imageGenerationNode': [350],
+    'remote-videoTimelineNode': [270, 350, 750],
   }
   const legacy = n.width ? (legacyWidths[type] || []).includes(n.width) : false
   const legacyH = n.height ? (legacyHeights[type] || []).includes(n.height) : false
@@ -289,7 +328,8 @@ export function flowNodeOf(
     },
     data: {
       ...data,
-      label: n.title || data.label || def?.label || '节点',
+      label: type === 'remote-videoTimelineNode' && ['合成', '视频合成'].includes(n.title || data.label || '')
+        ? '多轨剪辑' : n.title || data.label || def?.label || '节点',
       handles,
       outputs,
       readonly: shape.readonly,
@@ -307,6 +347,7 @@ export function flowNodeOf(
  */
 export function resolveType(n: CanvasNode): NodeType {
   const tn = (n.data as Record<string, unknown> | undefined)?.[TN_KEY]
+  if (tn === 'remote-videoMergeNode' || String(n.kind) === 'merge') return 'remote-videoTimelineNode'
   if (typeof tn === 'string' && defOf(tn)) return tn as NodeType
 
   if (n.type && isGroupType(n.type)) return GROUP_TYPE
@@ -324,10 +365,10 @@ export function resolveType(n: CanvasNode): NodeType {
 
 /** 后端连线 → vue-flow 边。端口 id 直接用 handle id（in / text / image…）。 */
 export function edgesToFlow(canvas: Canvas | undefined | null): Edge[] {
-  const mergeNodes = new Set((canvas?.nodes || []).filter((node) => node.kind === 'merge').map((node) => node.id))
+  const timelineNodes = new Set((canvas?.nodes || []).filter((node) => resolveType(node) === 'remote-videoTimelineNode').map((node) => node.id))
   return (canvas?.edges || []).map((edge) => {
     const mapped = edgeOf(edge)
-    if (mergeNodes.has(edge.to) && (!mapped.targetHandle || mapped.targetHandle === 'video')) mapped.targetHandle = 'in'
+    if (timelineNodes.has(edge.to)) mapped.targetHandle = 'in'
     return mapped
   })
 }

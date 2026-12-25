@@ -12,7 +12,7 @@ import {
   SkipForward,
   Trash2,
 } from 'lucide-vue-next'
-import { MANNEQUIN_POSE_PRESETS } from '../presets/mannequinPosePresets'
+import { MANNEQUIN_POSE_PRESETS, posesForCharacter } from '../presets/mannequinPosePresets'
 import { findTimelineTrack, formatTimelineTime } from '../schema/timeline'
 import type { DirectorObject, DirectorTimelineKeyframe } from '../schema/directorProject'
 import type { PosePresetId } from '../schema/poseSchema'
@@ -395,7 +395,7 @@ function isLastTick(value: number) {
               @click.stop
               @change="onPosePresetChange(row, $event)"
             >
-              <option v-for="preset in MANNEQUIN_POSE_PRESETS" :key="preset.id" :value="preset.id">
+              <option v-for="preset in posesForCharacter(row.object)" :key="preset.id" :value="preset.id">
                 {{ preset.label }}
               </option>
             </select>

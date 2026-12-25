@@ -407,6 +407,7 @@ async function addLine(shot: ShotWithDub) {
     shotId: shot.id,
     characters: charactersOf(props.project),
     voices: speechVoices.value,
+    maxStart: shot.duration,
   })
   if (!values) return
   await saveLine(values, '台词已新增')
@@ -418,7 +419,7 @@ function arrangeAction(shot: ShotWithDub) {
 
 async function fitShotAction(shot: ShotWithDub) {
   const ok = await confirmDialog(
-    t('视频素材不足时会停留最后一帧，单镜头最长 30 秒。不会生成新的动作画面。'),
+    t('视频素材不足时会停留最后一帧，不会生成新的动作画面。'),
     { title: t('延长镜头至配音结束') },
   )
   if (!ok) return
@@ -461,6 +462,7 @@ async function editLine(shot: ShotWithDub, line: DubLine) {
     line,
     characters: charactersOf(props.project),
     voices: speechVoices.value,
+    maxStart: shot.duration,
   })
   if (!values) return
   await saveLine(values, '台词已保存')

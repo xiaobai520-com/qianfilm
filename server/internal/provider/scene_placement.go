@@ -1,23 +1,12 @@
 package provider
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"image"
 	"image/color"
-	"image/jpeg"
 	"math"
-	"net/http"
-	"os"
 	"strings"
-
-	"golang.org/x/image/draw"
-
-	"qianfilm/internal/apperr"
-	"qianfilm/internal/blockingmap"
-	"qianfilm/internal/storage"
 )
 
 type sceneFooting struct {
@@ -189,31 +178,6 @@ func blockingMapKey(source string, footings []sceneFooting) string {
 	return fmt.Sprintf("/media/%x.jpg", key[:16])
 }
 
-func blockingMapActors(footings []sceneFooting) []blockingmap.Actor {
-	actors := make([]blockingmap.Actor, 0, len(footings))
-	for _, footing := range footings {
-		points := make([]blockingmap.Point, 0, len(footing.path))
-		for _, point := range footing.path {
-			points = append(points, blockingmap.Point{X: point.X, Y: point.Y})
-		}
-		if len(points) == 0 {
-			points = []blockingmap.Point{{X: footing.X, Y: footing.Y}}
-		}
-		actors = append(actors, blockingmap.Actor{
-			Name:  footing.Name,
-			Color: footingRGBA(footing.Color),
-			Path:  points,
-		})
-	}
-	return actors
-}
-
-func footingRGBA(hex string) color.RGBA {
-	var r, g, b uint8
-	_, _ = fmt.Sscanf(hex, "#%02x%02x%02x", &r, &g, &b)
-	return color.RGBA{R: r, G: g, B: b, A: 255}
-}
-
 func scenePlacementImageKey(version, source string, footings []sceneFooting) string {
 	payload, _ := json.Marshal(footings)
 	key := sha256.Sum256([]byte(version + "\n" + source + "\n" + string(payload)))
@@ -257,157 +221,4 @@ func (reference stagingSceneImage) legacyFootingPrompt(offset float64) string {
 		positions = append(positions, position)
 	}
 	return strings.Join(positions, "；") + "。以落脚点说明和圆点所在表面为实际站位，优先于其他位置描述。站在岸面、石阶或栈道时保持双脚踩实该处，避免进入相邻水面。沿指定路线移动，无走位时留在落点所在区域，镜头运动不改变实际站位。成片不显示圆点。"
-}
-
-// Prepare only the clean scene images attached to this request. Keep the full
-// crop so the positions still refer to the same scene after input normalization.
-// PrepareStagingBlockingMaps writes the diagrams referenced by a staging
-// preview so the user can open the reference before spending a generation.
-func PrepareStagingBlockingMaps(ctx context.Context, mediaDir string, project, shot map[string]any) error {
-	for _, sub := range stagingShots(shot) {
-		reference := stagingSceneImageFor(project, sub, scenePlacementCaption)
-		if reference.BlockingURL == "" {
-			continue
-		}
-		if err := writeBlockingMap(ctx, mediaDir, reference); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func prepareStagingSceneImages(ctx context.Context, mediaDir string, project, shot, body map[string]any) error {
-	if !hasSceneCell(shot) {
-		return nil
-	}
-	attached := map[string]bool{}
-	for _, slot := range bodyImageSlots(body) {
-		attached[slot.get()] = true
-	}
-	for _, sub := range stagingShots(shot) {
-		reference := stagingSceneImageFor(project, sub, scenePlacementCaption)
-		if reference.BlockingURL != "" && attached[reference.BlockingURL] {
-			if err := writeBlockingMap(ctx, mediaDir, reference); err != nil {
-				return err
-			}
-			delete(attached, reference.BlockingURL)
-		}
-		if len(reference.Footings) == 0 || !attached[reference.URL] {
-			continue
-		}
-		if err := writeStagingSceneImage(ctx, mediaDir, reference); err != nil {
-			return err
-		}
-		delete(attached, reference.URL)
-	}
-	return nil
-}
-
-func writeBlockingMap(ctx context.Context, mediaDir string, reference stagingSceneImage) error {
-	dst, err := MediaPath(reference.BlockingURL, mediaDir)
-	if err != nil {
-		return err
-	}
-	if info, err := os.Stat(dst); err != nil || info.Size() == 0 {
-		picture, err := blockingmap.Render(blockingmap.Options{
-			Title:    "俯视调度图",
-			Subtitle: "圆点为起点 · 方块为终点 · 连线为人物行进路线（坐标按当前机位画面 0-100%）",
-			Actors:   blockingMapActors(reference.Footings),
-		})
-		if err != nil {
-			return err
-		}
-		tmp, err := os.CreateTemp(mediaDir, "blocking-map-*.jpg")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(tmp.Name())
-		if _, err := tmp.Write(picture); err != nil {
-			tmp.Close()
-			return err
-		}
-		if err := tmp.Close(); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp.Name(), dst); err != nil {
-			if info, statErr := os.Stat(dst); statErr != nil || info.Size() == 0 {
-				return err
-			}
-		}
-	}
-	if published := storage.Publish(ctx, dst, reference.BlockingURL, "image/jpeg"); storage.Default().Remote() && published == reference.BlockingURL {
-		return apperr.WithStatus(http.StatusBadGateway, "无法上传俯视调度图，请稍后重试")
-	}
-	return nil
-}
-
-func writeStagingSceneImage(ctx context.Context, mediaDir string, reference stagingSceneImage) error {
-	dst, err := MediaPath(reference.URL, mediaDir)
-	if err != nil {
-		return err
-	}
-	if info, err := os.Stat(dst); err != nil || info.Size() == 0 {
-		if err := renderCleanSceneCrop(mediaDir, dst, reference.Original); err != nil {
-			return err
-		}
-	}
-	if published := storage.Publish(ctx, dst, reference.URL, "image/jpeg"); storage.Default().Remote() && published == reference.URL {
-		return apperr.WithStatus(http.StatusBadGateway, "无法上传场景机位图，请稍后重试")
-	}
-	return nil
-}
-
-func renderCleanSceneCrop(mediaDir, dst, sourceURL string) error {
-	source, err := MediaFile(sourceURL, mediaDir)
-	if err != nil {
-		return err
-	}
-	file, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	invalid := apperr.WithStatus(http.StatusUnprocessableEntity, "无法读取场景机位图，请重新选择场景机位")
-	config, _, err := image.DecodeConfig(file)
-	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 6000 || config.Height > 6000 {
-		return invalid
-	}
-	if _, err := file.Seek(0, 0); err != nil {
-		return invalid
-	}
-	background, _, err := image.Decode(file)
-	if err != nil {
-		return invalid
-	}
-
-	scale := math.Min(1600/float64(max(config.Width, config.Height)), math.Max(1, 360/float64(min(config.Width, config.Height))))
-	width := max(1, int(math.Round(float64(config.Width)*scale)))
-	height := max(1, int(math.Round(float64(config.Height)*scale)))
-	// Keep every original pixel in the frame when the source is outside Seedance's aspect range.
-	canvasWidth := max(width, int(math.Ceil(float64(height)*seedanceImageMinAspect)))
-	canvasHeight := max(height, int(math.Ceil(float64(width)/videoImageMaxAspect)))
-	canvas := image.NewRGBA(image.Rect(0, 0, canvasWidth, canvasHeight))
-	if width != canvasWidth || height != canvasHeight {
-		draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{R: 24, G: 26, B: 30, A: 255}), image.Point{}, draw.Src)
-	}
-	rect := image.Rect(0, 0, width, height).Add(image.Pt((canvasWidth-width)/2, (canvasHeight-height)/2))
-	draw.CatmullRom.Scale(canvas, rect, background, background.Bounds(), draw.Src, nil)
-	tmp, err := os.CreateTemp(mediaDir, "scene-placement-*.jpg")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	err = jpeg.Encode(tmp, canvas, &jpeg.Options{Quality: 93})
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), dst); err != nil {
-		if info, statErr := os.Stat(dst); statErr != nil || info.Size() == 0 {
-			return err
-		}
-	}
-	return nil
 }

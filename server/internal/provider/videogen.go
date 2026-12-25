@@ -61,6 +61,24 @@ func videoOutputRatio(project, shot map[string]any, model string) string {
 // videoRequest 对齐 video-provider.mjs 的 videoRequest(project,shot,config)：
 // 返回序列化后的请求体 map（DashScope 万相或 Seedance）。
 func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlacementMode) (map[string]any, error) {
+	settings, _ := shot["generation"].(map[string]any)
+	model, _ := ResolveVideoSelection(settings, cfg)
+	selected := cfg.ForVideoModel(model)
+	if boolOf(shot["canvasNode"]) && shotVideoMode(shot) == "frames" {
+		if err := selected.ValidateCanvasVideoFrames(model); err != nil {
+			return nil, err
+		}
+	}
+	return videoRequestForRoute(project, shot, selected, placement, sandVideoRoute{arkFrames: sandArkFrameBase(shot, selected, model) != ""})
+}
+
+type sandVideoRoute struct {
+	arkFrames                bool
+	audioPrompt              sandAudioPromptStyle
+	resumeWithoutEnhancement bool
+}
+
+func videoRequestForRoute(project, shot map[string]any, cfg *Config, placement scenePlacementMode, sand sandVideoRoute) (map[string]any, error) {
 	duration := int(math.Ceil(floatOf(shot["duration"])))
 	// 模型与分辨率设置（shot.generation 覆盖 config 默认）。
 	setting := shot["generation"]
@@ -73,8 +91,29 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 		return nil, err
 	}
 	mode := shotVideoMode(shot)
+	if err := cfg.ValidateCanvasAudioReferences(model, videoUsesFirstFrame(mode, shot), len(shotMapsOf(shot["canvasVoiceReferences"]))); err != nil {
+		return nil, err
+	}
 	if err := validateSceneCellVideoModel(shot, cfg, model); err != nil {
 		return nil, err
+	}
+	if cfg.VideoProvider == BeatAPIProvider {
+		return beatAPIVideoBody(project, shot, cfg, mode, model, resolution, duration, audio, placement)
+	}
+
+	// HappyWan 只走官方 DashScope 契约：input.media[] + parameters。
+	// 无论后台服务类型/接口格式是否还留着旧的 Seedance + yuanjet，都不允许
+	// 再退回 flat reference_images / seconds / aspect_ratio。
+	if happywanRe.MatchString(model) {
+		return happyWanDashScopeBody(project, shot, cfg, duration, mode, model, resolution, audio, placement)
+	}
+
+	// Sand.ai 直连的画布首尾帧走官方 Ark 兼容接口，其他 Muse / MAGI 请求仍用原来的 parts。
+	if museVideoRe.MatchString(model) {
+		if sand.arkFrames {
+			return sandArkFrameRequest(project, shot, cfg, model, duration, audio, placement)
+		}
+		return sandMuseRequest(project, shot, cfg, duration, mode, model, audio, placement, sand)
 	}
 
 	// 方舟原生 Seedance（doubao-seedance-*）走独立分支。
@@ -93,13 +132,13 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 		if err != nil {
 			return nil, err
 		}
-		if err := ValidateVideoDuration(model, duration); err != nil {
+		if err := cfg.ValidateVideoDuration(model, duration); err != nil {
 			return nil, err
 		}
 		if len(cfg.VideoModels) > 0 && !containsStr(cfg.VideoModels, model) {
 			return nil, apperr.WithStatus(409, "视频模型未由管理员开通")
 		}
-		if !containsStr(videoResolutions(model), resolution) {
+		if !containsStr(cfg.VideoModelResolutions(model), resolution) {
 			return nil, apperr.WithStatus(409, "当前模型不支持所选生成分辨率")
 		}
 		if !containsStr([]string{"auto", "text", "reference", "frames", "video-reference"}, mode) {
@@ -146,10 +185,10 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 		if len(assetAudios) > 0 && !videoModelSupportsAssetAudio(model) {
 			return nil, apperr.WithStatus(409, videoModelName(model)+" 不支持资产参考音频")
 		}
-		if len(assetAudios) > 0 && framesMode {
-			return nil, apperr.WithStatus(409, "首尾帧模式不能同时发送资产参考声音，请切换到参考素材模式")
+		if framesMode && (len(assetAudios)+len(canvasAudios) > 0 || hasNarration) {
+			return nil, apperr.Conflict("首尾帧模式不能同时使用参考音频")
 		}
-		if (hasNarration || len(canvasAudios) > 0) && !videoModelCarriesRefAudio(model) {
+		if (hasNarration || len(canvasAudios) > 0) && !videoModelCarriesRefAudio(model) && model != "minimax-h3" {
 			return nil, apperr.WithStatus(409,
 				videoModelName(model)+" 不支持参考音频，旁白/音频传不过去；请改用 Seedance 2.5 / 2.0")
 		}
@@ -163,6 +202,9 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 		if model == "minimax-h3" && len(refs) > 9 {
 			return nil, apperr.WithStatus(409, "MiniMax H3 每次最多支持 9 张参考图")
 		}
+		if model == "minimax-h3" && !framesMode && mode != "text" && len(refs)+len(referenceVideoURLs(shot))+audioCount > 12 {
+			return nil, apperr.Conflict("MiniMax H3 的参考素材合计不能超过 12 个")
+		}
 		if hasNarration {
 			// 手改过提示词就原样发：他的稿子就是最终稿（语音说明已在他的文本里）。
 			if !usesOverride {
@@ -172,9 +214,7 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 		if len(canvasAudios) > 0 && !usesOverride {
 			prompt = prompt + "\n\n" + canvasAudioPromptLine(canvasAudios, 0)
 		}
-		if line := assetAudioPromptLine(assetAudios); line != "" {
-			prompt = prompt + "\n\n" + line
-		}
+		prompt = applyAudioReferencePrompt(prompt, shot, assetAudios, "音频")
 		if len([]rune(prompt)) > 5000 {
 			return nil, apperr.WithStatus(409, "镜头和资产描述总长度超过 5000 字，请精简后生成")
 		}
@@ -232,8 +272,8 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 			// 那条路径服务商是接受的。
 			log.Printf("[video] %s 首帧模式：只发 first_frame(+last_frame)，不附加参考图（服务商互斥）", model)
 		} else if mode != "text" {
-			if mode == "reference" && len(refs) == 0 {
-				return nil, apperr.WithStatus(409, "请先选择带图片的参考资产")
+			if mode == "reference" && len(refs)+audioCount == 0 {
+				return nil, apperr.Conflict("参考素材模式至少需要一张图片、一段视频或一段音频")
 			}
 			// 【r62 修正】这里原来有一条相反的拦截：「cdance 一次只认一张图，
 			// 多塞一张就 failed」——**这是把问题彻底搞反了**。
@@ -251,17 +291,8 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 				content = append(content, map[string]any{"type": "image_url", "image_url": map[string]any{"url": strOf(a["image"])}, "role": "reference_image"})
 			}
 		}
-		if len(assetAudios) > 0 && (cdance20Re.MatchString(model) || arkSeedance20Re.MatchString(model)) {
-			hasReferenceVisual := false
-			for _, item := range content {
-				if strOf(item["role"]) == "reference_image" || strOf(item["role"]) == "reference_video" {
-					hasReferenceVisual = true
-					break
-				}
-			}
-			if !hasReferenceVisual {
-				return nil, apperr.WithStatus(409, "Seedance 2.0 的参考声音必须搭配参考图片或参考视频，请切换到参考素材模式")
-			}
+		if err := cfg.ValidateVideoAudioInputs(model, audioCount, !framesMode && mode != "text" && len(refs) > 0, mode == "video-reference"); err != nil {
+			return nil, err
 		}
 		ratio := videoOutputRatio(project, shot, model)
 		// Seedance 首帧/首尾帧模式：比例自适应。
@@ -314,7 +345,7 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 	if boolOf(shot["canvasNode"]) && len(stringsOfAny(shot["referenceImages"])) > 0 {
 		return nil, apperr.WithStatus(409, "当前视频服务通道不支持参考图，请使用支持多图参考的 Seedance 模型")
 	}
-	if err := ValidateVideoDuration(model, duration); err != nil {
+	if err := cfg.ValidateVideoDuration(model, duration); err != nil {
 		return nil, err
 	}
 	prompt, _ := videoShotPrompt(project, shot, nil, placement)
@@ -361,7 +392,7 @@ func videoRequest(project, shot map[string]any, cfg *Config, placement scenePlac
 // VideoRequestBody 导出 videoRequest 供回归测试使用：分段视频必须把参考图
 // 真正塞进 content（reference_image），不能在 mode=text 下悄悄丢掉。
 func VideoRequestBody(project, shot map[string]any, cfg *Config) (map[string]any, error) {
-	return videoRequest(project, withoutMainImageSceneCrops(project, shot), cfg, scenePlacementCaption)
+	return videoRequest(project, withoutStagingSketch(withoutMainImageSceneCrops(project, shot)), cfg, scenePlacementCaption)
 }
 
 // arkRefAudio 一条可以塞进 content 的参考音频。
@@ -371,16 +402,54 @@ func VideoRequestBody(project, shot map[string]any, cfg *Config) (map[string]any
 // 传上去，模型生成时就会照着这个嗓子说话。所以这里必须带上角色名，
 // 提示词里要靠名字把「音频N」和「图片M」绑到同一个人身上。
 type arkRefAudio struct {
-	Kind string // character | scene | prop
-	Name string // 资产名（提示词里用来对应「音频N」）
-	URL  string // 音频地址（/media/... 或绝对 URL）
+	Kind    string
+	Name    string // 资产名（提示词里用来对应「音频N」）
+	URL     string // 音频地址（/media/... 或绝对 URL）
+	AssetID string
 }
 
 // assetReferenceAudios 收集镜头关联角色、场景和道具绑定的声音样本。
 // 顺序与 content 中参考音频的顺序一致，提示词编号据此生成。
 func assetReferenceAudios(project map[string]any, shot map[string]any) []arkRefAudio {
+	return collectAssetReferenceAudios(project, shot, nil)
+}
+
+func collectAssetReferenceAudios(project, shot map[string]any, pending *[]arkRefAudio) []arkRefAudio {
 	var out []arkRefAudio
 	seen := map[string]bool{}
+	boundRoles := map[string]bool{}
+	for _, sample := range shotMapsOf(shot["canvasVoiceReferences"]) {
+		name, url := strOf(sample["name"]), strOf(sample["url"])
+		if url == "" || seen[url] {
+			continue
+		}
+		kind := "canvas-character"
+		switch strOf(sample["kind"]) {
+		case "audio-mention":
+			kind = "canvas-audio-mention"
+		case "audio-reference":
+			kind = "canvas-audio-reference"
+		default:
+			boundRoles[name] = true
+		}
+		out = append(out, arkRefAudio{Kind: kind, Name: name, URL: url})
+		seen[url] = true
+	}
+	if boolOf(shot["canvasNode"]) {
+		return out
+	}
+	assets := assetsOf(project)
+	byID := make(map[string]map[string]any, len(assets))
+	charactersByName := map[string]map[string]any{}
+	for _, asset := range assets {
+		byID[strOf(asset["id"])] = asset
+		if strOf(asset["kind"]) == "character" && !boolOf(asset["archived"]) {
+			name := strings.TrimSpace(strOf(asset["name"]))
+			if name != "" && charactersByName[name] == nil {
+				charactersByName[name] = asset
+			}
+		}
+	}
 	appendOne := func(a map[string]any) {
 		if a == nil || boolOf(a["archived"]) {
 			return
@@ -389,13 +458,23 @@ func assetReferenceAudios(project map[string]any, shot map[string]any) []arkRefA
 		if kind != "character" && kind != "scene" && kind != "prop" {
 			return
 		}
-		u := arkAssetAudioURL(a)
+		name := strOf(a["name"])
+		if kind == "character" && boundRoles[name] {
+			return
+		}
 		id := strings.TrimSpace(strOf(a["id"]))
-		if u == "" || id == "" || seen[id] {
+		if id == "" || seen[id] {
 			return
 		}
 		seen[id] = true
-		out = append(out, arkRefAudio{Kind: kind, Name: strOf(a["name"]), URL: u})
+		u := arkAssetAudioURL(a)
+		if u == "" {
+			if pending != nil && kind == "character" && IsSeedAudioVoice(strOf(a["seedAudioVoice"])) {
+				*pending = append(*pending, arkRefAudio{Kind: kind, Name: name})
+			}
+			return
+		}
+		out = append(out, arkRefAudio{Kind: kind, Name: name, URL: u, AssetID: id})
 	}
 
 	// Whole-episode and per-episode segment targets carry the union of their
@@ -403,12 +482,7 @@ func assetReferenceAudios(project map[string]any, shot map[string]any) []arkRefA
 	shots := append(segmentShots(shot), shot)
 	for _, target := range shots {
 		for _, id := range ResolvedAssetIDs(project, target) {
-			for _, a := range assetsOf(project) {
-				if strOf(a["id"]) == id {
-					appendOne(a)
-					break
-				}
-			}
+			appendOne(byID[id])
 		}
 		for _, asset := range shotMentionedAssets(project, target) {
 			if strOf(asset["kind"]) == "character" {
@@ -419,15 +493,19 @@ func assetReferenceAudios(project map[string]any, shot map[string]any) []arkRefA
 			appendOne(asset)
 		}
 	}
+	for _, cue := range speechCuesOf(shot) {
+		character := byID[strOf(cue["speakerId"])]
+		if character == nil {
+			character = charactersByName[strings.TrimSpace(strOf(cue["speaker"]))]
+		}
+		if strOf(character["kind"]) == "character" {
+			appendOne(character)
+		}
+	}
 	// Characters who speak in the shot are relevant even when older storyboard
 	// data has no explicit asset association.
 	for _, name := range arkDialogueSpeakers(shot) {
-		for _, a := range assetsOf(project) {
-			if strOf(a["kind"]) == "character" && strings.TrimSpace(strOf(a["name"])) == name {
-				appendOne(a)
-				break
-			}
-		}
+		appendOne(charactersByName[name])
 	}
 	return out
 }
@@ -481,21 +559,67 @@ func shotNarration(shot map[string]any) (url, text string, ok bool) {
 // videoModelCarriesRefAudio 旁白和画布直连音频是否支持 Seedance content[].type=audio_url。
 // 资产声音样本另走各模型自己的适配格式。
 func videoModelCarriesRefAudio(model string) bool {
-	return cdanceRe.MatchString(model) || isArkSeedance(model)
+	return cdanceRe.MatchString(model) || isArkSeedance(model) || happywanRe.MatchString(model) || museVideoRe.MatchString(model)
 }
 
 func videoModelSupportsAssetAudio(model string) bool {
 	return videoModelCarriesRefAudio(model) || model == "minimax-h3" || wan27Re.MatchString(model)
 }
 
+// ValidateCanvasAudioReferences checks the input capability independently of the
+// output audio switch. Admission also calls it for pending upstream samples.
+func (c *Config) ValidateCanvasAudioReferences(model string, frames bool, count int) error {
+	if count == 0 {
+		return nil
+	}
+	if frames {
+		return apperr.Conflict("首尾帧模式不能同时使用参考音频")
+	}
+	cfg := c.ForVideoModel(model)
+	capability := cfg.VideoModelCapability(model)
+	if !capability.AllowsReference("audio") {
+		return apperr.Conflict("当前视频模型或服务不支持参考音频")
+	}
+	if cfg.VideoProvider == BeatAPIProvider {
+		if capability.MaxAudios < count {
+			return apperr.Conflict(fmt.Sprintf("当前 BeatAPI 模型最多接受 %d 段参考音频", capability.MaxAudios))
+		}
+		return nil
+	}
+	if capability.MaxAudios > 0 && count > capability.MaxAudios {
+		return apperr.Conflict(fmt.Sprintf("当前视频模型最多接受 %d 段参考音频", capability.MaxAudios))
+	}
+	return validateVideoAudioCount(model, count)
+}
+
+// ValidateVideoAudioInputs checks mode combinations that vary between providers.
+// The handler can use graph edges before the upstream jobs have run; the request
+// builder checks the actual attachments again.
+func (c *Config) ValidateVideoAudioInputs(model string, count int, hasImages, hasVideos bool) error {
+	if count == 0 {
+		return nil
+	}
+	selected := c.ForVideoModel(model)
+	if !hasImages && !hasVideos && selected.VideoModelCapability(model).AudioNeedsVisual {
+		return apperr.Conflict(videoModelName(model) + " 的参考音频必须搭配至少一张参考图或一段参考视频")
+	}
+	return nil
+}
+
 func videoAudioReferenceLimit(model string) int {
 	switch {
 	case model == "minimax-h3":
 		return 3
+	case happywanRe.MatchString(model):
+		return 10
+	case museVideoRe.MatchString(model):
+		return 5
 	case wan27Re.MatchString(model):
 		return 1
 	case cdance20Re.MatchString(model), arkSeedance20Re.MatchString(model):
 		return 3
+	case arkSeedance25Re.MatchString(model) && strings.Contains(model, "-flash-"):
+		return 5
 	case cdance25Re.MatchString(model), arkSeedance25Re.MatchString(model):
 		return 10
 	default:
@@ -512,12 +636,16 @@ func validateVideoAudioCount(model string, count int) error {
 }
 
 func assetAudioPromptLine(audios []arkRefAudio) string {
+	return numberedAudioPromptLine(audios, "音频")
+}
+
+func numberedAudioPromptLine(audios []arkRefAudio, prefix string) string {
 	if len(audios) == 0 {
 		return ""
 	}
 	parts := make([]string, 0, len(audios))
 	for i, audio := range audios {
-		label := "音频" + itoaStr(i+1)
+		label := prefix + itoaStr(i+1)
 		name := strings.TrimSpace(audio.Name)
 		if name == "" {
 			name = "关联资产"
@@ -527,11 +655,39 @@ func assetAudioPromptLine(audios []arkRefAudio) string {
 			parts = append(parts, label+"是场景「"+name+"」的环境声参考")
 		case "prop":
 			parts = append(parts, label+"是道具「"+name+"」的音效参考")
+		case "canvas-character":
+			parts = append(parts, label+"只用于角色「"+name+"」的音色参考：按本镜提示词中的台词、时序和口型重新生成声音；不要朗读、播放或复用样本原句")
+		case "canvas-audio-mention":
+			parts = append(parts, label+"只参考本镜提示词要求的声线、节奏或声音特征，按镜头重新生成声音；不要播放或混入样本原声，不要照读样本台词，也不要添加未要求的对白或旁白")
+		case "canvas-audio-reference":
+			parts = append(parts, label+"用作声音参考；按镜头描述生成声音和台词")
 		default:
 			parts = append(parts, label+"是角色「"+name+"」的音色参考")
 		}
 	}
 	return "资产声音对应：" + strings.Join(parts, "；") + "。按对应资产使用声音，不要互换角色音色，也不要把环境声或道具音效当作台词。"
+}
+
+// User-facing canvas names are replaced with the provider's positional labels.
+// The numbering comes from the same list that is attached to the request.
+func applyAudioReferencePrompt(prompt string, shot map[string]any, audios []arkRefAudio, prefix string) string {
+	if len(audios) == 0 {
+		return prompt
+	}
+	prompt = replaceCanvasAudioNames(prompt, shot, audios, prefix)
+	return appendPromptLine(prompt, numberedAudioPromptLine(audios, prefix))
+}
+
+func replaceCanvasAudioNames(prompt string, shot map[string]any, audios []arkRefAudio, prefix string) string {
+	names, _ := shot["canvasAudioNames"].(map[string]string)
+	if len(names) == 0 {
+		return prompt
+	}
+	labels := make(map[string]string, len(audios))
+	for i, audio := range audios {
+		labels[audio.URL] = prefix + itoaStr(i+1)
+	}
+	return replaceCanvasMediaNames(prompt, names, func(url string) string { return labels[url] })
 }
 
 // narrationPromptLine 把「这段音频是旁白音色参考」写进提示词。
@@ -557,32 +713,32 @@ func narrationPromptLine(audioLabel, _ string) string {
 	return sb.String()
 }
 
-// arkAssetAudioURL 取角色资产上那段「可以当音色参考」的音频地址。//
-// 【为什么两个字段都要看】前端「上传音色」写的是 `voiceSample: {url,name}`
-// （AssetManagerDialog.vue 的 onVoicePicked），而 `audio` 是配音工作台生成出来的
-// 成品音频。只读 audio 的话，用户辛苦上传的样音永远进不了请求体，
-// 表现就是「传了音频但成片还是原来的声音」，而且在日志里一句提示都没有。
-//
-// 优先级：voiceSample（用户显式指定的音色样本）> audio（生成产物）。
+// arkAssetAudioURL resolves a published voice sample to a playable file, never a Seed-Audio preset ID.
 func arkAssetAudioURL(a map[string]any) string {
-	if vs, ok := a["voiceSample"].(map[string]any); ok {
-		if u := strings.TrimSpace(strOf(vs["url"])); u != "" {
-			return u
-		}
+	sample, _ := a["voiceSample"].(map[string]any)
+	if raw, ok := a["voiceSample"].(string); ok {
+		_ = json.Unmarshal([]byte(raw), &sample)
 	}
-	// voiceSample 也可能被存成 JSON 字符串（老数据/前端原样回传的情况）。
-	if vs := strings.TrimSpace(strOf(a["voiceSample"])); vs != "" && strings.Contains(vs, "{") {
-		var m map[string]any
-		if json.Unmarshal([]byte(vs), &m) == nil {
-			if u := strings.TrimSpace(strOf(m["url"])); u != "" {
-				return u
-			}
-		}
+	sampleURL := strings.TrimSpace(strOf(sample["url"]))
+	if sampleURL != "" && strOf(sample["name"]) != VoiceSampleName {
+		return sampleURL
 	}
 	if strOf(a["kind"]) == "character" {
+		preset := strings.TrimSpace(strOf(a["seedAudioVoice"]))
+		if IsSeedAudioVoice(preset) {
+			preview, _ := a["seedAudioPreview"].(map[string]any)
+			if strOf(preview["voiceId"]) == preset && IsSeedAudioModel(strOf(preview["model"])) {
+				return strings.TrimSpace(strOf(preview["url"]))
+			}
+			// An unrendered preset is not a URL the video provider can play.
+			return ""
+		}
+		if sampleURL != "" {
+			return sampleURL
+		}
 		return strings.TrimSpace(strOf(a["audio"]))
 	}
-	return ""
+	return sampleURL
 }
 
 // arkDialogueSpeakers 取本镜头台词里出现的说话人（按首次出现顺序去重）。
@@ -731,14 +887,14 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 	// duration=-1 是官方规定的「由模型自选时长」，不能被区间校验拦下。
 	// 本项目的分镜都会算出确定秒数，这里只在用户/上游显式给了 -1 时放行。
 	if duration != -1 {
-		if err := ValidateVideoDuration(model, duration); err != nil {
+		if err := cfg.ValidateVideoDuration(model, duration); err != nil {
 			return nil, err
 		}
 	}
 	if len(cfg.VideoModels) > 0 && !containsStr(cfg.VideoModels, model) {
 		return nil, apperr.WithStatus(409, "视频模型未由管理员开通")
 	}
-	if !containsStr(videoResolutions(model), resolution) {
+	if !containsStr(cfg.VideoModelResolutions(model), resolution) {
 		return nil, apperr.WithStatus(409, "当前模型不支持所选生成分辨率")
 	}
 	if !containsStr([]string{"auto", "text", "reference", "frames", "video-reference"}, mode) {
@@ -761,9 +917,6 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 
 	// 参考音频：只有 2.5 系列能「纯文本 + 音频」，2.0 系列音频必须搭配图片/视频。
 	assetAudios := assetReferenceAudios(project, shot)
-	if len(assetAudios) > 0 && framesMode {
-		return nil, apperr.WithStatus(409, "首尾帧模式不能同时发送资产参考声音，请切换到参考素材模式")
-	}
 	audios := append([]arkRefAudio(nil), assetAudios...)
 	// 旁白排最后：它在提示词里就是「音频N 是旁白音色」，编号跟着 audios 走，
 	// 所以必须与下面写进 content 的顺序完全一致。
@@ -777,6 +930,9 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 	}
 	// 画布视频节点上游连进来的音频：没有角色归属，单独编号排在角色样音/旁白之后。
 	canvasAudios := referenceAudioURLs(shot)
+	if framesMode && (len(assetAudios)+len(canvasAudios) > 0 || hasNarration) {
+		return nil, apperr.Conflict("首尾帧模式不能同时使用参考音频")
+	}
 	if len(canvasAudios) > 0 && !videoModelCarriesRefAudio(model) {
 		return nil, apperr.WithStatus(409,
 			videoModelName(model)+" 不支持参考音频，画布音频传不过去；请改用 Seedance 2.5 / 2.0")
@@ -786,9 +942,7 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 		return nil, err
 	}
 	// 保留手改提示词，同时明确指出每段资产参考音频的归属。
-	if line := assetAudioPromptLine(assetAudios); line != "" {
-		prompt = appendPromptLine(prompt, line)
-	}
+	prompt = applyAudioReferencePrompt(prompt, shot, assetAudios, "音频")
 	if !usesOverride {
 		if hasNarration {
 			prompt = prompt + "\n\n" + narrationPromptLine("音频"+itoaStr(len(audios)), narrationText)
@@ -843,8 +997,8 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 			})
 		}
 	} else if mode != "text" {
-		if mode == "reference" && len(refs) == 0 {
-			return nil, apperr.WithStatus(409, "请先选择带图片的参考资产")
+		if mode == "reference" && len(refs)+audioCount == 0 {
+			return nil, apperr.Conflict("参考素材模式至少需要一张图片、一段视频或一段音频")
 		}
 		// 图片数量上限按官方能力表卡住，避免超限被上游整单打回。
 		//   2.5            30 张
@@ -872,22 +1026,8 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 
 	// ---- 参考音频 ----
 	//
-	// 【2.0 系列的前置校验必须放在这里，不能提前】
-	// 官方能力表：2.0 系列的音频**必须搭配图片或视频**，不支持「纯文本 + 音频」，
-	// 也不支持纯音频。但「有没有图」只能看**最终真的会发出去的 content** ——
-	// mode=text 时 refs 虽然被 referenceAssets 收集到了，却一张都不会进 content；
-	// 早先按 len(refs)>0 判断，于是 text 模式被误判成「有图」，请求照样发出去，
-	// 由上游 400 打回（本地看着一切正常，排查时完全指不到原因）。
-	hasVisual := false
-	for _, c := range content {
-		switch strOf(c["type"]) {
-		case "image_url", "video_url":
-			hasVisual = true
-		}
-	}
-	if len(audios) > 0 && !arkSeedanceSupportsAudio(model) && !hasVisual {
-		return nil, apperr.WithStatus(409,
-			"Seedance 2.0 的参考声音必须搭配参考图片或参考视频；请切换到参考素材模式，或改用 Seedance 2.5")
+	if err := cfg.ValidateVideoAudioInputs(model, audioCount, !framesMode && mode != "text" && len(refs) > 0, mode == "video-reference"); err != nil {
+		return nil, err
 	}
 	for _, a := range audios {
 		content = append(content, map[string]any{
@@ -928,6 +1068,9 @@ func arkSeedanceRequest(project, shot map[string]any, cfg *Config, duration int,
 		"generate_audio":    audio,
 		"return_last_frame": true,
 		"watermark":         cfg.VisibleWatermark,
+	}
+	if boolOf(shot["canvasNode"]) && audioCount > 0 && arkSeedance25Re.MatchString(model) && cfg.VideoAPIStyle != "yuanjet" {
+		body["omni_reference_task_type"] = "reference"
 	}
 	if len(audios) > 0 {
 		log.Printf("[video] %s 携带 %d 段参考音频：%s", videoModelName(model), len(audios), arkAudioNames(audios))
@@ -1042,12 +1185,12 @@ func videoSubmitError(model string, err error) error {
 	case strings.Contains(low, "no available channel"),
 		strings.Contains(low, "model_not_found"),
 		strings.Contains(low, "does not exist"):
-		return apperr.WithStatus(502, fmt.Sprintf(
+		return WithGenerationFailure(apperr.WithStatus(502, fmt.Sprintf(
 			"网关没有为 %s 配置可用渠道，请联系管理员在网关后台启用该模型（模型列表里能看到，不代表能调用）：%s",
-			model, truncateRunes(msg, 300)))
+			model, truncateRunes(msg, 300))), GenerationFailureCode(err))
 	case strings.Contains(low, "resolution must be one of"):
-		return apperr.WithStatus(409, fmt.Sprintf(
-			"%s 不支持当前清晰度，请改用支持的分辨率：%s", model, truncateRunes(msg, 300)))
+		return WithGenerationFailure(apperr.WithStatus(409, fmt.Sprintf(
+			"%s 不支持当前清晰度，请改用支持的分辨率：%s", model, truncateRunes(msg, 300))), GenerationFailureCode(err))
 	}
 	return err
 }
@@ -1102,20 +1245,26 @@ type VideoPromptReference struct {
 }
 
 func VideoPromptForShot(project, shot map[string]any, cfg *Config) (VideoPromptPreview, error) {
-	shot = withoutMainImageSceneCrops(project, shot)
+	shot = withoutStagingSketch(withoutMainImageSceneCrops(project, shot))
 	generation, _ := shot["generation"].(map[string]any)
 	mode := shotVideoMode(shot)
 	model := strOf(generation["model"])
+	var sandStoryboard bool
+	selected := cfg
 	if cfg != nil {
 		model, _ = ResolveVideoSelection(generation, cfg)
+		selected = cfg.ForVideoModel(model)
+		sandStoryboard = selected.VideoAPIStyle == "sand" && selected.VideoProvider != BeatAPIProvider &&
+			museVideoRe.MatchString(model) && !boolOf(shot["canvasNode"])
 	}
 	if err := validateSceneCellVideoModel(shot, cfg, model); err != nil {
 		return VideoPromptPreview{}, err
 	}
 	ark := isArkSeedance(model)
-	usesSeedanceContent := cfg == nil || cfg.VideoProvider == "seedance" || ark
+	usesSeedanceContent := cfg == nil || cfg.VideoProvider == "seedance" || ark || sandStoryboard
+	acceptsReferences := mode != "text" && !videoUsesFirstFrame(mode, shot)
 	var refs []map[string]any
-	if mode != "text" && !videoUsesFirstFrame(mode, shot) && usesSeedanceContent {
+	if acceptsReferences && usesSeedanceContent {
 		var err error
 		refs, err = referenceAssets(project, shot, scenePlacementCaption)
 		if err != nil {
@@ -1126,7 +1275,12 @@ func VideoPromptForShot(project, shot map[string]any, cfg *Config) (VideoPromptP
 	videoRefs := referenceVideoURLs(shot)
 	useVideo := len(videoRefs) > 0 && mode == "video-reference" && usesSeedanceContent &&
 		(cfg == nil || cfg.VideoReferenceEnabled || boolOf(shot["canvasNode"]))
-	if useVideo {
+	if sandStoryboard {
+		useVideo = acceptsReferences && len(videoRefs) > 0 && selected.VideoReferenceEnabled && selected.VideoModelAllowsReference(model, "video")
+		if useVideo {
+			prompt = appendSandVideoReferences(prompt, len(videoRefs))
+		}
+	} else if useVideo {
 		prompt = applyReferenceVideoPrompt(prompt, shot, mode, usesOverride)
 	}
 	if len(videoRefs) == 0 {
@@ -1149,16 +1303,23 @@ func VideoPromptForShot(project, shot map[string]any, cfg *Config) (VideoPromptP
 	for i, url := range videoRefs {
 		preview.References = append(preview.References, VideoPromptReference{Index: i + 1, MediaType: "video", URL: url, PreviewOnly: !useVideo})
 	}
-	assetAudios := assetReferenceAudios(project, shot)
+	var pendingAudios []arkRefAudio
+	assetAudios := collectAssetReferenceAudios(project, shot, &pendingAudios)
+	previewOnlyAudio := cfg != nil && (!videoModelSupportsAssetAudio(model) || videoUsesFirstFrame(mode, shot))
+	if sandStoryboard {
+		assetAudios = sandReferenceAudios(shot, assetAudios)
+		previewOnlyAudio = !acceptsReferences || !selected.VideoModelAllowsReference(model, "audio")
+	}
 	for i, audio := range assetAudios {
 		preview.References = append(preview.References, VideoPromptReference{
 			Index: i + 1, MediaType: "audio", Kind: audio.Kind, Name: audio.Name, URL: audio.URL,
+			PreviewOnly: previewOnlyAudio,
 		})
 	}
 	narrationURL, narrationText, hasNarration := shotNarration(shot)
 	canvasAudios := referenceAudioURLs(shot)
 	nextAudio := len(assetAudios) + 1
-	if videoModelCarriesRefAudio(model) && usesSeedanceContent {
+	if !sandStoryboard && videoModelCarriesRefAudio(model) && usesSeedanceContent {
 		if hasNarration {
 			preview.References = append(preview.References, VideoPromptReference{
 				Index: nextAudio, MediaType: "audio", Kind: "narration", Name: "旁白", URL: narrationURL,
@@ -1168,6 +1329,19 @@ func VideoPromptForShot(project, shot map[string]any, cfg *Config) (VideoPromptP
 		for i, url := range canvasAudios {
 			preview.References = append(preview.References, VideoPromptReference{Index: nextAudio + i, MediaType: "audio", URL: url})
 		}
+		nextAudio += len(canvasAudios)
+	}
+	for i, audio := range pendingAudios {
+		preview.References = append(preview.References, VideoPromptReference{
+			Index: nextAudio + i, MediaType: "audio", Kind: audio.Kind, Name: audio.Name + "（已选 Seed-Audio 音色，待生成样音）", PreviewOnly: true,
+		})
+	}
+	if sandStoryboard {
+		if previewOnlyAudio {
+			assetAudios = nil
+		}
+		preview.Text = sandStoryboardAudioPrompt(prompt, refs, assetAudios, sandAudioNamedReferences)
+		return preview, nil
 	}
 
 	assetLine := assetAudioPromptLine(assetAudios)
@@ -1196,6 +1370,9 @@ func VideoPromptForShot(project, shot map[string]any, cfg *Config) (VideoPromptP
 }
 
 func validateSceneCellVideoModel(shot map[string]any, cfg *Config, model string) error {
+	if cfg != nil && cfg.VideoProvider == BeatAPIProvider && cfg.VideoModelAllowsReference(model, "image") {
+		return nil
+	}
 	if cfg != nil && (hasSceneCell(shot) || hasStagingFusion(shot)) && !isArkSeedance(model) &&
 		(cfg.VideoProvider != "seedance" || !supportsMultiRefImage(model)) {
 		return apperr.Conflict("当前视频模型无法接收场景/俯视参考图，请选择支持参考图的模型")
@@ -1220,8 +1397,9 @@ func appendPromptLine(prompt, line string) string {
 // OnCreated 在**首次提交成功后立刻**回调，让 worker 把 remoteTask 写进 job.input ——
 // 这正是历史上缺失的一环：写完之前任何失败都只能靠「再提交一次」，等于重复计费。
 type VideoOptions struct {
-	Resume    any
-	OnCreated func(map[string]any)
+	Resume         any
+	OnCreated      func(map[string]any)
+	IdempotencyKey string
 }
 
 // videoOpts 取第一个传入的选项（调用方不传就是零值，行为与旧版一致）。
@@ -1232,16 +1410,46 @@ func videoOpts(opts []VideoOptions) VideoOptions {
 	return VideoOptions{}
 }
 
+func videoRunConfig(cfg *Config, model string, remote any) (*Config, error) {
+	run := cfg.ForVideoModel(model)
+	if RemoteTaskID(remote) == "" {
+		return run, nil
+	}
+	checkpoint, _ := remote.(map[string]any)
+	platform := run.VideoPlatformFor(model)
+	selected := *run
+	if original := strOf(checkpoint["videoPlatform"]); original != "" {
+		if boolOf(checkpoint["videoPlatformBound"]) && KnownVideoPlatform(original) {
+			if original != platform || !run.videoRouteBound {
+				selected = cfg.forVideoPlatform(model, original)
+			}
+			platform = original
+		} else if original != platform {
+			return nil, apperr.Conflict("原任务使用的视频平台已变化，请先在原平台核对任务状态")
+		}
+	}
+	// Only existing upstream tasks may poll a closed platform. The adapters
+	// still verify the original request and endpoint before polling.
+	selected.videoRouteModel, selected.videoRoutePlatform = model, platform
+	selected.videoRouteResume = true
+	return &selected, nil
+}
+
 func GenerateVideo(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir string, project, shot map[string]any, opts ...VideoOptions) (map[string]any, error) {
 	id := NewID()
 	vo := videoOpts(opts)
+	setting, _ := shot["generation"].(map[string]any)
+	selectedModel, _ := ResolveVideoSelection(setting, cfg)
 	if cfg.Mode == "demo" {
+		if err := cfg.CheckVideoPlatform(selectedModel); err != nil {
+			return nil, err
+		}
 		duration := 4
 		if boolOf(shot["canvasNode"]) {
 			generation, _ := shot["generation"].(map[string]any)
 			model, _ := ResolveVideoSelection(generation, cfg)
 			duration = int(math.Ceil(floatOf(shot["duration"])))
-			if err := ValidateVideoDuration(model, duration); err != nil {
+			if err := cfg.ValidateVideoDuration(model, duration); err != nil {
 				return nil, err
 			}
 		}
@@ -1264,17 +1472,41 @@ func GenerateVideo(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegP
 			"source": "demo", "model": "demo", "generatedAudio": false,
 		}, nil
 	}
-	if err := cfg.AssertReady("video"); err != nil {
+	checkpoint := beatAPIJobOptions(ctx, "video")
+	if vo.Resume == nil {
+		vo.Resume = checkpoint.Resume
+	}
+	runCfg, err := videoRunConfig(cfg, selectedModel, vo.Resume)
+	if err != nil {
 		return nil, err
 	}
-	if len(cfg.VideoIssues()) > 0 {
-		return nil, apperr.WithStatus(409, strings.Join(cfg.VideoIssues(), "；"))
+	selected := *runCfg
+	selected.VideoModel, selected.VideoResolution = ResolveVideoSelection(setting, runCfg)
+	runCfg = &selected
+	if err := runCfg.AssertReady("video"); err != nil {
+		return nil, err
+	}
+	if runCfg.VideoProvider == BeatAPIProvider {
+		if vo.OnCreated == nil {
+			vo.OnCreated = checkpoint.OnCreated
+		}
+		if vo.IdempotencyKey == "" {
+			vo.IdempotencyKey = checkpoint.IdempotencyKey
+		}
 	}
 
 	resume, _ := vo.Resume.(map[string]any)
 	resuming := RemoteTaskID(vo.Resume) != ""
+	if !resuming && boolOf(shot["canvasNode"]) && shotVideoMode(shot) == "frames" {
+		if err := runCfg.ValidateCanvasVideoFrames(selectedModel); err != nil {
+			return nil, err
+		}
+	}
 	if !resuming || boolOf(resume["savedSceneGridsOnly"]) {
 		shot = withoutMainImageSceneCrops(project, shot)
+	}
+	if !resuming || boolOf(resume["withoutStagingSketch"]) {
+		shot = withoutStagingSketch(shot)
 	}
 	placement := scenePlacementCaption
 	if resuming && intOf(resume["scenePlacementVersion"]) != int(scenePlacementCaption) {
@@ -1283,32 +1515,95 @@ func GenerateVideo(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegP
 			placement = scenePlacementDots
 		}
 	}
-	body, err := videoRequest(project, shot, cfg, placement)
+	// Older Sand frame jobs used native parts and must keep polling that API.
+	sandFrameBase := ""
+	if !resuming || boolOf(resume["sandArkFrames"]) {
+		sandFrameBase = sandArkFrameBase(shot, runCfg, selectedModel)
+	}
+	if resuming && boolOf(resume["sandArkFrames"]) && sandFrameBase == "" {
+		return nil, apperr.Conflict("原首尾帧任务的 Sand.ai 平台或生成模式已变化，请先核对原任务")
+	}
+	sandRoute := sandVideoRoute{
+		arkFrames:   sandFrameBase != "",
+		audioPrompt: sandAudioNamedReferences,
+		// Only older audio-reference tasks were submitted with enhancement disabled.
+		resumeWithoutEnhancement: resuming && boolOf(resume["sandAudioReferencePrompt"]) &&
+			!boolOf(resume["sandDefaultPromptEnhancement"]),
+	}
+	if resuming && !boolOf(resume["sandNamedAudioReferences"]) {
+		sandRoute.audioPrompt = sandAudioGenericSummary
+		if boolOf(resume["sandAudioReferencePrompt"]) {
+			sandRoute.audioPrompt = sandAudioDescriptiveNotes
+		}
+	}
+	body, err := videoRequestForRoute(project, shot, runCfg, placement, sandRoute)
 	if err != nil {
 		return nil, err
 	}
 	if !resuming {
-		if err := prepareStagingSceneImages(ctx, mediaDir, project, shot, body); err != nil {
-			return nil, err
-		}
 		if created := vo.OnCreated; created != nil {
 			vo.OnCreated = func(checkpoint map[string]any) {
+				checkpoint["videoPlatform"] = runCfg.VideoPlatformFor(selectedModel)
+				checkpoint["videoPlatformBound"] = runCfg.videoRouteBound
+				if sandFrameBase != "" {
+					checkpoint["sandArkFrames"] = true
+				}
+				if runCfg.VideoAPIStyle == "sand" && museVideoRe.MatchString(selectedModel) && !sandRoute.arkFrames {
+					checkpoint["sandAudioReferencePrompt"] = true
+					checkpoint["sandNamedAudioReferences"] = true
+					checkpoint["sandDefaultPromptEnhancement"] = true
+				}
 				checkpoint["scenePlacementVersion"] = int(placement)
 				checkpoint["savedSceneGridsOnly"] = true
+				checkpoint["withoutStagingSketch"] = true
 				created(checkpoint)
 			}
 		}
 	}
-	logicalModel := strOf(body["model"])
-
-	if cfg.VideoProvider == "seedance" {
-		// yuanjet 走统一网关 /videos 契约；native 直连 Seedance 原生接口。
-		if cfg.VideoAPIStyle == "yuanjet" {
-			return generateYuanjet(ctx, httpc, cfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
-		}
-		return generateSeedance(ctx, httpc, cfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
+	if runCfg.VideoProvider == BeatAPIProvider {
+		return generateBeatAPIVideo(ctx, httpc, runCfg, ffmpegPath, mediaDir, id, body, vo)
 	}
-	return generateDashscope(ctx, httpc, cfg, mediaDir, body, logicalModel, id, vo)
+	logicalModel := strOf(body["model"])
+	log.Printf("[video] 任务路由 model=%s provider=%s style=%s base=%s", logicalModel, runCfg.VideoProvider, runCfg.VideoAPIStyle, runCfg.VideoBase)
+	if happywanRe.MatchString(logicalModel) &&
+		!strings.Contains(runCfg.VideoBase, "qianwenaiapi.com") &&
+		!strings.HasSuffix(hostOf(runCfg.VideoBase), ".maas.aliyuncs.com") {
+		// 不直接拦截：可能有自建 DashScope 兼容网关。但这行日志能直接看出
+		// HappyWan 是不是错用了全局 Yuanjet 配置。
+		log.Printf("[video] HappyWan 未使用百炼业务空间专属域名：%s", runCfg.VideoBase)
+	}
+
+	if happywanRe.MatchString(logicalModel) {
+		return generateDashscope(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
+	}
+	// 接口格式和接口地址是两件事：
+	//   apiStyle= 决定请求体形状、追加的路径、轮询/解析方式；
+	//   VideoBase= 指定服务地址，Sand 官方首尾帧沿用该地址的同源兼容接口。
+	style := strings.ToLower(strings.TrimSpace(runCfg.VideoAPIStyle))
+	if museVideoRe.MatchString(selectedModel) {
+		if style == "sand" {
+			if sandFrameBase != "" {
+				framesCfg := *runCfg
+				framesCfg.VideoBase = sandFrameBase
+				return generateSeedance(ctx, httpc, &framesCfg, ffmpegPath, mediaDir, body, selectedModel, id, vo)
+			}
+			// Sand.ai 契约：<base>/v2/generations。
+			return generateSandAI(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, selectedModel, id, vo)
+		}
+		if style == "yuanjet" {
+			// Yuanjet 契约：<base>/videos。
+			return generateYuanjet(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
+		}
+		return nil, apperr.WithStatus(409, "magi-2 / muse-video 请选择 sand 或 yuanjet 接口格式")
+	}
+	// 非 Muse 模型完全保持原行为：yuanjet 走网关 /videos，其余走原生/DashScope。
+	if runCfg.VideoProvider == "seedance" {
+		if style == "yuanjet" {
+			return generateYuanjet(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
+		}
+		return generateSeedance(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
+	}
+	return generateDashscope(ctx, httpc, runCfg, ffmpegPath, mediaDir, body, logicalModel, id, vo)
 }
 
 func videoDownloadLimit(resolution string) int64 {
@@ -1336,16 +1631,16 @@ func downloadYuanjetContent(ctx context.Context, httpc *http.Client, base, key, 
 	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := cl.Do(req)
 	if err != nil {
-		return nil, apperr.WithStatus(502, "视频文件下载中断，重试会接着查询这条已提交的服务商任务，不会重复提交")
+		return nil, apperr.WithStatus(502, "视频文件下载中断，请稍后重试")
 	}
 	defer resp.Body.Close()
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || strings.Contains(ct, "json") || strings.Contains(ct, "text/html") {
-		return nil, apperr.WithStatus(502, "视频文件暂不可下载，重试会接着查询这条已提交的服务商任务，不会重复提交")
+		return nil, apperr.WithStatus(502, "视频文件暂不可下载，请稍后重试")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, apperr.WithStatus(502, "视频文件下载中断，重试会接着查询这条已提交的服务商任务，不会重复提交")
+		return nil, apperr.WithStatus(502, "视频文件下载中断，请稍后重试")
 	}
 	if int64(len(data)) > limit {
 		return nil, apperr.WithStatus(413, "生成文件超过存储限制")
@@ -1665,7 +1960,7 @@ type bodyImageSlot struct {
 // 顺序固定为 扁标量 → reference_images → content[]，与改写顺序一一对应。
 func bodyImageSlots(body map[string]any) []bodyImageSlot {
 	var slots []bodyImageSlot
-	for _, k := range []string{"image", "first_frame_url", "last_frame_url"} {
+	for _, k := range []string{"image", "first_frame", "last_frame", "first_frame_url", "last_frame_url"} {
 		key := k
 		if strOf(body[key]) == "" {
 			continue
@@ -1702,37 +1997,120 @@ func bodyImageSlots(body map[string]any) []bodyImageSlot {
 			})
 		}
 	}
-	if content, ok := body["content"].([]map[string]any); ok {
-		for i := range content {
+	// HappyWan/Muse 的参考视频也必须换成网关能下载的公网地址；视频不能走
+	// imageData 的图片魔数校验，所以单独标记 video。
+	if arr, ok := body["reference_videos"].([]string); ok {
+		for i := range arr {
 			i := i
-			iu, _ := content[i]["image_url"].(map[string]any)
-			if iu == nil || strOf(iu["url"]) == "" {
+			if arr[i] == "" {
 				continue
 			}
 			slots = append(slots, bodyImageSlot{
-				name: fmt.Sprintf("content[%d].image_url.url", i),
+				name: fmt.Sprintf("reference_videos[%d]", i),
 				get: func() string {
-					cs, _ := body["content"].([]map[string]any)
-					if i >= len(cs) {
+					a, _ := body["reference_videos"].([]string)
+					if i < len(a) {
+						return a[i]
+					}
+					return ""
+				},
+				set: func(v string) {
+					a, _ := body["reference_videos"].([]string)
+					if i >= len(a) {
+						return
+					}
+					a[i] = v
+					body["reference_videos"] = a
+				},
+				video: true,
+			})
+		}
+	}
+	content, _ := body["content"].([]map[string]any)
+	slots = append(slots, videoContentSlots(content, "content")...)
+	// Sand.ai 原生契约：素材在 parts[]，type 决定嵌套字段（image/video/audio.url）。
+	if parts, ok := body["parts"].([]map[string]any); ok {
+		for i := range parts {
+			i := i
+			kind := strOf(parts[i]["type"])
+			field := ""
+			switch kind {
+			case "reference_image":
+				field = "image"
+			case "reference_video":
+				field = "video"
+			case "reference_audio":
+				field = "audio"
+			}
+			if field == "" {
+				continue
+			}
+			container, _ := parts[i][field].(map[string]any)
+			if container == nil || strOf(container["url"]) == "" {
+				continue
+			}
+			slot := bodyImageSlot{
+				name: fmt.Sprintf("parts[%d].%s.url", i, field),
+				get: func() string {
+					list, _ := body["parts"].([]map[string]any)
+					if i >= len(list) {
 						return ""
 					}
-					item, _ := cs[i]["image_url"].(map[string]any)
+					item, _ := list[i][field].(map[string]any)
 					return strOf(item["url"])
 				},
 				set: func(v string) {
-					cs, _ := body["content"].([]map[string]any)
-					if i >= len(cs) {
+					list, _ := body["parts"].([]map[string]any)
+					if i >= len(list) {
 						return
 					}
-					item, _ := cs[i]["image_url"].(map[string]any)
-					if item == nil {
-						return
+					item, _ := list[i][field].(map[string]any)
+					if item != nil {
+						item["url"] = v
 					}
-					item["url"] = v
-					cs[i]["image_url"] = item
-					body["content"] = cs
 				},
-			})
+				video: field == "video",
+				audio: field == "audio",
+			}
+			slots = append(slots, slot)
+		}
+	}
+	// HappyWan 官方 DashScope 契约：素材在 input.media[]，每个元素带 type/url。
+	// 图片要转公网地址，视频/音频只换地址、不做图片校验。
+	if input, ok := body["input"].(map[string]any); ok {
+		if media, ok := input["media"].([]map[string]any); ok {
+			for i := range media {
+				i := i
+				if strOf(media[i]["url"]) == "" {
+					continue
+				}
+				kind := strOf(media[i]["type"])
+				slot := bodyImageSlot{
+					name: fmt.Sprintf("input.media[%d].url", i),
+					get: func() string {
+						items, _ := body["input"].(map[string]any)
+						list, _ := items["media"].([]map[string]any)
+						if i < len(list) {
+							return strOf(list[i]["url"])
+						}
+						return ""
+					},
+					set: func(v string) {
+						items, _ := body["input"].(map[string]any)
+						list, _ := items["media"].([]map[string]any)
+						if i < len(list) {
+							list[i]["url"] = v
+							items["media"] = list
+						}
+					},
+				}
+				switch kind {
+				case "reference_video", "reference_audio":
+					slot.video = kind == "reference_video"
+					slot.audio = kind == "reference_audio"
+				}
+				slots = append(slots, slot)
+			}
 		}
 	}
 	// metadata.content：方舟原生模型走网关时的素材位置。
@@ -1740,63 +2118,28 @@ func bodyImageSlots(body map[string]any) []bodyImageSlot {
 	// 必须单独认这一处，否则 absolutizeBodyImages 看不到这些图，
 	// 库里存的 /media/xxx.jpg 相对路径会被原样发给网关 —— 网关在服务端
 	// 下载不到相对路径，报「resource not found」，而本地预览一切正常。
-	for _, ci := range metadataContentSlots(body) {
-		slots = append(slots, ci)
-	}
-	return slots
+	metadata, _ := body["metadata"].(map[string]any)
+	content, _ = metadata["content"].([]map[string]any)
+	return append(slots, videoContentSlots(content, "metadata.content")...)
 }
 
-// metadataContentSlots 取 metadata.content 里所有素材的地址位置（图片 + 音频）。
-//
-// 返回的 slot 名带 `metadata.content[i]` 前缀，日志里能一眼看出改的是哪一处。
-// 音频也在内：网关对参考音频同样要求公网地址，本地 /media/ 它取不到。
-func metadataContentSlots(body map[string]any) []bodyImageSlot {
-	md, _ := body["metadata"].(map[string]any)
-	if md == nil {
-		return nil
-	}
-	items, _ := md["content"].([]map[string]any)
-	if len(items) == 0 {
-		return nil
-	}
+func videoContentSlots(items []map[string]any, path string) []bodyImageSlot {
 	var slots []bodyImageSlot
-	for i, kind := range metadataMediaKinds(items) {
-		i, kind := i, kind
+	for i, item := range items {
+		kind := strOf(item["type"])
+		if kind != "image_url" && kind != "video_url" && kind != "audio_url" {
+			continue
+		}
+		payload, _ := item[kind].(map[string]any)
+		if strOf(payload["url"]) == "" {
+			continue
+		}
 		slots = append(slots, bodyImageSlot{
-			name:  fmt.Sprintf("metadata.content[%d].%s.url", i, kind),
+			name:  fmt.Sprintf("%s[%d].%s.url", path, i, kind),
 			audio: kind == "audio_url",
-			// 视频必须单独标出来：它不是图片，不能进 imageData() 的格式白名单。
 			video: kind == "video_url",
-			get: func() string {
-				md, _ := body["metadata"].(map[string]any)
-				if md == nil {
-					return ""
-				}
-				items, _ := md["content"].([]map[string]any)
-				if i >= len(items) {
-					return ""
-				}
-				obj, _ := items[i][kind].(map[string]any)
-				return strOf(obj["url"])
-			},
-			set: func(v string) {
-				md, _ := body["metadata"].(map[string]any)
-				if md == nil {
-					return
-				}
-				items, _ := md["content"].([]map[string]any)
-				if i >= len(items) {
-					return
-				}
-				obj, _ := items[i][kind].(map[string]any)
-				if obj == nil {
-					return
-				}
-				obj["url"] = v
-				items[i][kind] = obj
-				md["content"] = items
-				body["metadata"] = md
-			},
+			get:   func() string { return strOf(payload["url"]) },
+			set:   func(v string) { payload["url"] = v },
 		})
 	}
 	return slots
@@ -1834,25 +2177,11 @@ func bodyAudioSlots(body map[string]any) []bodyImageSlot {
 	addScalar(body, "audio", "audio")
 	addArray(body, "audio_urls")
 	addArray(body, "audios")
+	addArray(body, "reference_audios")
 	if input, ok := body["input"].(map[string]any); ok {
 		addScalar(input, "audio_url", "input.audio_url")
 	}
-	if content, ok := body["content"].([]map[string]any); ok {
-		for i, item := range content {
-			payload, _ := item["audio_url"].(map[string]any)
-			if payload == nil {
-				continue
-			}
-			i := i
-			slots = append(slots, bodyImageSlot{
-				name:  fmt.Sprintf("content[%d].audio_url.url", i),
-				get:   func() string { return contentAudioURL(body, i) },
-				set:   func(value string) { setContentAudioURL(body, i, value) },
-				audio: true,
-			})
-		}
-	}
-	for _, slot := range metadataContentSlots(body) {
+	for _, slot := range bodyImageSlots(body) {
 		if slot.audio {
 			slots = append(slots, slot)
 		}
@@ -1876,59 +2205,76 @@ func setStringAt(container map[string]any, field string, index int, value string
 	}
 }
 
-func contentAudioURL(body map[string]any, index int) string {
-	content, _ := body["content"].([]map[string]any)
-	if index >= len(content) {
-		return ""
+func prepareVideoAudio(ctx context.Context, body map[string]any, mediaDir string, allowInline bool) error {
+	inlineBudget := 63_000_000
+	if _, ark := body["content"]; allowInline && ark {
+		for _, slot := range bodyImageSlots(body) {
+			if !slot.audio && isDataURL(slot.get()) {
+				inlineBudget -= len(slot.get())
+			}
+		}
 	}
-	item, _ := content[index]["audio_url"].(map[string]any)
-	return strOf(item["url"])
-}
-
-func setContentAudioURL(body map[string]any, index int, value string) {
-	content, _ := body["content"].([]map[string]any)
-	if index >= len(content) {
-		return
-	}
-	item, _ := content[index]["audio_url"].(map[string]any)
-	if item != nil {
-		item["url"] = value
-	}
-}
-
-func absolutizeBodyAudios(body map[string]any) error {
+	resolved := make(map[string]string)
 	for _, slot := range bodyAudioSlots(body) {
-		u := slot.get()
-		if !strings.HasPrefix(u, "/media/") {
-			continue
+		url := slot.get()
+		if strings.HasPrefix(url, "/media/") {
+			key := strings.SplitN(url, "?", 2)[0]
+			url = resolved[key]
+			if url == "" {
+				if _, err := MediaPath(key, mediaDir); err != nil {
+					return err
+				}
+				url = storage.RemoteURL(key)
+				if url == "" {
+					if !allowInline {
+						return apperr.Conflict("当前视频通道需要可直接下载的公网参考音频地址")
+					}
+					var err error
+					url, err = inlineVideoAudio(ctx, key, mediaDir)
+					if err != nil {
+						return fmt.Errorf("参考音频 %s：%w", slot.name, err)
+					}
+				}
+				resolved[key] = url
+			}
+			slot.set(url)
 		}
-		publicURL := storage.RemoteURL(u)
-		if publicURL == "" {
-			return apperr.WithStatus(409, "资产参考声音需要配置可公网访问的对象存储")
+		if isDataURL(url) {
+			if !allowInline {
+				return apperr.Conflict("当前视频通道需要可直接下载的公网参考音频地址")
+			}
+			inlineBudget -= len(url)
+			if inlineBudget < 0 {
+				return apperr.Conflict("内联参考素材超过服务商请求大小限制，请使用公网素材地址")
+			}
 		}
-		slot.set(publicURL)
-		log.Printf("[video] 资产参考声音改发公网地址 %s -> %s", slot.name, publicURL)
 	}
 	return nil
 }
 
-// metadataMediaKinds 返回每个素材项的负载字段名（image_url / video_url / audio_url）。
-//
-// 用 type 反推而不是写死 image_url：音频、视频要一起被绝对化，
-// 只处理图片会让参考音频保留相对路径、发出去直接失败。
-func metadataMediaKinds(items []map[string]any) []string {
-	out := make([]string, len(items))
-	for i, it := range items {
-		switch strOf(it["type"]) {
-		case "image_url":
-			out[i] = "image_url"
-		case "video_url":
-			out[i] = "video_url"
-		case "audio_url":
-			out[i] = "audio_url"
-		}
+func inlineVideoAudio(ctx context.Context, key, mediaDir string) (string, error) {
+	mime := storage.MimeByExt(filepath.Ext(key))
+	if mime != "audio/wav" && mime != "audio/mpeg" {
+		return "", apperr.Conflict("参考音频须为 WAV 或 MP3")
 	}
-	return out
+	path, err := storage.LocalizeFile(ctx, mediaDir, key)
+	if err != nil {
+		return "", apperr.Conflict("参考音频无法读取，请重新上传")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", apperr.Conflict("参考音频无法读取，请重新上传")
+	}
+	defer f.Close()
+	const limit = 15_000_000
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(data) == 0 || len(data) > limit {
+		return "", apperr.Conflict("参考音频须可读取且每段不超过 15 MB")
+	}
+	if ext, err := DetectMedia(data, "audio"); err != nil || storage.MimeByExt("."+ext) != mime {
+		return "", apperr.Conflict("参考音频文件内容与 WAV 或 MP3 格式不符")
+	}
+	return "data:" + mime + ";base64," + base64Encode(data), nil
 }
 
 // absolutizeBodyImages 把请求体里的图片地址统一成「网关能直接下载的公网地址」。
@@ -1958,24 +2304,8 @@ func absolutizeBodyImages(ctx context.Context, body map[string]any, mediaDir, ff
 			// 外链素材原样发（网关能不能取到是它的事，我们无法转存）
 			continue
 		}
-		// 音频槽位（content[].audio_url / metadata.content[].audio_url）只改地址，
-		// **绝不走 imageData()**。
-		//
-		// 【2026-11-24 真实故障，别再把这两条路并回去】
-		// bodyImageSlots 为了让音频也换成公网地址，会把 audio_url 一起收进 slots。
-		// 而这里对每个 slot 都调 imageData() 做魔数校验，imageData 的扩展名白名单
-		// 只有 png/jpg/webp —— 于是任何一段配了旁白的镜头，都在提交网关之前就被
-		// 自己拒掉，报「参考图须为已保存的 PNG、JPEG 或 WebP 图片」。
-		// 用户看到的画面是「我生成的是 PNG 啊」，实际被拒的是那条 .mp3 旁白。
-		// （旁白是段内所有镜头共用一条，所以只有第一个镜头配了旁白也会中招。）
-		//
-		// 音频不做 base64 兜底：官方要求大文件不要 Base64，且没有对象存储时
-		// 宁可留相对路径让网关明确报错，也不要塞几十 MB 的 data URL 撑爆请求体。
 		if slot.audio {
-			if abs := storage.RemoteURL(key); abs != "" {
-				slot.set(abs)
-				log.Printf("[video] 参考音频改发公网地址 %s -> %s", slot.name, abs)
-			}
+			// Audio is handled by the selected adapter after image preparation.
 			continue
 		}
 		// 视频槽位同理，只换地址、绝不做图片校验。
@@ -1988,7 +2318,6 @@ func absolutizeBodyImages(ctx context.Context, body map[string]any, mediaDir, ff
 		if slot.video {
 			if abs := storage.RemoteURL(key); abs != "" {
 				slot.set(abs)
-				log.Printf("[video] 参考视频改发公网地址 %s -> %s", slot.name, abs)
 			}
 			continue
 		}
@@ -2018,52 +2347,6 @@ func absolutizeBodyImages(ctx context.Context, body map[string]any, mediaDir, ff
 		slot.set(abs)
 		log.Printf("[video] 图片改发公网地址 %s -> %s", slot.name, abs)
 	}
-	// 参考音频同理：网关要在服务端下载 wav/mp3，本地 /media/ 相对路径它取不到。
-	// 音频不做 base64 兜底 —— 官方要求「大文件不要用 Base64」，且这里没有
-	// 图片那套魔数校验可复用；没有对象存储时宁可留相对路径让网关明确报错，
-	// 也不要塞一个几十 MB 的 data URL 把请求体撑到超限（上限 64 MB）。
-	//
-	// metadata.content 也要扫：方舟原生模型走网关时音频在那里（见 arkGatewayBody）。
-	if audios, ok := body["content"].([]map[string]any); ok {
-		for i := range audios {
-			if strOf(audios[i]["type"]) != "audio_url" {
-				continue
-			}
-			au, _ := audios[i]["audio_url"].(map[string]any)
-			if au == nil {
-				continue
-			}
-			u := strOf(au["url"])
-			if u == "" || isDataURL(u) || !strings.HasPrefix(u, "/media/") {
-				continue
-			}
-			if abs := storage.RemoteURL(u); abs != "" {
-				au["url"] = abs
-				log.Printf("[video] 参考音频改发公网地址 content[%d].audio_url -> %s", i, abs)
-			}
-		}
-	}
-	if md, ok := body["metadata"].(map[string]any); ok {
-		if items, ok := md["content"].([]map[string]any); ok {
-			for i := range items {
-				if strOf(items[i]["type"]) != "audio_url" {
-					continue
-				}
-				au, _ := items[i]["audio_url"].(map[string]any)
-				if au == nil {
-					continue
-				}
-				u := strOf(au["url"])
-				if u == "" || isDataURL(u) || !strings.HasPrefix(u, "/media/") {
-					continue
-				}
-				if abs := storage.RemoteURL(u); abs != "" {
-					au["url"] = abs
-					log.Printf("[video] 参考音频改发公网地址 metadata.content[%d].audio_url -> %s", i, abs)
-				}
-			}
-		}
-	}
 	return inlined, nil
 }
 
@@ -2072,9 +2355,18 @@ func isDataURL(s string) bool { return strings.HasPrefix(s, "data:") }
 
 // yuanjetVideoRequest 把 Seedance 原生请求体转换为 Yuanjet /videos 契约，模型名保持不变。
 func yuanjetVideoRequest(native map[string]any) (map[string]any, error) {
+	return yuanjetVideoRequestWithConfig(native, nil)
+}
+
+func yuanjetVideoRequestWithConfig(native map[string]any, cfg *Config) (map[string]any, error) {
 	logical := strOf(native["model"])
 	if logical == "" {
 		return nil, apperr.WithStatus(409, "视频模型未指定")
+	}
+	// Sand.ai 原生 parts[] 已经是对外契约；走 Yuanjet /videos 兼容层时
+	// 不要再拆成 content[]/reference_images 的旧形状。
+	if _, ok := native["parts"]; ok {
+		return native, nil
 	}
 	content, _ := native["content"].([]map[string]any)
 	var texts []string
@@ -2095,6 +2387,15 @@ func yuanjetVideoRequest(native map[string]any) (map[string]any, error) {
 	// 那是 minimax / cdance 的字段形状，不认识 audio_url。
 	if isArkSeedance(logical) {
 		return arkGatewayBody(native, content), nil
+	}
+	// HappyWan 不允许走 Yuanjet 扁平契约。即使 GenerateVideo 的调度被旧配置
+	// 带到这里，也直接拒绝，避免发出 reference_images / seconds / aspect_ratio。
+	if happywanRe.MatchString(logical) {
+		return nil, apperr.WithStatus(409, "HappyWan 必须使用官方 DashScope 接口，不支持 Yuanjet 扁平格式")
+	}
+	// Muse 走 New API 的标准扁平视频字段，不是 cdance 的 content[] 契约。
+	if museVideoRe.MatchString(logical) {
+		return museVideoGatewayBody(native, content, prompt)
 	}
 	if logical == "minimax-h3" {
 		return map[string]any{
@@ -2206,6 +2507,379 @@ func yuanjetVideoRequest(native map[string]any) (map[string]any, error) {
 	return body, nil
 }
 
+type gatewayMediaParts struct {
+	firstFrame string
+	lastFrame  string
+	images     []string
+	videos     []string
+	audios     []string
+}
+
+func parseGatewayContentMedia(content []map[string]any) gatewayMediaParts {
+	var media gatewayMediaParts
+	for _, item := range content {
+		switch strOf(item["type"]) {
+		case "image_url":
+			payload, _ := item["image_url"].(map[string]any)
+			url := strOf(payload["url"])
+			if url == "" {
+				continue
+			}
+			switch strOf(item["role"]) {
+			case "first_frame":
+				media.firstFrame = url
+			case "last_frame":
+				media.lastFrame = url
+			default:
+				media.images = append(media.images, url)
+			}
+		case "video_url":
+			payload, _ := item["video_url"].(map[string]any)
+			if url := strOf(payload["url"]); url != "" {
+				media.videos = append(media.videos, url)
+			}
+		case "audio_url":
+			payload, _ := item["audio_url"].(map[string]any)
+			if url := strOf(payload["url"]); url != "" {
+				media.audios = append(media.audios, url)
+			}
+		}
+	}
+	return media
+}
+
+// happyWanDashScopeBody 组装 HappyWan 官方 DashScope 契约：
+//
+//	{ model, input: { prompt, media: [{type,url}] }, parameters: {
+//	    reference_task_type, resolution, ratio, duration, audio, return_last_frame } }
+//
+// 与 Yuanjet 的扁平字段（seconds / reference_images）不同，这里必须用
+// input.media[]；任务提交/轮询仍走 generateDashscope。
+func happyWanDashScopeBody(project, shot map[string]any, cfg *Config, duration int, mode, model, resolution string, audio bool, placement scenePlacementMode) (map[string]any, error) {
+	capability := cfg.VideoModelCapability(model)
+	if err := cfg.ValidateVideoDuration(model, duration); err != nil {
+		return nil, err
+	}
+	framesMode := videoUsesFirstFrame(mode, shot)
+	refs, err := referenceAssets(project, shot, placement)
+	if err != nil {
+		return nil, err
+	}
+	promptRefs := refs
+	if framesMode || mode == "text" {
+		promptRefs = nil
+	}
+	prompt, _ := videoShotPrompt(project, shot, promptRefs, placement)
+
+	media := []map[string]any{}
+	videoURLs := []string{}
+	audioURLs := []string{}
+
+	if framesMode {
+		if !capability.AllowsReference("first_frame") {
+			return nil, apperr.WithStatus(409, "当前 HappyWan 模型配置不允许首帧")
+		}
+		firstFrame := strOf(shot["image"])
+		if firstFrame == "" {
+			return nil, apperr.WithStatus(409, "请先生成或上传镜头首帧")
+		}
+		media = append(media, map[string]any{"type": "first_frame", "url": firstFrame})
+		if lastFrame := strOf(shot["lastFrame"]); lastFrame != "" {
+			if !capability.AllowsReference("last_frame") {
+				return nil, apperr.WithStatus(409, "当前 HappyWan 模型配置不允许尾帧")
+			}
+			media = append(media, map[string]any{"type": "last_frame", "url": lastFrame})
+		}
+	} else if mode != "text" {
+		if len(refs) > 0 {
+			if !capability.AllowsReference("image") {
+				return nil, apperr.WithStatus(409, "当前 HappyWan 模型配置不允许参考图")
+			}
+			if capability.MaxImages > 0 && len(refs) > capability.MaxImages {
+				return nil, apperr.WithStatus(409, "HappyWan 参考图超过后台配置上限")
+			}
+			for _, asset := range refs {
+				if image := strOf(asset["image"]); image != "" {
+					media = append(media, map[string]any{"type": "reference_image", "url": image})
+				}
+			}
+		}
+		videoURLs = referenceVideoURLs(shot)
+		if len(videoURLs) > 0 {
+			if !capability.AllowsReference("video") {
+				return nil, apperr.WithStatus(409, "当前 HappyWan 模型配置不允许参考视频")
+			}
+			if !cfg.VideoReferenceEnabled && !boolOf(shot["canvasNode"]) {
+				return nil, apperr.WithStatus(409, "参考视频生成尚未开放")
+			}
+			if capability.MaxVideos > 0 && len(videoURLs) > capability.MaxVideos {
+				return nil, apperr.WithStatus(409, "HappyWan 参考视频超过后台配置上限")
+			}
+			for _, url := range videoURLs {
+				media = append(media, map[string]any{"type": "reference_video", "url": url})
+			}
+			videoLabels := make([]string, len(videoURLs))
+			for i := range videoURLs {
+				videoLabels[i] = "视频" + itoaStr(i+1)
+			}
+			prompt = appendPromptLine(prompt, strings.Join(videoLabels, "、")+"用于参考人物动作、节奏与镜头运动。")
+		}
+		assetAudios := assetReferenceAudios(project, shot)
+		for _, item := range assetAudios {
+			audioURLs = append(audioURLs, item.URL)
+		}
+		if narrationURL, narrationText, ok := shotNarration(shot); ok {
+			audioURLs = append(audioURLs, narrationURL)
+			if narrationText != "" {
+				prompt = appendPromptLine(prompt, narrationPromptLine("音频"+itoaStr(len(audioURLs)), narrationText))
+			}
+		}
+		audioURLs = append(audioURLs, referenceAudioURLs(shot)...)
+		if len(audioURLs) > 0 {
+			if !capability.AllowsReference("audio") {
+				return nil, apperr.WithStatus(409, "当前 HappyWan 模型配置不允许参考音频")
+			}
+			if capability.MaxAudios > 0 && len(audioURLs) > capability.MaxAudios {
+				return nil, apperr.WithStatus(409, "HappyWan 参考音频超过后台配置上限")
+			}
+			for _, url := range audioURLs {
+				media = append(media, map[string]any{"type": "reference_audio", "url": url})
+			}
+			prompt = applyAudioReferencePrompt(prompt, shot, assetAudios, "@音频")
+		}
+	}
+
+	if (mode == "reference" || mode == "video-reference") && len(media) == 0 {
+		return nil, apperr.WithStatus(409, "参考生视频请至少选择一个参考图、参考视频或参考音频")
+	}
+	if len([]rune(prompt)) > 25000 {
+		return nil, apperr.Conflict("HappyWan 提示词不能超过 25000 个字符")
+	}
+
+	taskType := "auto"
+	if mode == "reference" || mode == "video-reference" || (len(media) > 0 && !framesMode) {
+		taskType = "reference"
+	}
+	ratio := videoOutputRatio(project, shot, model)
+	if framesMode {
+		// Reference generation can keep the selected ratio; frame generation follows its input.
+		ratio = "adaptive"
+	}
+	parameters := map[string]any{
+		"reference_task_type": taskType,
+		"resolution":          strings.ToUpper(resolution),
+		"ratio":               ratio,
+		"duration":            duration,
+		"audio":               audio,
+		"return_last_frame":   true,
+		"watermark":           cfg.VisibleWatermark,
+	}
+	input := map[string]any{"prompt": prompt}
+	if len(media) > 0 {
+		input["media"] = media
+	}
+	return map[string]any{"model": model, "input": input, "parameters": parameters}, nil
+}
+
+// sandMuseRequest 组装 Sand.ai 原生 /v2/generations 契约：
+//
+//	{ model, parts: [{type:"text",text}, {type:"reference_image",image:{url}}, ...],
+//	  duration, aspectRatio, resolution, generateAudio }
+//
+// parts[] 没有首尾帧角色；使用这个旧格式的任务按顺序发送参考图。
+func sandMuseRequest(project, shot map[string]any, cfg *Config, duration int, mode, model string, audio bool, placement scenePlacementMode, route sandVideoRoute) (map[string]any, error) {
+	capability := cfg.VideoModelCapability(model)
+	// Sand.ai 允许 duration=-1 由模型自选；其余正整数仍按能力区间校验。
+	if duration != -1 {
+		if err := cfg.ValidateVideoDuration(model, duration); err != nil {
+			return nil, err
+		}
+	}
+	framesMode := videoUsesFirstFrame(mode, shot)
+	refs, err := referenceAssets(project, shot, placement)
+	if err != nil {
+		return nil, err
+	}
+	promptRefs := refs
+	if framesMode || mode == "text" {
+		promptRefs = nil
+	}
+	prompt, _ := videoShotPrompt(project, shot, promptRefs, placement)
+	canvas := boolOf(shot["canvasNode"])
+	useAudioNotes := cfg.VideoAPIStyle == "sand" && route.audioPrompt != sandAudioGenericSummary
+
+	parts := []map[string]any{{"type": "text", "text": prompt}}
+	imageURLs := []string{}
+	videoURLs := []string{}
+	var audioRefs []arkRefAudio
+	var assetAudios []arkRefAudio
+
+	if framesMode {
+		// Keep the old native request body for tasks already submitted this way.
+		frameCapability := DefaultVideoCapability(model).Overlay(cfg.VideoCapabilities[model])
+		imageURLs, err = sandFrameImages(shot, frameCapability)
+		if err != nil {
+			return nil, err
+		}
+	} else if mode != "text" {
+		for _, asset := range refs {
+			if image := strOf(asset["image"]); image != "" {
+				imageURLs = append(imageURLs, image)
+			}
+		}
+		videoURLs = referenceVideoURLs(shot)
+		if len(videoURLs) > 0 {
+			if !capability.AllowsReference("video") {
+				return nil, apperr.WithStatus(409, "当前 Muse 模型配置不允许参考视频")
+			}
+			if !cfg.VideoReferenceEnabled && !boolOf(shot["canvasNode"]) {
+				return nil, apperr.WithStatus(409, "参考视频生成尚未开放")
+			}
+		}
+		assetAudios = assetReferenceAudios(project, shot)
+		audioRefs = sandReferenceAudios(shot, assetAudios)
+	}
+	if (mode == "reference" || mode == "video-reference") && len(imageURLs)+len(videoURLs)+len(audioRefs) == 0 {
+		return nil, apperr.Conflict("参考素材模式至少需要一张图片、一段视频或一段音频")
+	}
+
+	if len(imageURLs) > 0 {
+		if !capability.AllowsReference("image") {
+			return nil, apperr.WithStatus(409, "当前 Muse 模型配置不允许参考图")
+		}
+		if capability.MaxImages > 0 && len(imageURLs) > capability.MaxImages {
+			return nil, apperr.WithStatus(409, "Muse 参考图超过后台配置上限")
+		}
+		for _, url := range imageURLs {
+			parts = append(parts, map[string]any{"type": "reference_image", "image": map[string]any{"url": url}})
+		}
+	}
+	if len(videoURLs) > 0 {
+		if capability.MaxVideos > 0 && len(videoURLs) > capability.MaxVideos {
+			return nil, apperr.WithStatus(409, "Muse 参考视频超过后台配置上限")
+		}
+		for _, url := range videoURLs {
+			parts = append(parts, map[string]any{"type": "reference_video", "video": map[string]any{"url": url}})
+		}
+	}
+	if len(audioRefs) > 0 {
+		if !capability.AllowsReference("audio") {
+			return nil, apperr.WithStatus(409, model+" 不支持参考音频。请在后台「模型与密钥 → 视频 → 模型能力」中为该模型开启「参考音频」。")
+		}
+		if capability.MaxAudios > 0 && len(audioRefs) > capability.MaxAudios {
+			return nil, apperr.WithStatus(409, model+" 的参考音频超过后台配置上限")
+		}
+		for _, ref := range audioRefs {
+			parts = append(parts, map[string]any{"type": "reference_audio", "audio": map[string]any{"url": ref.URL}})
+		}
+	}
+	prompt = appendSandVideoReferences(prompt, len(videoURLs))
+	switch {
+	case !canvas && useAudioNotes:
+		prompt = sandStoryboardAudioPrompt(prompt, promptRefs, audioRefs, route.audioPrompt)
+	case canvas:
+		if useAudioNotes && len(audioRefs) > 0 {
+			prompt = sandCanvasAudioPrompt(prompt, shot, assetAudios, route.audioPrompt)
+		} else {
+			prompt = applyAudioReferencePrompt(prompt, shot, assetAudios, "音频")
+		}
+		if first := slices.IndexFunc(audioRefs, func(ref arkRefAudio) bool { return ref.Kind == "unbound" }); first >= 0 {
+			prompt = appendSandLegacyAudioReferences(prompt, first+1, len(audioRefs)-first)
+		}
+	default:
+		prompt = appendSandLegacyAudioReferences(prompt, 1, len(audioRefs))
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return nil, apperr.WithStatus(409, "Muse 需要至少一句非空的镜头描述")
+	}
+	parts[0]["text"] = prompt
+	if len(parts) > 21 {
+		return nil, apperr.WithStatus(409, "Muse 单次请求最多 21 项素材（含文本）")
+	}
+	if len([]rune(prompt)) > 15000 {
+		return nil, apperr.WithStatus(409, "Muse 提示词超过 15000 个字符")
+	}
+
+	ratio := videoOutputRatio(project, shot, model)
+	if framesMode {
+		ratio = "adaptive"
+	}
+	if !validSandRatio(ratio) {
+		ratio = "16:9"
+	}
+	upstreamModel := model
+	if cfg.VideoAPIStyle == "sand" {
+		// Sand.ai 官方模型名是 magi-2；后台仍用 muse-video-cdn 作为逻辑名。
+		switch model {
+		case "muse-video", "muse-video-cdn":
+			upstreamModel = "magi-2"
+		}
+	}
+	body := map[string]any{
+		"model":         upstreamModel,
+		"parts":         parts,
+		"duration":      duration,
+		"aspectRatio":   ratio,
+		"resolution":    "1080p",
+		"generateAudio": audio,
+	}
+	if route.resumeWithoutEnhancement && useAudioNotes && len(audioRefs) > 0 {
+		// Keep the saved request fingerprint for tasks submitted before the default was restored.
+		body["enhancePrompt"] = false
+	}
+	if origin := officialSandOrigin(cfg.VideoBase); cfg.VisibleWatermark && origin != nil && strings.EqualFold(origin.Hostname(), "api.sandai.cn") {
+		body["watermark"] = true // Documented by Sand's China endpoint.
+	}
+	return body, nil
+}
+
+func validSandRatio(value string) bool {
+	switch value {
+	case "21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive":
+		return true
+	}
+	return false
+}
+
+// museVideoGatewayBody uses Muse's flat OpenAI video fields. Muse has no
+// first_frame/last_frame fields; frames are passed as ordered reference images.
+func museVideoGatewayBody(native map[string]any, content []map[string]any, prompt string) (map[string]any, error) {
+	media := parseGatewayContentMedia(content)
+	if len(media.videos) > 0 || len(media.audios) > 0 {
+		return nil, apperr.WithStatus(409, "Muse Video 不支持参考视频或参考音频")
+	}
+	images := append([]string{}, media.images...)
+	if media.firstFrame != "" {
+		images = append([]string{media.firstFrame}, images...)
+	}
+	if media.lastFrame != "" {
+		images = append(images, media.lastFrame)
+	}
+	if len(images) > 10 {
+		return nil, apperr.WithStatus(409, "Muse Video 每次最多支持 10 张参考图")
+	}
+	body := map[string]any{
+		"model":   strOf(native["model"]),
+		"prompt":  prompt,
+		"seconds": int(floatOf(native["duration"])),
+		"ratio":   museVideoRatio(strOf(native["ratio"])),
+	}
+	if resolution := strings.ToLower(strOf(native["resolution"])); resolution != "" {
+		body["resolution"] = resolution
+	}
+	if len(images) > 0 {
+		body["reference_images"] = images
+	}
+	return body, nil
+}
+
+func museVideoRatio(value string) string {
+	if strings.TrimSpace(value) == "9:16" {
+		return "9:16"
+	}
+	return "16:9"
+}
+
 // videoGatewayResolution 网关对分辨率的书写要求不一致：yuanjet 的 minimax-h3
 // 只认大写的 768P / 2K，传小写会被 400 拒绝（resolution must be 768P or 2K），
 // 而 cdance 系列只认小写。这里按模型统一收口，避免调用方到处判断。
@@ -2221,7 +2895,7 @@ func videoGatewayResolution(model string, value any) any {
 // 内联参考图 → POST /videos 提交 → GET /videos/{id} 轮询 → /videos/{id}/content 下载 → 抽尾帧。
 // 提交/轮询路径是 /videos，响应无 data 包装、无 code 字段，模型名保持逻辑名不变。
 func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir string, native map[string]any, logicalModel, id string, vo VideoOptions) (map[string]any, error) {
-	body, err := yuanjetVideoRequest(native)
+	body, err := yuanjetVideoRequestWithConfig(native, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -2247,7 +2921,7 @@ func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpe
 		} else if inlined > 0 {
 			log.Printf("[video] 未配置对象存储，%d 张图片退回内联 data URL（yuanjet 网关可能拒绝）", inlined)
 		}
-		if err := absolutizeBodyAudios(body); err != nil {
+		if err := prepareVideoAudio(ctx, body, mediaDir, false); err != nil {
 			return nil, err
 		}
 
@@ -2265,6 +2939,9 @@ func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpe
 			taskID = strOf(resp["task_id"])
 		}
 		if !validTaskID(taskID) {
+			if err := generationResponseError(resp, cfg.VideoKey); err != nil {
+				return nil, err
+			}
 			return nil, apperr.WithStatus(502, "视频服务未返回任务编号；为避免重复计费，请先核查服务商记录")
 		}
 		// 提交成功立刻把快照交给 worker 落库：此后无论下载/抽帧成不成功，
@@ -2274,6 +2951,9 @@ func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpe
 				"id": taskID, "fingerprint": fingerprint, "kind": "video",
 				"createdAt": time.Now().UTC().Format(time.RFC3339Nano),
 			})
+		}
+		if err := videoSubmissionFailure(resp, taskID, cfg.VideoKey); err != nil {
+			return nil, err
 		}
 	} else {
 		log.Printf("[video] 复用已提交的服务商任务 %s（未重新提交）", taskID)
@@ -2287,17 +2967,16 @@ func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpe
 			return nil, apperr.New("任务已取消")
 		}
 		if time.Now().After(deadline) {
-			return nil, apperr.WithStatus(504, "视频生成仍未完成；重试会接着查询这条已提交的服务商任务，不会重复提交")
+			return nil, videoPollingTimeout()
 		}
 		time.Sleep(time.Duration(cfg.VideoPollMs) * time.Millisecond)
 		result, err := RequestJSON(ctx, httpc, pollURL, cfg.VideoKey, nil, 30*time.Second, 1024*1024)
 		if err != nil {
 			continue
 		}
-		// OpenAI 标准：顶层 status 直接是 queued/in_progress/succeeded/failed。
-		status := strings.ToUpper(strOf(result["status"]))
-		switch status {
-		case "SUCCESS", "SUCCEEDED", "COMPLETED":
+		rawStatus, _ := videoTaskStatusFrom(result)
+		switch normalizeVideoTaskStatus(rawStatus) {
+		case "SUCCEEDED":
 			reportProgress(ctx, 85)
 			bytes, err := downloadYuanjetContent(ctx, httpc, cfg.VideoBase, cfg.VideoKey, taskID, videoDownloadLimit(strOf(native["resolution"])))
 			if err != nil {
@@ -2333,21 +3012,259 @@ func generateYuanjet(ctx context.Context, httpc *http.Client, cfg *Config, ffmpe
 				"source": "live", "model": logicalModel,
 				"remoteTaskId": taskID, "generatedAudio": genAudio,
 			}, nil
-		case "FAILURE", "FAILED", "CANCELED", "CANCELLED", "EXPIRED":
-			return nil, videoTaskFailure(status, taskID, result, cfg.VideoKey)
-		case "NOT_START", "SUBMITTED", "QUEUED", "PENDING", "IN_PROGRESS", "RUNNING", "PROCESSING", "UNKNOWN":
-			if status == "IN_PROGRESS" || status == "RUNNING" || status == "PROCESSING" {
-				reportProgress(ctx, 50)
-			}
-			continue
-		default:
-			return nil, apperr.WithStatus(502, "视频任务状态无法识别，重试会接着查询同一条任务")
+		case "FAILED", "CANCELED", "EXPIRED":
+			return nil, videoTaskFailure(rawStatus, taskID, result, cfg.VideoKey)
+		case "RUNNING":
+			reportProgress(ctx, 50)
 		}
 	}
 }
 
+// generateSandAI 走 Sand.ai 原生契约：POST /v2/generations 返回 {id}，
+// GET /v2/generations/{id} 返回 status / output.videoUrl。
+func generateSandAI(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir string, body map[string]any, logicalModel, id string, vo VideoOptions) (map[string]any, error) {
+	base := strings.TrimRight(cfg.VideoBase, "/")
+	if origin := officialSandOrigin(cfg.VideoBase); origin != nil {
+		base = origin.String()
+	}
+	fingerprint, err := GenerationCheckpoint(base, body, vo.Resume,
+		"镜头或生成配置已发生变化，不能复用上次的服务商任务；请先核查服务商记录，再决定是否新建任务")
+	if err != nil {
+		return nil, err
+	}
+
+	taskID := RemoteTaskID(vo.Resume)
+	if taskID == "" {
+		if err := prepareSandMedia(ctx, httpc, cfg, body, mediaDir); err != nil {
+			return nil, err
+		}
+		submitURL := base + "/v2/generations"
+		resp, err := RequestJSON(ctx, httpc, submitURL, cfg.VideoKey, body, 60*time.Second, 1024*1024)
+		if err != nil {
+			return nil, err
+		}
+		taskID = strOf(resp["id"])
+		if taskID == "" {
+			if err := generationResponseError(resp, cfg.VideoKey); err != nil {
+				return nil, err
+			}
+			return nil, apperr.WithStatus(502, "Muse 未返回任务 ID；为避免重复计费，请先核查服务商记录")
+		}
+		if vo.OnCreated != nil {
+			vo.OnCreated(map[string]any{
+				"id": taskID, "fingerprint": fingerprint, "kind": "video",
+				"createdAt": time.Now().UTC().Format(time.RFC3339Nano),
+			})
+		}
+		if err := videoSubmissionFailure(resp, taskID, cfg.VideoKey); err != nil {
+			return nil, err
+		}
+	} else {
+		log.Printf("[video] 复用已提交的 Muse 任务 %s（未重新提交）", taskID)
+	}
+
+	reportProgress(ctx, 20)
+	deadline := time.Now().Add(time.Duration(cfg.VideoTimeout) * time.Millisecond)
+	pollURL := base + "/v2/generations/" + url.PathEscape(taskID)
+	for {
+		if ctx.Err() != nil {
+			return nil, apperr.New("任务已取消")
+		}
+		if time.Now().After(deadline) {
+			return nil, videoPollingTimeout()
+		}
+		time.Sleep(time.Duration(cfg.VideoPollMs) * time.Millisecond)
+		statusResp, err := RequestJSON(ctx, httpc, pollURL, cfg.VideoKey, nil, 30*time.Second, 1024*1024)
+		if err != nil {
+			continue
+		}
+		rawStatus, _ := videoTaskStatusFrom(statusResp)
+		switch normalizeVideoTaskStatus(rawStatus) {
+		case "SUCCEEDED":
+			reportProgress(ctx, 85)
+			output, _ := statusResp["output"].(map[string]any)
+			videoURL := strOf(output["videoUrl"])
+			if videoURL == "" {
+				return nil, apperr.WithStatus(502, "Muse 未返回视频地址，请核查服务商记录")
+			}
+			bytes, err := DownloadMedia(ctx, httpc, videoURL, append(cfg.VideoHosts, hostOf(videoURL)), 128*1024*1024)
+			if err != nil {
+				return nil, err
+			}
+			if len(bytes) < 12 || string(bytes[4:8]) != "ftyp" {
+				return nil, apperr.WithStatus(502, "Muse 生成结果不是有效的 MP4 文件")
+			}
+			filename := id + ".mp4"
+			path := filepath.Join(mediaDir, filename)
+			if err := os.WriteFile(path, bytes, 0o600); err != nil {
+				return nil, err
+			}
+			makeFastStart(ctx, ffmpegPath, path)
+			storage.Upload(ctx, path, "/media/"+filename, "video/mp4")
+			return map[string]any{
+				"video": "/media/" + filename, "lastFrame": "",
+				"source": "live", "model": logicalModel,
+				"remoteTaskId": taskID, "generatedAudio": body["generateAudio"] != false,
+			}, nil
+		case "FAILED", "CANCELED", "EXPIRED":
+			return nil, videoTaskFailure(rawStatus, taskID, statusResp, cfg.VideoKey)
+		case "RUNNING":
+			reportProgress(ctx, 50)
+		}
+	}
+}
+
+// videoTaskObject 从响应里取对象字段；个别中转网关会把 output/data 再序列化成字符串。
+func videoTaskObject(response map[string]any, key string) map[string]any {
+	if response == nil {
+		return nil
+	}
+	switch value := response[key].(type) {
+	case map[string]any:
+		return value
+	case string:
+		var nested map[string]any
+		if json.Unmarshal([]byte(value), &nested) == nil {
+			return nested
+		}
+	}
+	return nil
+}
+
+// videoTaskStatusFrom 统一读取视频任务查询状态。
+//
+// 官方 DashScope / HappyWan 是 output.task_status；但中转网关可能只回顶层
+// status，或者包一层 data。之前只认 output.task_status，网关稍一变形就会把
+// 已经提交成功的任务判成「状态无法识别」。
+func videoTaskStatusFrom(response map[string]any) (string, map[string]any) {
+	if response == nil {
+		return "", nil
+	}
+	sources := make([]map[string]any, 0, 4)
+	for _, key := range []string{"output", "data", "result"} {
+		if source := videoTaskObject(response, key); source != nil {
+			sources = append(sources, source)
+		}
+	}
+	sources = append(sources, response)
+	for _, source := range sources {
+		for _, key := range []string{"task_status", "taskStatus", "status", "state"} {
+			raw := strings.TrimSpace(strOf(source[key]))
+			if raw != "" {
+				code, _ := codeOf(source)
+				switch strings.ToLower(code) {
+				case "fail_to_fetch_task", "task_not_found", "invalidtaskid":
+					// The gateway reports a lookup failure, not a task result.
+					return "", nil
+				}
+				return strings.ToUpper(raw), source
+			}
+		}
+	}
+	return "", nil
+}
+
+// normalizeVideoTaskStatus 把各网关的状态别名归并成稳定的几个终态/中间态。
+func normalizeVideoTaskStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "SUCCESS", "SUCCESSFUL", "SUCCEEDED", "COMPLETE", "COMPLETED", "FINISH", "FINISHED", "DONE", "OK":
+		return "SUCCEEDED"
+	case "FAILED", "FAILURE", "FAIL", "ERROR", "ERRORED":
+		return "FAILED"
+	case "CANCELED", "CANCELLED":
+		return "CANCELED"
+	case "EXPIRED":
+		return "EXPIRED"
+	case "UNKNOWN":
+		return "UNKNOWN"
+	case "PENDING", "QUEUED", "QUEUEING", "SUBMITTED", "NOT_START", "NOTSTARTED", "WAITING", "CREATED":
+		return "PENDING"
+	case "RUNNING", "IN_PROGRESS", "INPROGRESS", "PROCESSING", "GENERATING", "STARTED", "SUSPENDED":
+		return "RUNNING"
+	}
+	return ""
+}
+
+// videoSuccessCode 判断网关是不是把 code 字段当 HTTP 状态/成功标记返回。
+func videoSuccessCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "0", "200", "ok", "success", "succeeded":
+		return true
+	}
+	return false
+}
+
+// videoTaskVideoURL 兼容 output.video_url / output.videoUrl / content.video_url / results[0].url。
+func videoTaskVideoURL(statusSource, response map[string]any) string {
+	sources := []map[string]any{statusSource, response}
+	for _, key := range []string{"output", "data", "result"} {
+		if source := videoTaskObject(response, key); source != nil {
+			sources = append(sources, source)
+		}
+	}
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		for _, key := range []string{"video_url", "videoUrl", "url"} {
+			if value := strings.TrimSpace(strOf(source[key])); value != "" {
+				return value
+			}
+		}
+		if content := videoTaskObject(source, "content"); content != nil {
+			for _, key := range []string{"video_url", "videoUrl", "url"} {
+				if value := strings.TrimSpace(strOf(content[key])); value != "" {
+					return value
+				}
+			}
+		}
+		if results, ok := source["results"].([]any); ok {
+			for _, item := range results {
+				entry, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, key := range []string{"video_url", "videoUrl", "url"} {
+					if value := strings.TrimSpace(strOf(entry[key])); value != "" {
+						return value
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// videoTaskLastFrameURL 读取尾帧地址。
+func videoTaskLastFrameURL(statusSource, response map[string]any) string {
+	sources := []map[string]any{statusSource, response}
+	for _, key := range []string{"output", "data", "result"} {
+		if source := videoTaskObject(response, key); source != nil {
+			sources = append(sources, source)
+		}
+	}
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		for _, key := range []string{"last_frame_url", "lastFrameUrl", "last_frame"} {
+			if value := strings.TrimSpace(strOf(source[key])); value != "" {
+				return value
+			}
+		}
+		if content := videoTaskObject(source, "content"); content != nil {
+			for _, key := range []string{"last_frame_url", "lastFrameUrl", "last_frame"} {
+				if value := strings.TrimSpace(strOf(content[key])); value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // generateDashscope 对齐 generateVideo 的 dashscope 分支（异步提交 + 轮询 + 下载校验）。
-func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, mediaDir string, body map[string]any, logicalModel, id string, vo VideoOptions) (map[string]any, error) {
+func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir string, body map[string]any, logicalModel, id string, vo VideoOptions) (map[string]any, error) {
 	base := strings.TrimRight(cfg.VideoBase, "/")
 	fingerprint, err := GenerationCheckpoint(base, body, vo.Resume,
 		"镜头或生成配置已发生变化，不能复用上次的服务商任务；请先核查服务商记录，再决定是否新建任务")
@@ -2357,7 +3274,12 @@ func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, med
 
 	taskID := RemoteTaskID(vo.Resume)
 	if taskID == "" {
-		if err := absolutizeBodyAudios(body); err != nil {
+		if inlined, err := absolutizeBodyImages(ctx, body, mediaDir, ffmpegPath, logicalModel); err != nil {
+			return nil, err
+		} else if inlined > 0 {
+			log.Printf("[video] 未配置对象存储，%d 张图片退回内联 data URL", inlined)
+		}
+		if err := prepareVideoAudio(ctx, body, mediaDir, happywanRe.MatchString(logicalModel)); err != nil {
 			return nil, err
 		}
 		submitURL := base + "/services/aigc/video-generation/video-synthesis"
@@ -2369,6 +3291,9 @@ func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, med
 		output, _ := resp["output"].(map[string]any)
 		taskID, _ = output["task_id"].(string)
 		if taskID == "" {
+			if err := generationResponseError(resp, cfg.VideoKey); err != nil {
+				return nil, err
+			}
 			return nil, apperr.WithStatus(502, "视频服务未返回任务编号；为避免重复计费，请先核查服务商记录")
 		}
 		if vo.OnCreated != nil {
@@ -2377,6 +3302,10 @@ func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, med
 				"createdAt": time.Now().UTC().Format(time.RFC3339Nano),
 			})
 		}
+		if err := videoSubmissionFailure(resp, taskID, cfg.VideoKey); err != nil {
+			return nil, err
+		}
+		log.Printf("[video] DashScope 已提交 model=%s base=%s task=%s", logicalModel, base, taskID)
 	} else {
 		log.Printf("[video] 复用已提交的服务商任务 %s（未重新提交）", taskID)
 	}
@@ -2384,35 +3313,48 @@ func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, med
 	reportProgress(ctx, 20)
 	deadline := time.Now().Add(time.Duration(cfg.VideoTimeout) * time.Millisecond)
 	pollURL := base + "/tasks/" + taskID
+	unknownPolls := 0
 	for {
 		if ctx.Err() != nil {
 			return nil, apperr.New("任务已取消")
 		}
 		if time.Now().After(deadline) {
-			return nil, apperr.WithStatus(504, "视频生成仍未完成；重试会接着查询这条已提交的服务商任务，不会重复提交")
+			return nil, videoPollingTimeout()
 		}
 		time.Sleep(time.Duration(cfg.VideoPollMs) * time.Millisecond)
 		statusResp, err := RequestJSON(ctx, httpc, pollURL, cfg.VideoKey, nil, 30*time.Second, 1024*1024)
 		if err != nil {
+			// 任务已经提交成功，轮询网络抖动不能直接把任务判死。
 			continue
 		}
-		out, _ := statusResp["output"].(map[string]any)
-		status, _ := out["task_status"].(string)
-		switch strings.ToUpper(status) {
+		rawStatus, statusSource := videoTaskStatusFrom(statusResp)
+		status := normalizeVideoTaskStatus(rawStatus)
+		if status == "" || status == "UNKNOWN" {
+			// 任务刚建好时个别网关会先回 {} / 只有 request_id，不能第一拍就判死。
+			unknownPolls++
+			if unknownPolls <= 3 {
+				raw, _ := json.Marshal(statusResp)
+				log.Printf("[video] DashScope 查询状态缺失/未知 model=%s task=%s status=%q response=%s",
+					logicalModel, taskID, rawStatus, clipText(jobtrace.Text(string(raw), cfg.VideoKey), 800))
+			}
+			continue
+		}
+		unknownPolls = 0
+		switch status {
 		case "SUCCEEDED":
 			reportProgress(ctx, 85)
-			videoURL, _ := out["video_url"].(string)
-			if videoURL == "" {
-				if results, ok := out["results"].([]any); ok && len(results) > 0 {
-					if r, ok := results[0].(map[string]any); ok {
-						videoURL, _ = r["url"].(string)
-					}
-				}
-			}
-			if videoURL == "" {
+			videoURL := videoTaskVideoURL(statusSource, statusResp)
+			var bytes []byte
+			var err error
+			if videoURL != "" {
+				bytes, err = DownloadMedia(ctx, httpc, videoURL, append(cfg.VideoHosts, hostOf(videoURL)), 64*1024*1024)
+			} else if strings.Contains(strings.ToLower(base), "yuanjet.com") {
+				// Yuanjet 的 HappyWan 任务查询只返回 SUCCESS，不返回 video_url；
+				// 成片通过网关鉴权的 /videos/{id}/content 获取。
+				bytes, err = downloadYuanjetContent(ctx, httpc, base, cfg.VideoKey, taskID, 64*1024*1024)
+			} else {
 				return nil, apperr.WithStatus(502, "视频服务未返回结果地址，请核查服务商记录")
 			}
-			bytes, err := DownloadMedia(ctx, httpc, videoURL, append(cfg.VideoHosts, hostOf(videoURL)), 64*1024*1024)
 			if err != nil {
 				return nil, err
 			}
@@ -2428,20 +3370,33 @@ func generateDashscope(ctx context.Context, httpc *http.Client, cfg *Config, med
 			// 这个分支拿不到 ffmpegPath（签名里没有），传空即回退到裸名 ffmpeg。
 			makeFastStart(ctx, "", path)
 			storage.Upload(ctx, path, "/media/"+filename, "video/mp4")
+			lastFrame := ""
+			if lfu := videoTaskLastFrameURL(statusSource, statusResp); lfu != "" {
+				img, err := DownloadMedia(ctx, httpc, lfu, append(cfg.VideoHosts, hostOf(lfu)), 16*1024*1024)
+				if err == nil {
+					if ext := detectImageExt(img); ext != "" {
+						lfName := NewID() + "." + ext
+						if os.WriteFile(filepath.Join(mediaDir, lfName), img, 0o600) == nil {
+							storage.Upload(ctx, filepath.Join(mediaDir, lfName), "/media/"+lfName, storage.MimeByExt("."+ext))
+							lastFrame = "/media/" + lfName
+						}
+					}
+				}
+			}
+			parameters, _ := body["parameters"].(map[string]any)
+			generatedAudio := happywanRe.MatchString(logicalModel) && parameters["audio"] != false
 			return map[string]any{
-				"video": "/media/" + filename, "lastFrame": "",
+				"video": "/media/" + filename, "lastFrame": lastFrame,
 				"source": "live", "model": logicalModel,
-				"remoteTaskId": taskID, "generatedAudio": false,
+				"remoteTaskId": taskID, "generatedAudio": generatedAudio,
 			}, nil
-		case "FAILED", "CANCELED", "CANCELLED", "UNKNOWN", "EXPIRED":
-			return nil, videoTaskFailure(status, taskID, statusResp, cfg.VideoKey)
-		case "PENDING", "QUEUED", "RUNNING":
-			if strings.ToUpper(status) == "RUNNING" {
+		case "FAILED", "CANCELED", "EXPIRED":
+			return nil, videoTaskFailure(rawStatus, taskID, statusResp, cfg.VideoKey)
+		case "PENDING", "RUNNING":
+			if status == "RUNNING" {
 				reportProgress(ctx, 50)
 			}
 			continue
-		default:
-			return nil, apperr.WithStatus(502, "视频任务状态无法识别，重试会接着查询同一条任务")
 		}
 	}
 }
@@ -2457,49 +3412,19 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 
 	taskID := RemoteTaskID(vo.Resume)
 	if taskID == "" {
-		// 参考图内联（/media/ → data URL）。
-		content, _ := body["content"].([]map[string]any)
-		var imageItems []map[string]any
-		for _, c := range content {
-			if strOf(c["type"]) == "image_url" {
-				imageItems = append(imageItems, c)
-			}
+		switch {
+		case cfg.VideoAPIStyle == "sand" && museVideoRe.MatchString(logicalModel):
+			err = prepareSandMedia(ctx, httpc, cfg, body, mediaDir)
+		case isArkSeedance(logicalModel):
+			_, err = absolutizeBodyImages(ctx, body, mediaDir, ffmpegPath, logicalModel)
+		default:
+			err = inlineSeedanceImages(ctx, body, mediaDir, ffmpegPath, logicalModel)
 		}
-		if len(imageItems) > 0 {
-			urls := make([]string, len(imageItems))
-			for i, it := range imageItems {
-				iu, _ := it["image_url"].(map[string]any)
-				urls[i] = strOf(iu["url"])
-			}
-			normalized := map[string]string{}
-			for i, raw := range urls {
-				key := storage.Canonical(raw)
-				if !strings.HasPrefix(key, "/media/") {
-					continue
-				}
-				safe, ok := normalized[key]
-				if !ok {
-					var normalizeErr error
-					safe, _, normalizeErr = NormalizeVideoImage(ctx, key, mediaDir, ffmpegPath, logicalModel)
-					if normalizeErr != nil {
-						return nil, normalizeErr
-					}
-					normalized[key] = safe
-				}
-				urls[i] = safe
-			}
-			images, err := InlineImages(urls, mediaDir)
-			if err != nil {
-				return nil, err
-			}
-			for i, it := range imageItems {
-				if iu, ok := it["image_url"].(map[string]any); ok {
-					iu["url"] = images[i]
-				}
-			}
+		if err != nil {
+			return nil, err
 		}
 
-		if err := absolutizeBodyAudios(body); err != nil {
+		if err := prepareVideoAudio(ctx, body, mediaDir, isArkSeedance(logicalModel)); err != nil {
 			return nil, err
 		}
 		submitURL := base + "/contents/generations/tasks"
@@ -2512,6 +3437,9 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 			taskID = strOf(resp["task_id"])
 		}
 		if taskID == "" || !validTaskID(taskID) {
+			if err := generationResponseError(resp, cfg.VideoKey); err != nil {
+				return nil, err
+			}
 			return nil, apperr.WithStatus(502, "视频服务未返回任务编号；为避免重复计费，请先核查服务商记录")
 		}
 		if vo.OnCreated != nil {
@@ -2520,6 +3448,9 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 				"createdAt": time.Now().UTC().Format(time.RFC3339Nano),
 			})
 		}
+		if err := videoSubmissionFailure(resp, taskID, cfg.VideoKey); err != nil {
+			return nil, err
+		}
 	} else {
 		log.Printf("[video] 复用已提交的服务商任务 %s（未重新提交）", taskID)
 	}
@@ -2527,24 +3458,36 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 	reportProgress(ctx, 20)
 	deadline := time.Now().Add(time.Duration(cfg.VideoTimeout) * time.Millisecond)
 	pollURL := strings.TrimRight(cfg.VideoBase, "/") + "/contents/generations/tasks/" + taskID
+	unknownPolls := 0
 	for {
 		if ctx.Err() != nil {
 			return nil, apperr.New("任务已取消")
 		}
 		if time.Now().After(deadline) {
-			return nil, apperr.WithStatus(504, "视频生成仍未完成；重试会接着查询这条已提交的服务商任务，不会重复提交")
+			return nil, videoPollingTimeout()
 		}
 		time.Sleep(time.Duration(cfg.VideoPollMs) * time.Millisecond)
 		result, err := RequestJSON(ctx, httpc, pollURL, cfg.VideoKey, nil, 30*time.Second, 1024*1024)
 		if err != nil {
 			continue
 		}
-		status := strings.ToUpper(strOf(result["status"]))
+		rawStatus, statusSource := videoTaskStatusFrom(result)
+		status := normalizeVideoTaskStatus(rawStatus)
+		if status == "" || status == "UNKNOWN" {
+			// 兼容网关先回 {} / 只回 request_id 的情况，同时把无法识别的响应打进日志。
+			unknownPolls++
+			if unknownPolls <= 3 {
+				raw, _ := json.Marshal(result)
+				log.Printf("[video] Seedance 查询状态缺失/未知 model=%s task=%s status=%q response=%s",
+					logicalModel, taskID, rawStatus, clipText(jobtrace.Text(string(raw), cfg.VideoKey), 800))
+			}
+			continue
+		}
+		unknownPolls = 0
 		switch status {
 		case "SUCCEEDED":
 			reportProgress(ctx, 85)
-			cnt, _ := result["content"].(map[string]any)
-			videoURL := strOf(cnt["video_url"])
+			videoURL := videoTaskVideoURL(statusSource, result)
 			if videoURL == "" {
 				return nil, apperr.WithStatus(502, "视频服务未返回结果地址，请核查服务商记录")
 			}
@@ -2564,7 +3507,7 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 			makeFastStart(ctx, "", path)
 			storage.Upload(ctx, path, "/media/"+filename, "video/mp4")
 			lastFrame := ""
-			if lfu := strOf(cnt["last_frame_url"]); lfu != "" {
+			if lfu := videoTaskLastFrameURL(statusSource, result); lfu != "" {
 				img, err := DownloadMedia(ctx, httpc, lfu, append(cfg.VideoHosts, hostOf(lfu)), 16*1024*1024)
 				if err == nil {
 					if ext := detectImageExt(img); ext != "" {
@@ -2585,17 +3528,68 @@ func generateSeedance(ctx context.Context, httpc *http.Client, cfg *Config, ffmp
 				"source": "live", "model": logicalModel,
 				"remoteTaskId": taskID, "generatedAudio": genAudio,
 			}, nil
-		case "FAILED", "CANCELED", "CANCELLED", "UNKNOWN", "EXPIRED":
-			return nil, videoTaskFailure(status, taskID, result, cfg.VideoKey)
-		case "PENDING", "QUEUED", "RUNNING":
+		case "FAILED", "CANCELED", "EXPIRED":
+			return nil, videoTaskFailure(rawStatus, taskID, result, cfg.VideoKey)
+		case "PENDING", "RUNNING":
 			if status == "RUNNING" {
 				reportProgress(ctx, 50)
 			}
 			continue
-		default:
-			return nil, apperr.WithStatus(502, "视频任务状态无法识别，重试会接着查询同一条任务")
 		}
 	}
+}
+
+func inlineSeedanceImages(ctx context.Context, body map[string]any, mediaDir, ffmpegPath, model string) error {
+	content, _ := body["content"].([]map[string]any)
+	var imageItems []map[string]any
+	for _, item := range content {
+		if strOf(item["type"]) == "image_url" {
+			imageItems = append(imageItems, item)
+		}
+	}
+	urls := make([]string, len(imageItems))
+	normalized := make(map[string]string)
+	for i, item := range imageItems {
+		image, _ := item["image_url"].(map[string]any)
+		urls[i] = strOf(image["url"])
+		key := storage.Canonical(urls[i])
+		if !strings.HasPrefix(key, "/media/") {
+			continue
+		}
+		safe, ok := normalized[key]
+		if !ok {
+			var err error
+			safe, _, err = NormalizeVideoImage(ctx, key, mediaDir, ffmpegPath, model)
+			if err != nil {
+				return err
+			}
+			normalized[key] = safe
+		}
+		urls[i] = safe
+	}
+	images, err := InlineImages(urls, mediaDir)
+	if err != nil {
+		return err
+	}
+	for i, item := range imageItems {
+		if image, ok := item["image_url"].(map[string]any); ok {
+			image["url"] = images[i]
+		}
+	}
+	return nil
+}
+
+func videoPollingTimeout() error {
+	return WithGenerationFailure(apperr.WithStatus(504, "等待视频生成结果超时，未能确认生成结果"), "result_query_timeout")
+}
+
+func videoSubmissionFailure(response map[string]any, taskID, apiKey string) error {
+	status, _ := videoTaskStatusFrom(response)
+	switch normalizeVideoTaskStatus(status) {
+	case "FAILED", "CANCELED", "EXPIRED":
+		return videoTaskFailure(status, taskID, response, apiKey)
+	}
+	return nil
 }
 
 func videoTaskFailure(status, taskID string, response map[string]any, apiKey string) error {
@@ -2608,8 +3602,23 @@ func videoTaskFailure(status, taskID string, response map[string]any, apiKey str
 	case "UNKNOWN":
 		state = "状态未知"
 	}
-	message := "视频服务任务" + state
 	code, reason := videoFailureDetail(response)
+	return generationPayloadFailure("视频服务任务"+state, status, taskID, code, reason, apiKey)
+}
+
+func generationPayloadFailure(message, status, taskID, code, reason, apiKey string) error {
+	category := upstreamGenerationCode(0, code, reason)
+	if safeMessage := moderationMessage(category); safeMessage != "" {
+		return WithGenerationFailure(apperr.WithStatus(http.StatusBadGateway, safeMessage), category)
+	}
+	if category == "" {
+		switch strings.ToUpper(status) {
+		case "CANCELLED", "CANCELED":
+			category = "upstream_cancelled"
+		case "EXPIRED":
+			category = "upstream_expired"
+		}
+	}
 	clean := func(text string, limit int) string {
 		return clipText(strings.Join(strings.Fields(jobtrace.Text(text, apiKey)), " "), limit)
 	}
@@ -2626,17 +3635,23 @@ func videoTaskFailure(status, taskID string, response map[string]any, apiKey str
 	if len(identifiers) > 0 {
 		message += "（" + strings.Join(identifiers, "，") + "）"
 	}
-	return apperr.WithStatus(http.StatusBadGateway, message)
+	return WithGenerationFailure(apperr.WithStatus(http.StatusBadGateway, message), category)
 }
 
 func videoFailureDetail(response map[string]any) (code, reason string) {
-	output, _ := response["output"].(map[string]any)
-	data, _ := response["data"].(map[string]any)
-	for _, source := range []map[string]any{output, data, response} {
+	for _, source := range []map[string]any{videoTaskObject(response, "output"), videoTaskObject(response, "data"), videoTaskObject(response, "result"), response} {
 		if code == "" {
 			code, _ = codeOf(source)
 			if code == "" {
 				code = strOf(source["error_code"])
+			}
+			if code == "" {
+				if detail, ok := source["error"].(map[string]any); ok {
+					code = strOf(detail["type"])
+				}
+			}
+			if videoSuccessCode(code) {
+				code = ""
 			}
 		}
 		if reason != "" {

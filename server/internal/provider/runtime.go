@@ -1,6 +1,12 @@
 package provider
 
-import "sync/atomic"
+import (
+	"context"
+	"database/sql"
+	"log"
+	"sync/atomic"
+	"time"
+)
 
 // Runtime 持有「当前生效」的 provider 配置快照，支持后台改完即时生效。
 //
@@ -12,7 +18,12 @@ import "sync/atomic"
 // string 是两个机器字（指针 + 长度），写和读并发会出现「新指针配旧长度」的撕裂读，
 // 生成任务跑到一半时后台点保存就可能崩。
 type Runtime struct {
-	p atomic.Pointer[Config]
+	p atomic.Pointer[runtimeConfig]
+}
+
+type runtimeConfig struct {
+	config   *Config
+	revision int
 }
 
 func NewRuntime(c *Config) *Runtime {
@@ -20,7 +31,7 @@ func NewRuntime(c *Config) *Runtime {
 	if c == nil {
 		c, _ = LoadConfig()
 	}
-	rt.p.Store(c)
+	rt.p.Store(&runtimeConfig{config: c})
 	return rt
 }
 
@@ -29,17 +40,61 @@ func (r *Runtime) Get() *Config {
 	if r == nil {
 		return nil
 	}
-	c := r.p.Load()
-	if c == nil {
-		// 理论上不会发生；给个空配置避免调用点 nil 崩溃。
-		c, _ = LoadConfig()
+	if current := r.p.Load(); current != nil {
+		return current.config
 	}
+	c, _ := LoadConfig()
 	return c
 }
 
-func (r *Runtime) Set(c *Config) {
+func (r *Runtime) SetSaved(c *Config, revision int) {
 	if r == nil || c == nil {
 		return
 	}
-	r.p.Store(c)
+	next := &runtimeConfig{config: c, revision: revision}
+	for {
+		current := r.p.Load()
+		if current != nil && revision <= current.revision {
+			return
+		}
+		if r.p.CompareAndSwap(current, next) {
+			return
+		}
+	}
+}
+
+// FollowSettings updates other API processes after an admin saves to the same DB.
+// Read failures leave the last good config active.
+func (r *Runtime) FollowSettings(ctx context.Context, db *sql.DB) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	readFailed := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			data, revision, err := LoadSettings(readCtx, db)
+			cancel()
+			if err != nil {
+				if !readFailed && ctx.Err() == nil {
+					log.Printf("[provider] 无法读取后台模型配置，保留当前版本: %v", err)
+				}
+				readFailed = true
+				continue
+			}
+			readFailed = false
+			if current := r.p.Load(); current != nil && current.revision >= revision {
+				continue
+			}
+			cfg, err := LoadConfig()
+			if err != nil {
+				log.Printf("[provider] 无法构建模型配置，保留当前版本: %v", err)
+				continue
+			}
+			ApplySettings(cfg, data)
+			r.SetSaved(cfg, revision)
+		}
+	}
 }

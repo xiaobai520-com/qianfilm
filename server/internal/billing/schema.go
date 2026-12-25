@@ -21,6 +21,7 @@ import (
 // json_extract→JSON_EXTRACT、TEXT→VARCHAR/TEXT 分型。
 func InitSchema(db *gorm.DB) error {
 	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS billing_quota_locks (scope VARCHAR(32) PRIMARY KEY)`,
 		// ---- 账务核心 ----
 		// version 只在新商品创建时分配，是 Bonnie 套餐版本和订单价格快照的一部分。
 		// 编辑商品原地更新当前行；data.revision 负责后台编辑的乐观锁。
@@ -84,9 +85,9 @@ func InitSchema(db *gorm.DB) error {
 		`CREATE TABLE IF NOT EXISTS billing_oauth(
 			state_hash VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, expires_at BIGINT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS billing_pricing_settings(
-			slot INT PRIMARY KEY, data TEXT NOT NULL, revision INT NOT NULL)`,
+			slot INT PRIMARY KEY, data MEDIUMTEXT NOT NULL, revision INT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS billing_pricing_history(
-			id INT PRIMARY KEY AUTO_INCREMENT, actor VARCHAR(36) NOT NULL, data TEXT NOT NULL, created_at VARCHAR(40) NOT NULL)`,
+			id INT PRIMARY KEY AUTO_INCREMENT, actor VARCHAR(36) NOT NULL, data MEDIUMTEXT NOT NULL, created_at VARCHAR(40) NOT NULL)`,
 
 		// ---- 推广分销 ----
 		`CREATE TABLE IF NOT EXISTS promotion_profiles(
@@ -187,6 +188,18 @@ func InitSchema(db *gorm.DB) error {
 	}
 	for _, s := range migrations {
 		_ = db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)}).Exec(s).Error
+	}
+	for _, table := range []string{"billing_pricing_settings", "billing_pricing_history"} {
+		var columnType string
+		if err := db.Raw(`SELECT DATA_TYPE FROM information_schema.COLUMNS
+			WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='data'`, table).Scan(&columnType).Error; err != nil {
+			return err
+		}
+		if columnType == "text" {
+			if err := db.Exec("ALTER TABLE " + table + " MODIFY COLUMN data MEDIUMTEXT NOT NULL").Error; err != nil {
+				return err
+			}
+		}
 	}
 	for _, column := range []string{"quote_items LONGTEXT NULL", "refund_points INT NOT NULL DEFAULT 0"} {
 		err := db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)}).Exec("ALTER TABLE bonnie_job_holds ADD COLUMN " + column).Error

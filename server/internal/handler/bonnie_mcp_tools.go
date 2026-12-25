@@ -2,9 +2,12 @@ package handler
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"qianfilm/internal/provider"
 )
 
 type mcpDramaSource struct {
@@ -171,7 +174,7 @@ type mcpDramaListEventsInput struct {
 
 type mcpDramaRunActionInput struct {
 	RunID        string `json:"runId" jsonschema:"运行 ID"`
-	Action       string `json:"action" jsonschema:"cancel、retry_stage、retry_episode 或 approve_quote"`
+	Action       string `json:"action" jsonschema:"cancel 或 approve_quote"`
 	QuoteHash    string `json:"quoteHash,omitempty" jsonschema:"approve_quote 时必填，取 quote.updated 事件中的 quoteHash"`
 	EpisodeIndex int    `json:"episodeIndex,omitempty" jsonschema:"重试单集时使用，从 1 开始"`
 	Stage        string `json:"stage,omitempty" jsonschema:"重试阶段时使用，例如 generating_video"`
@@ -205,6 +208,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 		// which adds a failure mode without any benefit.
 		Capabilities: &mcpsdk.ServerCapabilities{Tools: &mcpsdk.ToolCapabilities{}},
 	})
+	server.AddReceivingMiddleware(mcpDramaSchemaFailures)
 
 	readOnly := &mcpsdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
 	writeOpen := &mcpsdk.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}
@@ -216,7 +220,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 		Name: "drama_models",
 		Description: "列出当前 Bonnie 用户套餐内可用的文本、图片、视频、配音模型和默认模型。" +
 			"把返回值填进 drama_quote 的 options.models，即可按用户选择生成；不传则用套餐默认模型。" +
-			"套餐外的模型不会返回。",
+			"独立音频生成使用 speech 中的模型调用 drama_quote_audio。套餐外的模型不会返回。",
 		Annotations: readOnly,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaModelsInput) (*mcpsdk.CallToolResult, any, error) {
 		cfg := h.cfg()
@@ -235,16 +239,22 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 			}
 			return []string{}
 		}
-		return nil, map[string]any{
+		speech := availablePlatformModels(cfg, "speech", models(cfg.SpeechModels, cfg.SpeechModel))
+		video := slices.DeleteFunc(slices.Clone(models(cfg.VideoModels, cfg.VideoModel)), func(id string) bool { return !cfg.VideoModelEnabled(id) })
+		out := map[string]any{
 			"defaults": map[string]any{
 				"text": cfg.TextModel, "image": cfg.ImageModel, "video": cfg.VideoModel, "speech": cfg.SpeechModel,
 			},
-			"text":         models(cfg.TextModels, cfg.TextModel),
-			"image":        models(cfg.ImageModels, cfg.ImageModel),
-			"video":        models(cfg.VideoModels, cfg.VideoModel),
-			"speech":       models(cfg.SpeechModels, cfg.SpeechModel),
-			"speechVoices": cfg.SpeechVoices,
-		}, nil
+			"text":         availablePlatformModels(cfg, "text", models(cfg.TextModels, cfg.TextModel)),
+			"image":        availablePlatformModels(cfg, "image", models(cfg.ImageModels, cfg.ImageModel)),
+			"video":        video,
+			"speech":       speech,
+			"speechVoices": cfg.SpeechVoicesForModel(cfg.SpeechModel),
+		}
+		if slices.ContainsFunc(speech, provider.IsSeedAudioModel) {
+			out["seedAudioVoices"] = cfg.SeedAudioVoiceIDs()
+		}
+		return nil, out, nil
 	})
 
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
@@ -256,11 +266,11 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaQuoteInput) (*mcpsdk.CallToolResult, any, error) {
 		dramaReq, err := in.toRequest()
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, true), nil, nil
 		}
 		quote, err := h.EstimateQuote(ctx, principal.User, dramaReq)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, true), nil, nil
 		}
 		return nil, quote, nil
 	})
@@ -277,9 +287,11 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 			ClientRunID: in.ClientRunID, QuoteID: in.QuoteID, QuoteHash: in.QuoteHash, Approval: in.Approval,
 		})
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, true), nil, nil
 		}
-		return nil, map[string]any{"run": view, "existing": existing}, nil
+		out := mcpDramaRunResult(view)
+		out["existing"] = existing
+		return nil, out, nil
 	})
 
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
@@ -289,9 +301,9 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaGetRunInput) (*mcpsdk.CallToolResult, any, error) {
 		view, err := h.runViewForUser(principal.User, in.RunID)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
-		return nil, map[string]any{"run": view}, nil
+		return nil, mcpDramaRunResult(view), nil
 	})
 
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
@@ -302,14 +314,14 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaListEventsInput) (*mcpsdk.CallToolResult, any, error) {
 		out, err := h.eventsForUser(principal.User, in.RunID, in.AfterSeq, in.Limit)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
-		return nil, out, nil
+		return nil, mcpDramaEventsResult(out), nil
 	})
 
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
 		Name: "drama_run_action",
-		Description: "控制短剧运行：cancel 取消；retry_stage/retry_episode 重试失败运行；" +
+		Description: "控制短剧运行：cancel 取消；" +
 			"approve_quote 确认实际费用超过初始预估后的二次报价（必须带 quote.updated 的 quoteHash）。",
 		Annotations: &mcpsdk.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(false)},
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaRunActionInput) (*mcpsdk.CallToolResult, any, error) {
@@ -317,9 +329,11 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 			Action: in.Action, QuoteHash: in.QuoteHash, EpisodeIndex: in.EpisodeIndex, Stage: in.Stage,
 		})
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
-		return nil, map[string]any{"run": view, "accepted": accepted}, nil
+		out := mcpDramaRunResult(view)
+		out["accepted"] = accepted
+		return nil, out, nil
 	})
 
 	mcpsdk.AddTool(server, &mcpsdk.Tool{
@@ -329,7 +343,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaArtifactsInput) (*mcpsdk.CallToolResult, any, error) {
 		out, err := h.artifactsForUser(principal.User, in.RunID)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
 		for i := range out.Episodes {
 			out.Episodes[i].Video = h.publicMediaURL(out.Episodes[i].Video)
@@ -348,7 +362,7 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaProjectInput) (*mcpsdk.CallToolResult, any, error) {
 		out, err := h.projectForUser(principal.User, in)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
 		return nil, out, nil
 	})
@@ -361,11 +375,15 @@ func (h *BonnieDramaHandler) newMCPServer(principal *bonnieMCPPrincipal) *mcpsdk
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in mcpDramaUploadInput) (*mcpsdk.CallToolResult, any, error) {
 		out, err := h.uploadReferenceForUser(ctx, principal.User, in.Kind, in.Base64)
 		if err != nil {
-			return nil, nil, mcpToolError(err)
+			return mcpDramaFailure(err, false), nil, nil
 		}
 		out.URL = h.publicMediaURL(out.URL)
 		return nil, out, nil
 	})
 
+	if principal != nil && principal.User != nil {
+		h.registerWorkspaceTools(server, principal.User)
+		h.registerAudioTools(server, principal.User)
+	}
 	return server
 }

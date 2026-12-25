@@ -52,6 +52,8 @@ func expandCanvasTarget(input map[string]any, index int) (kind string, ok bool) 
 	delete(input, canvas.TargetDuration)
 	delete(input, canvas.TargetModel)
 	delete(input, canvas.TargetRes)
+	delete(input, canvas.TargetOperation)
+	delete(input, canvas.TargetPromptLimit)
 	for key, val := range target {
 		switch key {
 		case canvas.TargetLabel, canvas.TargetStatus, canvas.TargetError:
@@ -304,8 +306,8 @@ func canvasNodeKindError(nodeKind string, err error) error {
 		label = "配音"
 	case "clip":
 		label = "视频剪辑"
-	case "merge":
-		label = "视频合成"
+	case "timeline":
+		label = "多轨剪辑"
 	}
 	return apperr.WithStatus(502, label+"节点生成失败："+err.Error())
 }

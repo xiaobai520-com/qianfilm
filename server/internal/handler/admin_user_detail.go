@@ -11,7 +11,6 @@ import (
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/billing"
 	"qianfilm/internal/model"
-	"qianfilm/internal/provider"
 )
 
 // adminUserPage returns the page and page size for user sub-resource listings.
@@ -110,7 +109,7 @@ func (h *AdminHandler) modelAccess(user *model.User) gin.H {
 	canvasOptions := billing.VideoOptions(pricing, ent, base, "canvas")
 	rows := []gin.H{}
 	for _, model := range configuredModelIDs(base, "video") {
-		resolutions := provider.VideoResolutions(model)
+		resolutions := base.VideoModelResolutions(model)
 		covered := slices.ContainsFunc(resolutions, ent.AllowsResolution)
 		reason := ""
 		switch {
@@ -226,6 +225,7 @@ func (h *AdminHandler) UserWorks(c *gin.Context) {
 		return
 	}
 	if err := h.db.Where("owner_id = ?", c.Param("id")).
+		Select(galleryDetailFields).
 		Order("created_at DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
 		apperr.Fail(c, apperr.WithStatus(500, "读取用户作品失败"))
 		return

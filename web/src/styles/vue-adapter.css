@@ -61,3 +61,11 @@
   background: #d33b40;
   border-color: #d33b40;
 }
+
+html:not([data-theme='light']) .btn.danger {
+  background: #a92731;
+  border-color: #f37a82;
+  color: #fff;
+}
+
+html:not([data-theme='light']) .btn.danger:hover { background: #8d2029; color: #fff; }

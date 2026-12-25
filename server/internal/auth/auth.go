@@ -88,6 +88,11 @@ func (s *Service) SignSession(u *model.User) (token, csrf string, err error) {
 	return token, csrf, err
 }
 
+// SignMiniSession records the trusted client after WeChat verifies the login code.
+func (s *Service) SignMiniSession(u *model.User, appID string) (string, string, error) {
+	return s.createSessionWithMiniApp(u, 4, appID)
+}
+
 // ChangePassword 对齐原版 auth.mjs password 动作：
 // 校验当前密码 → 更新 salt/hash → 删除该用户全部会话 → 重新签发。
 // UpdateProfile 对应原版 auth.mjs 的 PATCH /auth/profile：
@@ -227,7 +232,12 @@ func (s *Service) newSession(userID string) (string, model.Session) {
 }
 
 func (s *Service) createSession(u *model.User, keep int) (string, string, error) {
+	return s.createSessionWithMiniApp(u, keep, "")
+}
+
+func (s *Service) createSessionWithMiniApp(u *model.User, keep int, appID string) (string, string, error) {
 	token, session := s.newSession(u.ID)
+	session.MiniAppID = appID
 	err := s.UpdateAccount(context.Background(), u.ID, func(tx *gorm.DB) error {
 		var current model.User
 		if err := tx.Select("id", "password_hash").Where("id = ? AND disabled = ?", u.ID, false).Take(&current).Error; err != nil {
@@ -276,6 +286,7 @@ func (s *Service) Resolve(c *gin.Context) *model.User {
 	c.Set("csrf", sess.CSRF)
 	c.Set("tokenHash", tokenHash)
 	c.Set("authViaBearer", viaBearer)
+	c.Set("wechatMiniAppID", sess.MiniAppID)
 	return user
 }
 

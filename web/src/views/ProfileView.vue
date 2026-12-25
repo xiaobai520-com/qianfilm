@@ -251,7 +251,6 @@ onMounted(() => void load())
 
       <div class="me-actions">
         <router-link class="btn small" to="/settings">{{ tr('前往账号与设置') }}</router-link>
-        <router-link class="btn small" to="/gallery">{{ tr('去广场看看') }}</router-link>
       </div>
     </section>
   </main>

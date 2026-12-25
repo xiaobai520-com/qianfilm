@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,26 +46,26 @@ func InitSettingsSchema(db *sql.DB) error {
 
 func stampUTC() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
-// LoadSettings 读后台配置；表不存在或没记录时返回空 map（= 全用 .env）。
-func LoadSettings(db *sql.DB) (SettingsData, int) {
+// LoadSettings distinguishes a missing row from database and JSON failures.
+func LoadSettings(ctx context.Context, db *sql.DB) (SettingsData, int, error) {
 	if db == nil {
-		return SettingsData{}, 0
+		return nil, 0, errors.New("provider settings database unavailable")
 	}
 	var raw string
 	var rev int
-	err := db.QueryRow("SELECT data,revision FROM provider_settings WHERE slot=?", settingsSlot).Scan(&raw, &rev)
+	err := db.QueryRowContext(ctx, "SELECT data,revision FROM provider_settings WHERE slot=?", settingsSlot).Scan(&raw, &rev)
 	if err != nil {
-		return SettingsData{}, 0
+		return nil, 0, err
 	}
 	out := SettingsData{}
-	if json.Unmarshal([]byte(raw), &out) != nil {
-		return SettingsData{}, rev
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out) == 0 || rev < 1 {
+		return nil, 0, errors.New("invalid saved provider settings")
 	}
-	return out, rev
+	return out, rev, nil
 }
 
-// SaveSettings 写入后台配置（整份覆盖），revision+1 供前端判断是否被别人改过。
-func SaveSettings(db *sql.DB, actor string, data SettingsData) (int, error) {
+// SaveSettings uses the revision read from the database to reject stale edits.
+func SaveSettings(ctx context.Context, db *sql.DB, actor string, data SettingsData, expected int) (int, error) {
 	if db == nil {
 		return 0, apperr.New("数据库不可用")
 	}
@@ -69,21 +73,28 @@ func SaveSettings(db *sql.DB, actor string, data SettingsData) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if specs := storedBeatAPIVideoSpecs(data); len(specs) > 0 {
+		if section, ok := normalized["beatapi"].(map[string]any); ok {
+			section["videoSpecs"] = specs
+		}
+	}
 	raw, err := json.Marshal(normalized)
 	if err != nil {
 		return 0, apperr.New("模型配置序列化失败")
 	}
-	var rev int
-	_ = db.QueryRow("SELECT revision FROM provider_settings WHERE slot=?", settingsSlot).Scan(&rev)
-	next := rev + 1
-	if _, err := db.Exec(`INSERT INTO provider_settings(slot,data,revision,updated_by,updated_at)
-		VALUES(?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE data=VALUES(data),revision=VALUES(revision),
-			updated_by=VALUES(updated_by),updated_at=VALUES(updated_at)`,
-		settingsSlot, string(raw), next, actor, stampUTC()); err != nil {
-		return 0, apperr.New("保存模型配置失败：" + err.Error())
+	result, err := db.ExecContext(ctx, `UPDATE provider_settings SET data=?, revision=revision+1, updated_by=?, updated_at=? WHERE slot=? AND revision=?`,
+		string(raw), actor, stampUTC(), settingsSlot, expected)
+	if err != nil {
+		return 0, fmt.Errorf("save provider settings: %w", err)
 	}
-	return next, nil
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if rows != 1 {
+		return 0, apperr.Conflict("模型配置已更新，请刷新页面后重新编辑；这次修改没有覆盖已保存的配置。")
+	}
+	return expected + 1, nil
 }
 
 // SeedSettings 首次启动时把 .env 的当前值落库，让后台一打开就有东西可编辑。
@@ -101,20 +112,25 @@ func SeedSettings(db *sql.DB, c *Config) error {
 	if n > 0 {
 		return nil
 	}
-	data := SettingsFromConfig(c)
-	if _, err := SaveSettings(db, "bootstrap", data); err != nil {
+	raw, err := json.Marshal(SettingsFromConfig(c))
+	if err != nil {
 		return err
 	}
-	log.Printf("[provider] 已把 .env 的模型/密钥写入数据库（provider_settings），后续以后台配置为准")
+	result, err := db.Exec(`INSERT INTO provider_settings (slot,data,revision,updated_by,updated_at) VALUES (?,?,1,'bootstrap',?) ON DUPLICATE KEY UPDATE slot=slot`, settingsSlot, string(raw), stampUTC())
+	if err != nil {
+		return err
+	}
+	if rows, err := result.RowsAffected(); err == nil && rows == 1 {
+		log.Printf("[provider] 已初始化后台模型配置（provider_settings）")
+	}
 	return nil
 }
 
 // WarnSettingsMismatch 启动时对比「.env 兜底」与「数据库覆盖」的网关/模型是否打架。
-func WarnSettingsMismatch(db *sql.DB, envCfg *Config) {
-	if db == nil || envCfg == nil {
+func WarnSettingsMismatch(data SettingsData, rev int, envCfg *Config) {
+	if envCfg == nil {
 		return
 	}
-	data, rev := LoadSettings(db)
 	if len(data) == 0 {
 		return
 	}
@@ -177,7 +193,10 @@ func SettingsFromConfig(c *Config) SettingsData {
 	if c == nil {
 		return SettingsData{}
 	}
-	return SettingsData{
+	data := SettingsData{
+		"beatapi":      map[string]any{"key": c.BeatAPIKey},
+		"storyModels":  workspaceModelsMap(c.WorkspaceModels["story"]),
+		"canvasModels": workspaceModelsMap(c.WorkspaceModels["canvas"]),
 		"text": map[string]any{
 			"provider": c.TextProvider, "base": c.TextBase, "key": c.TextKey,
 			"model": c.TextModel, "models": c.TextModels, "maxTokens": c.TextMaxTokens,
@@ -186,25 +205,41 @@ func SettingsFromConfig(c *Config) SettingsData {
 		"image": map[string]any{
 			"provider": c.ImageProvider, "base": c.ImageBase, "key": c.ImageKey,
 			"model": c.ImageModel, "models": c.ImageModels, "size": c.ImageSize, "quality": c.ImageQuality,
+			"canvasElementEditModel": c.CanvasElementEditModel, "canvasAngleImageModel": c.CanvasAngleImageModel,
+			"timeoutSeconds": imageTimeoutOrDefault(c.ImageTimeoutSeconds), "modelTimeouts": normalizeImageModelTimeouts(c.ImageModelTimeouts),
 		},
 		"video": map[string]any{
 			"provider": c.VideoProvider, "apiStyle": c.VideoAPIStyle, "base": c.VideoBase,
 			"key": c.VideoKey, "model": c.VideoModel, "models": c.VideoModels,
+			"capabilities":   c.VideoCapabilities,
+			"endpoints":      VideoEndpointsSettings(c.VideoModelEndpoints),
+			"platforms":      platformSettingsMap(c.VideoPlatforms, false),
 			"resolution":     c.VideoResolution,
 			"timeoutSeconds": c.VideoTimeout / 1000, "pollSeconds": c.VideoPollMs / 1000,
 			"referenceEnabled": c.VideoReferenceEnabled,
 		},
 		"speech": map[string]any{
-			"base": c.SpeechBase, "key": c.SpeechKey, "model": c.SpeechModel,
+			"provider": c.SpeechProvider, "base": c.SpeechBase, "key": c.SpeechKey, "model": c.SpeechModel,
 			"models": c.SpeechModels, "gatewayModel": c.SpeechGatewayModel, "voices": c.SpeechVoices,
+			"voiceNames":    c.SpeechVoiceNames,
+			"seedAudioBase": c.SeedAudioBase, "seedAudioKey": c.SeedAudioKey,
 		},
 	}
+	for _, kind := range []string{"text", "image", "speech"} {
+		section := data[kind].(map[string]any)
+		routes := c.ModelRoutes[kind]
+		section["platforms"] = platformSettingsMap(routes.Platforms, false)
+		bindings := map[string]string{}
+		maps.Copy(bindings, routes.Bindings)
+		section["bindings"] = bindings
+	}
+	return data
 }
 
 // NormalizeSettings 校验并裁剪后台提交的结构：只保留已知字段，去掉首尾空白。
 func NormalizeSettings(in SettingsData) (SettingsData, error) {
 	out := SettingsData{}
-	for _, kind := range []string{"text", "image", "video", "speech"} {
+	for _, kind := range []string{"text", "image", "video", "speech", "beatapi"} {
 		raw, ok := in[kind]
 		if !ok || raw == nil {
 			continue
@@ -213,8 +248,82 @@ func NormalizeSettings(in SettingsData) (SettingsData, error) {
 		if !ok {
 			return nil, apperr.New("模型配置格式不正确（" + kind + "）")
 		}
+		if kind == "beatapi" {
+			key := strings.TrimSpace(strOf(src["key"]))
+			if len(key) > 255 || strings.ContainsAny(key, "\r\n\t ") {
+				return nil, apperr.New("BeatAPI 密钥格式不正确")
+			}
+			out[kind] = map[string]any{"key": key}
+			continue
+		}
 		sec := map[string]any{}
+		if kind == "speech" {
+			if base := strings.TrimSpace(strOf(src["seedAudioBase"])); base != "" && !validBase(base) {
+				return nil, apperr.New("Seed-Audio 接口地址必须是有效的 HTTP 或 HTTPS 地址")
+			}
+		}
 		for k, v := range src {
+			if kind == "speech" && k == "voiceNames" {
+				sec[k] = sectionAliases(map[string]any{"aliases": v})
+				continue
+			}
+			if kind == "image" && k == "modelTimeouts" {
+				sec[k] = normalizeImageModelTimeouts(v)
+				continue
+			}
+			if kind == "video" && k == "platforms" {
+				platforms, err := normalizedVideoPlatforms(v)
+				if err != nil {
+					return nil, err
+				}
+				sec[k] = platforms
+				continue
+			}
+			if kind != "video" && k == "platforms" {
+				catalog := platformCatalog(kind)
+				platforms, err := normalizePlatformSettings(v, func(id string) string { return catalog[id].label })
+				if err != nil {
+					return nil, err
+				}
+				sec[k] = platforms
+				continue
+			}
+			if kind != "video" && k == "bindings" {
+				bindings, err := normalizeModelBindings(kind, v)
+				if err != nil {
+					return nil, err
+				}
+				sec[k] = bindings
+				continue
+			}
+			if kind == "video" && k == "endpoints" {
+				endpoints := VideoEndpointsSettings(NormalizeVideoEndpoints(v))
+				raw, _ := v.(map[string]any)
+				for _, item := range endpoints {
+					fields := item.(map[string]any)
+					if base := strOf(fields["base"]); base != "" && !validBase(base) {
+						return nil, apperr.New("视频模型独立接口地址必须以 http:// 或 https:// 开头，且不能带账号或查询参数")
+					}
+				}
+				// Preserve explicit key clears on retained rows. An entirely blank
+				// row is removed, and an omitted key on a retained row is unchanged.
+				for model, item := range raw {
+					fields, _ := endpoints[strings.TrimSpace(model)].(map[string]any)
+					submitted, _ := item.(map[string]any)
+					if rawPlatform := submitted["platform"]; rawPlatform != nil {
+						id, ok := rawPlatform.(string)
+						id = strings.TrimSpace(id)
+						if !ok || (id != "" && !KnownVideoPlatform(id)) {
+							return nil, apperr.New("视频模型绑定的平台不存在")
+						}
+					}
+					if key, present := submitted["key"]; fields != nil && present && strings.TrimSpace(strOf(key)) == "" {
+						fields["key"] = ""
+					}
+				}
+				sec[k] = endpoints
+				continue
+			}
 			switch x := v.(type) {
 			case string:
 				sec[k] = strings.TrimSpace(x)
@@ -240,6 +349,43 @@ func NormalizeSettings(in SettingsData) (SettingsData, error) {
 					}
 				}
 				sec[k] = list
+			case map[string]string:
+				// SaveSettings 会再 NormalizeSettings 一次；第一次清洗后的 aliases
+				// 已经是 map[string]string，第二遍必须原样保留，否则保存时被丢掉。
+				if k == "aliases" {
+					sec[k] = x
+				}
+			case map[string]VideoCapability:
+				if k == "capabilities" {
+					sec[k] = x
+				}
+			case map[string]any:
+				// 对象字段目前有两种：
+				//   aliases      —— 模型 ID -> 前端显示名，只影响展示；
+				//   capabilities —— 模型 ID -> 视频能力，参与后端校验和 /config。
+				// 其它未知对象一律丢弃，避免脏数据落库。
+				switch k {
+				case "aliases":
+					aliases := map[string]string{}
+					for model, rawAlias := range x {
+						model = strings.TrimSpace(model)
+						alias, ok := rawAlias.(string)
+						if !ok {
+							continue
+						}
+						alias = strings.TrimSpace(alias)
+						if model == "" || alias == "" || len([]rune(model)) > 120 {
+							continue
+						}
+						if runes := []rune(alias); len(runes) > 40 {
+							alias = string(runes[:40])
+						}
+						aliases[model] = alias
+					}
+					sec[k] = aliases
+				case "capabilities":
+					sec[k] = NormalizeVideoCapabilities(x)
+				}
 			case nil:
 				sec[k] = ""
 			default:
@@ -255,7 +401,7 @@ func NormalizeSettings(in SettingsData) (SettingsData, error) {
 				sec["apiStyle"] = normalizeVideoAPIStyle(style)
 			}
 		}
-		if p, _ := sec["provider"].(string); p != "" {
+		if p, _ := sec["provider"].(string); p != "" && p != BeatAPIProvider {
 			switch kind {
 			case "text":
 				if p != "compatible" && p != "deepseek" {
@@ -265,11 +411,67 @@ func NormalizeSettings(in SettingsData) (SettingsData, error) {
 				if p != "compatible" && p != "seedream" {
 					return nil, apperr.New("图片接口类型只支持 compatible 或 seedream")
 				}
+			case "speech":
+				return nil, apperr.New("配音接口类型无效")
 			}
 		}
 		out[kind] = sec
 	}
+	for _, scope := range []string{"storyModels", "canvasModels"} {
+		if raw, ok := in[scope]; ok {
+			policies, err := parseWorkspaceModels(raw)
+			if err != nil {
+				return nil, err
+			}
+			out[scope] = workspaceModelsMap(policies)
+		}
+	}
 	return out, nil
+}
+
+// sectionAliases 从某个能力段里取「模型 ID -> 显示名」。
+// NormalizeSettings 存的是 map[string]string；从数据库读回来是 map[string]any，
+// 两种都要兼容。
+func sectionAliases(sec map[string]any) map[string]string {
+	out := map[string]string{}
+	if sec == nil {
+		return out
+	}
+	switch raw := sec["aliases"].(type) {
+	case map[string]string:
+		for model, alias := range raw {
+			if model = strings.TrimSpace(model); model != "" {
+				if alias = strings.TrimSpace(alias); alias != "" {
+					out[model] = alias
+				}
+			}
+		}
+	case map[string]any:
+		for model, value := range raw {
+			model = strings.TrimSpace(model)
+			alias, ok := value.(string)
+			if !ok || model == "" {
+				continue
+			}
+			if alias = strings.TrimSpace(alias); alias != "" {
+				out[model] = alias
+			}
+		}
+	}
+	return out
+}
+
+// AliasMap 把各类别的别名铺平成 "text:model" / "video:model" -> 显示名。
+// 前端和小程序只需要一张扁平表，避免在端上再拆两层对象。
+func AliasMap(data SettingsData) map[string]string {
+	out := map[string]string{}
+	for _, kind := range []string{"text", "image", "video", "speech"} {
+		sec, _ := data[kind].(map[string]any)
+		for model, alias := range sectionAliases(sec) {
+			out[kind+":"+model] = alias
+		}
+	}
+	return out
 }
 
 // ApplySettings 把后台配置覆盖到一份 .env 派生出来的 Config 上。
@@ -317,7 +519,12 @@ func ApplySettings(c *Config, data SettingsData) {
 		return old
 	}
 
+	if sec, ok := data["beatapi"].(map[string]any); ok {
+		c.BeatAPIKey = str(sec, "key", "")
+		c.beatAPIVideoSpecs = storedBeatAPIVideoSpecs(data)
+	}
 	if sec, ok := data["text"].(map[string]any); ok {
+		c.readModelRoutes("text", sec)
 		c.TextProvider = str(sec, "provider", c.TextProvider)
 		c.TextBase = strings.TrimRight(str(sec, "base", c.TextBase), "/")
 		c.TextKey = str(sec, "key", c.TextKey)
@@ -333,6 +540,7 @@ func ApplySettings(c *Config, data SettingsData) {
 		c.TextTimeout = num(sec, "timeoutSeconds", c.TextTimeout)
 	}
 	if sec, ok := data["image"].(map[string]any); ok {
+		c.readModelRoutes("image", sec)
 		c.ImageProvider = str(sec, "provider", c.ImageProvider)
 		c.ImageBase = strings.TrimRight(str(sec, "base", c.ImageBase), "/")
 		c.ImageKey = str(sec, "key", c.ImageKey)
@@ -342,6 +550,21 @@ func ApplySettings(c *Config, data SettingsData) {
 		}
 		c.ImageSize = str(sec, "size", c.ImageSize)
 		c.ImageQuality, _ = sec["quality"].(string)
+		c.ImageTimeoutSeconds = imageTimeoutOrDefault(num(sec, "timeoutSeconds", c.ImageTimeoutSeconds))
+		if raw, ok := sec["modelTimeouts"]; ok {
+			c.ImageModelTimeouts = normalizeImageModelTimeouts(raw)
+		}
+		if c.ImageProvider == BeatAPIProvider {
+			models := make([]string, 0, len(c.ImageModels))
+			for _, model := range c.ImageModels {
+				if _, ok := beatAPIImages[model]; ok || c.ModelRoutes["image"].Bindings[model] != "" {
+					models = append(models, model)
+				}
+			}
+			c.ImageModels = models
+		}
+		c.CanvasElementEditModel = str(sec, "canvasElementEditModel", "")
+		c.CanvasAngleImageModel = str(sec, "canvasAngleImageModel", "")
 	}
 	if sec, ok := data["video"].(map[string]any); ok {
 		c.VideoProvider = str(sec, "provider", c.VideoProvider)
@@ -353,6 +576,13 @@ func ApplySettings(c *Config, data SettingsData) {
 		if models := list(sec, "models", nil); len(models) > 0 {
 			c.VideoModels = availableVideoModels(models)
 		}
+		if raw, ok := sec["capabilities"]; ok {
+			c.VideoCapabilities = ParseVideoCapabilities(raw)
+		}
+		if raw, ok := sec["endpoints"]; ok {
+			c.VideoModelEndpoints = NormalizeVideoEndpoints(raw)
+		}
+		c.VideoPlatforms = readVideoPlatforms(sec)
 		if v := num(sec, "timeoutSeconds", 0); v > 0 {
 			c.VideoTimeout = v * 1000
 		}
@@ -364,6 +594,8 @@ func ApplySettings(c *Config, data SettingsData) {
 		}
 	}
 	if sec, ok := data["speech"].(map[string]any); ok {
+		c.readModelRoutes("speech", sec)
+		c.SpeechProvider = strOf(sec["provider"])
 		c.SpeechBase = strings.TrimRight(str(sec, "base", c.SpeechBase), "/")
 		c.SpeechKey = str(sec, "key", c.SpeechKey)
 		c.SpeechModel = str(sec, "model", c.SpeechModel)
@@ -376,6 +608,33 @@ func ApplySettings(c *Config, data SettingsData) {
 		// 后台保存后同样要把内置库补回去，否则运营一改音色，
 		// AI 选出来的那批就又变成「未配置」。
 		c.SpeechVoices = MergeCatalogVoices(list(sec, "voices", c.SpeechVoices))
+		c.savedSpeechVoices = c.SpeechVoices
+		if names, present := sec["voiceNames"]; present {
+			c.SpeechVoiceNames = sectionAliases(map[string]any{"aliases": names})
+		}
+		c.SeedAudioBase = str(sec, "seedAudioBase", c.SeedAudioBase)
+		c.SeedAudioKey = str(sec, "seedAudioKey", c.SeedAudioKey)
+		if c.SpeechProvider == BeatAPIProvider {
+			c.SpeechVoices = beatAPISpeechVoices(list(sec, "voices", nil))
+			models := []string{beatAPISpeechModel}
+			for _, model := range c.SpeechModels {
+				if c.ModelRoutes["speech"].Bindings[model] != "" && !slices.Contains(models, model) {
+					models = append(models, model)
+				}
+			}
+			c.SpeechModels = models
+		}
+	}
+	for _, scope := range []string{"story", "canvas"} {
+		if raw, ok := data[scope+"Models"]; ok {
+			if policies, err := parseWorkspaceModels(raw); err == nil {
+				c.WorkspaceModels = maps.Clone(c.WorkspaceModels)
+				if c.WorkspaceModels == nil {
+					c.WorkspaceModels = map[string]map[string]WorkspaceModelPolicy{}
+				}
+				c.WorkspaceModels[scope] = policies
+			}
+		}
 	}
 }
 
@@ -392,17 +651,82 @@ func MaskKey(key string) string {
 }
 
 // SettingsView 给后台看的视图：当前**生效**的值 + 打码后的密钥 + 就绪状态。
-func SettingsView(c *Config, revision int) map[string]any {
+func SettingsView(c *Config, revision int, overrides ...SettingsData) map[string]any {
 	if c == nil {
 		return map[string]any{}
 	}
 	data := SettingsFromConfig(c)
+	data["beatapi"] = map[string]any{"keySet": c.BeatAPIKey != ""}
 	// 密钥只回显打码值；前端提交时若仍是打码值（未改动）就保留原值。
 	for _, kind := range []string{"text", "image", "video", "speech"} {
 		if sec, ok := data[kind].(map[string]any); ok {
 			key, _ := sec["key"].(string)
 			sec["key"] = MaskKey(key)
 			sec["keySet"] = key != ""
+			if kind == "speech" {
+				delete(sec, "seedAudioBase")
+				delete(sec, "seedAudioKey")
+				delete(sec, "voiceNames")
+				sec["voiceLabels"] = c.SpeechVoiceLabels()
+				sec["seedAudioVoices"] = c.SeedAudioVoiceIDs()
+			}
+			// aliases 不存在于 Config 里，只能从数据库覆盖项回显给后台编辑。
+			aliases := map[string]string{}
+			if len(overrides) > 0 {
+				if src, ok := overrides[0][kind].(map[string]any); ok {
+					aliases = sectionAliases(src)
+				}
+			}
+			sec["aliases"] = aliases
+			if kind != "video" {
+				sec["platforms"] = c.modelPlatformView(kind)
+				routes := map[string]string{}
+				for _, id := range append([]string{strOf(sec["model"])}, stringsOfAny(sec["models"])...) {
+					if id != "" {
+						routes[id] = c.ModelPlatformFor(kind, id)
+					}
+				}
+				sec["modelPlatforms"] = routes
+			}
+			if kind == "video" {
+				// 按模型绑定的服务配置：密钥同样只回显打码值。
+				sec["endpoints"] = MaskedVideoEndpoints(c.VideoModelEndpoints)
+				sec["platforms"] = c.videoPlatformView()
+				routes := map[string]string{}
+				for _, id := range append([]string{c.VideoModel}, c.VideoModels...) {
+					if id != "" {
+						routes[id] = c.VideoPlatformFor(id)
+					}
+				}
+				sec["modelPlatforms"] = routes
+				// 后台要编辑的是「最终生效能力」，所以把默认值和覆盖值合并后回显，
+				// 避免运营看到空表单、保存时又把默认能力清掉。
+				effective := map[string]VideoCapability{}
+				models := append([]string{c.VideoModel}, c.VideoModels...)
+				for model := range c.VideoModelEndpoints {
+					models = append(models, model)
+				}
+				for _, model := range models {
+					if model != "" {
+						effective[model] = c.VideoModelCapability(model)
+					}
+				}
+				if len(overrides) > 0 {
+					if src, ok := overrides[0]["video"].(map[string]any); ok {
+						for model, capability := range ParseVideoCapabilities(src["capabilities"]) {
+							if c.ForVideoModel(model).VideoProvider == BeatAPIProvider {
+								continue
+							}
+							base, exists := effective[model]
+							if !exists {
+								base = c.VideoModelCapability(model)
+							}
+							effective[model] = base.Overlay(capability)
+						}
+					}
+				}
+				sec["capabilities"] = effective
+			}
 		}
 	}
 	return map[string]any{
@@ -432,7 +756,7 @@ func MergeMaskedKeys(incoming SettingsData, current *Config) SettingsData {
 	}
 	real := map[string]string{
 		"text": current.TextKey, "image": current.ImageKey,
-		"video": current.VideoKey, "speech": current.SpeechKey,
+		"video": current.VideoKey, "speech": current.SpeechKey, "beatapi": current.BeatAPIKey,
 	}
 	for kind, key := range real {
 		sec, ok := out[kind].(map[string]any)
@@ -444,6 +768,32 @@ func MergeMaskedKeys(incoming SettingsData, current *Config) SettingsData {
 			sec["key"] = key
 		}
 	}
+	if speech, ok := out["speech"].(map[string]any); ok {
+		key := strOf(speech["seedAudioKey"])
+		if key == "" || key == MaskKey(current.SeedAudioKey) {
+			speech["seedAudioKey"] = current.SeedAudioKey
+		}
+	}
+	// 单模型密钥：省略或回传原打码值表示不改，显式留空表示沿用全局密钥。
+	if sec, ok := out["video"].(map[string]any); ok {
+		if endpoints, ok := sec["endpoints"].(map[string]any); ok {
+			for model, item := range endpoints {
+				fields, _ := item.(map[string]any)
+				if fields == nil {
+					continue
+				}
+				currentEndpoint, exists := current.VideoEndpointFor(model)
+				if !exists || currentEndpoint.Key == "" {
+					continue
+				}
+				v, submitted := fields["key"]
+				if !submitted || strOf(v) == MaskKey(currentEndpoint.Key) {
+					fields["key"] = currentEndpoint.Key
+				}
+			}
+			sec["endpoints"] = endpoints
+		}
+	}
 	return out
 }
 
@@ -453,7 +803,8 @@ func TestText(ctx context.Context, client *http.Client, cfg *Config) (map[string
 	if cfg == nil {
 		return nil, apperr.New("配置为空")
 	}
-	if cfg.TextBase == "" || cfg.TextKey == "" || cfg.TextModel == "" {
+	base, key := cfg.TextEndpoint()
+	if base == "" || key == "" || cfg.TextModel == "" {
 		return nil, apperr.WithStatus(400, "文本接口地址、密钥、模型都要填")
 	}
 	c := *cfg

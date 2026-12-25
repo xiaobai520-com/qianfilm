@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -178,13 +177,15 @@ func (h *BonnieDramaHandler) saveDramaMedia(ownerID string, data []byte, kind st
 		return "", err
 	}
 	url := "/media/" + name
-	storage.Upload(context.Background(), dst, url, storage.MimeByExt("."+ext))
-	if err := h.db.Create(&model.MediaOwnership{
+	ent := h.billing.EntitlementsOf(&model.User{ID: ownerID})
+	media := model.MediaOwnership{
 		Name: name, UserID: ownerID, Bytes: int64(len(data)),
-	}).Error; err != nil {
-		// Ownership bookkeeping is not worth failing the whole run.
-		logDrama("记录参考媒体归属失败 %s: %v", name, err)
 	}
+	if err := registerMediaUpload(context.Background(), h.db, ent, ent.Source == "admin", media); err != nil {
+		_ = os.Remove(dst)
+		return "", err
+	}
+	storage.Upload(context.Background(), dst, url, storage.MimeByExt("."+ext))
 	return url, nil
 }
 
@@ -294,8 +295,4 @@ func dramaSafeMediaURL(raw string) bool {
 func providerMediaFile(url, mediaDir string) (string, error) {
 	// provider.MediaFile also handles remote storage caching.
 	return provider.MediaFile(url, mediaDir)
-}
-
-func logDrama(format string, args ...any) {
-	log.Printf("[bonnie-drama] "+format, args...)
 }

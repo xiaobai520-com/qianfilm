@@ -17,13 +17,15 @@ import (
 )
 
 type DramaEventsResponse struct {
-	RunID     string              `json:"runId"`
-	Status    string              `json:"status"`
-	Stage     string              `json:"stage"`
-	Progress  int                 `json:"progress"`
-	Events    []DramaRunEventView `json:"events"`
-	LatestSeq int64               `json:"latestSeq"`
-	Terminal  bool                `json:"terminal"`
+	RunID               string              `json:"runId"`
+	Status              string              `json:"status"`
+	Stage               string              `json:"stage"`
+	Progress            int                 `json:"progress"`
+	Events              []DramaRunEventView `json:"events"`
+	LatestSeq           int64               `json:"latestSeq"`
+	Terminal            bool                `json:"terminal"`
+	RunErrorCode        string              `json:"-"`
+	GenerationErrorCode string              `json:"-"`
 }
 
 type DramaUploadResponse struct {
@@ -70,6 +72,13 @@ func (h *BonnieDramaHandler) createRunForUser(ctx context.Context, user *model.U
 	if quote.UsedAt != nil {
 		return nil, false, dramaConflict("DRAMA_QUOTE_CHANGED", "quoteId", "该报价已使用，请重新报价")
 	}
+	var req DramaRequest
+	if err := json.Unmarshal([]byte(quote.RequestJSON), &req); err != nil {
+		return nil, false, dramaBadRequest("DRAMA_INPUT_INVALID", "", "报价请求已损坏")
+	}
+	if err := h.projects.CheckCreateQuota(user.ID, req.Mode); err != nil {
+		return nil, false, err
+	}
 	// Best-effort balance re-check. The job billing path remains authoritative;
 	// a transient wallet outage must not make the run impossible to create.
 	if h.billing != nil && h.billing.enabled && h.billing.points != nil && h.billing.points.Enabled() {
@@ -77,10 +86,6 @@ func (h *BonnieDramaHandler) createRunForUser(ctx context.Context, user *model.U
 			return nil, false, dramaConflict("DRAMA_WALLET_INSUFFICIENT", "wallet",
 				"Bonnie 共享积分不足，请充值后重试")
 		}
-	}
-	var req DramaRequest
-	if err := json.Unmarshal([]byte(quote.RequestJSON), &req); err != nil {
-		return nil, false, dramaBadRequest("DRAMA_INPUT_INVALID", "", "报价请求已损坏")
 	}
 	episodes := req.Episode.Count
 	source := req.Source.Prompt
@@ -157,6 +162,7 @@ func (h *BonnieDramaHandler) eventsForUser(user *model.User, runID string, after
 	return &DramaEventsResponse{
 		RunID: run.ID, Status: run.Status, Stage: run.Stage, Progress: run.Progress,
 		Events: events, LatestSeq: latest, Terminal: isTerminalDramaStatus(run.Status),
+		RunErrorCode: publicDramaErrorCode(run.ErrorCode, run.ErrorMessage), GenerationErrorCode: run.GenerationErrorCode,
 	}, nil
 }
 
@@ -189,22 +195,6 @@ func (h *BonnieDramaHandler) actionRunForUser(ctx context.Context, user *model.U
 			h.cancelRun(run)
 		}
 		return dramaRunToView(run), false, nil
-	case "retry_stage", "retry_episode":
-		if run.Status != dramaStatusFailed && run.Status != dramaStatusCancelled {
-			return nil, false, dramaConflict("DRAMA_INPUT_INVALID", "action", "只有失败或取消的任务可以重试")
-		}
-		run.Status = dramaStatusQueued
-		run.Stage = dramaStageValidating
-		run.ErrorCode = ""
-		run.ErrorMessage = ""
-		run.CancelRequested = false
-		run.ApprovalRequired = false
-		run.FinishedAt = nil
-		if err := saveDramaRun(h.db, run); err != nil {
-			return nil, false, err
-		}
-		h.startRun(run.ID)
-		return dramaRunToView(run), true, nil
 	case "approve_quote":
 		if !run.ApprovalRequired || run.Status != dramaStatusApproval {
 			return nil, false, dramaConflict("DRAMA_INPUT_INVALID", "action", "当前任务不需要二次确认")

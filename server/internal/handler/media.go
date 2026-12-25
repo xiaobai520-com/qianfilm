@@ -14,6 +14,7 @@ import (
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/middleware"
+	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/repo"
 	"qianfilm/internal/storage"
@@ -72,14 +73,17 @@ func (h *MediaHandler) Serve(c *gin.Context) {
 			apperr.Fail(c, apperr.NotFound("素材不存在"))
 			return
 		}
-		if c.Query("frameAnalysis") != "1" || filepath.Ext(path) != ".mp4" {
+		ext := filepath.Ext(path)
+		readVideoPixels := c.Query("frameAnalysis") == "1" && ext == ".mp4"
+		readImagePixels := c.Query("imagePixels") == "1" && strings.HasPrefix(mediaMime[ext], "image/")
+		if !readVideoPixels && !readImagePixels {
 			c.Header("Cache-Control", "private, no-store")
 			c.Redirect(http.StatusFound, remote)
 			return
 		}
-		// 画布取帧需要读取视频像素。回源后从同一个站点提供 Range，避免云存储跨域拦截。
+		// 画布取帧和裁图需要读取像素；通过同源提供已经校验归属的素材。
 		if path, err = storage.LocalizeFile(c.Request.Context(), h.MediaDir, key); err != nil {
-			apperr.Fail(c, apperr.WithStatus(http.StatusBadGateway, "视频素材回源失败，请稍后重试"))
+			apperr.Fail(c, apperr.WithStatus(http.StatusBadGateway, "素材回源失败，请稍后重试"))
 			return
 		}
 		if info, err = os.Stat(path); err != nil || info.IsDir() {
@@ -141,11 +145,21 @@ func (h *MediaHandler) Serve(c *gin.Context) {
 
 func (h *MediaHandler) canRead(c *gin.Context, key string) (bool, error) {
 	db := h.DB.WithContext(c.Request.Context())
-	allowed, err := repo.OwnsMedia(db, middleware.UserID(c), key)
+	owner := middleware.UserID(c)
+	allowed, err := repo.OwnsMedia(db, owner, key)
 	if allowed || err != nil {
 		return allowed, err
 	}
-	return repo.PublicMedia(db, key)
+	allowed, err = repo.PublicMedia(db, key)
+	if allowed || err != nil || owner == "" || !mediaAudioRe.MatchString(key) {
+		return allowed, err
+	}
+	// Unlisting a shared song must not break audio already saved in an owned cut.
+	var references int64
+	err = db.Model(&model.Project{}).Where("owner_id = ?", owner).Where(`JSON_VALID(data) AND JSON_SEARCH(data, 'one', ?, NULL,
+		'$.episodes[*].delivery.voice.url', '$.episodes[*].delivery.music.url', '$.episodeMerges.*.board.nodes[*].data.audioUrl') IS NOT NULL`, key).
+		Count(&references).Error
+	return references > 0, err
 }
 
 func mustInt64(s string) int64 {

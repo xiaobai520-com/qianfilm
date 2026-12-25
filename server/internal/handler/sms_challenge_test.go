@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -26,21 +27,31 @@ func TestSMSChallengeUsesEmbeddedPhotoBackground(t *testing.T) {
 		}
 	}
 	background, piece := smsPuzzleImages(180, 36, 12345)
-	decode := func(raw string) []byte {
-		raw = strings.TrimPrefix(raw, "data:image/png;base64,")
-		data, err := base64.StdEncoding.DecodeString(raw)
+	decode := func(raw, prefix string) []byte {
+		t.Helper()
+		encoded, ok := strings.CutPrefix(raw, prefix)
+		if !ok {
+			t.Fatalf("expected image data URL with prefix %s", prefix)
+		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
-	bg, err := png.Decode(bytes.NewReader(decode(background)))
-	if err != nil || bg.Bounds().Dx() != smsPuzzleWidth || bg.Bounds().Dy() != smsPuzzleHeight {
-		t.Fatalf("background PNG invalid: %v %v", err, bg.Bounds())
+	bg, err := jpeg.Decode(bytes.NewReader(decode(background, "data:image/jpeg;base64,")))
+	if err != nil {
+		t.Fatalf("background JPEG invalid: %v", err)
 	}
-	pc, err := png.Decode(bytes.NewReader(decode(piece)))
-	if err != nil || pc.Bounds().Dx() != smsPieceSize || pc.Bounds().Dy() != smsPieceSize {
-		t.Fatalf("piece PNG invalid: %v %v", err, pc.Bounds())
+	if bg.Bounds().Dx() != smsPuzzleWidth || bg.Bounds().Dy() != smsPuzzleHeight {
+		t.Fatalf("unexpected background dimensions: %v", bg.Bounds())
+	}
+	pc, err := png.Decode(bytes.NewReader(decode(piece, "data:image/png;base64,")))
+	if err != nil {
+		t.Fatalf("piece PNG invalid: %v", err)
+	}
+	if pc.Bounds().Dx() != smsPieceSize || pc.Bounds().Dy() != smsPieceSize {
+		t.Fatalf("unexpected piece dimensions: %v", pc.Bounds())
 	}
 	// The cutout must contain pixels; an empty transparent square means the
 	// photo crop or the mask regressed.
@@ -91,7 +102,7 @@ func TestWebPhoneCodeRequiresSingleUseChallenge(t *testing.T) {
 	result := post("/auth/sms-challenge", gin.H{"phone": phone, "flow": "phone"}, site)
 	var public map[string]any
 	if result.Code != http.StatusOK || json.Unmarshal(result.Body.Bytes(), &public) != nil || public["offset"] != nil ||
-		!strings.HasPrefix(strOf(public["image"]), "data:image/png;base64,") ||
+		!strings.HasPrefix(strOf(public["image"]), "data:image/jpeg;base64,") ||
 		!strings.HasPrefix(strOf(public["piece"]), "data:image/png;base64,") ||
 		!strings.HasPrefix(strOf(public["imageUrl"]), "https://example.com/qianapi/auth/sms-challenge/") ||
 		!strings.HasPrefix(strOf(public["pieceUrl"]), "https://example.com/qianapi/auth/sms-challenge/") ||

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -29,21 +30,26 @@ import (
 //   - 点赞用复合主键去重表，LikeCount 只是展示用的冗余计数。
 type GalleryHandler struct {
 	db           *gorm.DB
+	projects     *repo.ProjectRepo
 	mediaDir     string
 	coverDir     string
 	ffmpeg       string
+	ffprobe      string
 	coverWorkers chan struct{}
+	miniSafety   *MiniContentSafety
 }
 
-func NewGalleryHandler(db *gorm.DB, dataDir, mediaDir, ffmpeg string) *GalleryHandler {
+func NewGalleryHandler(db *gorm.DB, projects *repo.ProjectRepo, dataDir, mediaDir, ffmpeg, ffprobe string) *GalleryHandler {
 	if ffmpeg == "" {
 		ffmpeg = "ffmpeg"
 	}
 	return &GalleryHandler{
-		db: db, mediaDir: mediaDir, coverDir: filepath.Join(dataDir, "gallery-covers"),
-		ffmpeg: ffmpeg, coverWorkers: make(chan struct{}, 2),
+		db: db, projects: projects, mediaDir: mediaDir, coverDir: filepath.Join(dataDir, "gallery-covers"),
+		ffmpeg: ffmpeg, ffprobe: orDefault(ffprobe, "ffprobe"), coverWorkers: make(chan struct{}, 2),
 	}
 }
+
+func (h *GalleryHandler) SetMiniContentSafety(checker *MiniContentSafety) { h.miniSafety = checker }
 
 type galleryWorkView struct {
 	ID              string  `json:"id"`
@@ -51,6 +57,8 @@ type galleryWorkView struct {
 	OwnerName       string  `json:"ownerName"`
 	OwnerAvatar     string  `json:"ownerAvatar"`
 	ProjectID       string  `json:"projectId"`
+	CreationMode    string  `json:"creationMode,omitempty"`
+	CanvasNodeCount int     `json:"canvasNodeCount,omitempty"`
 	EpisodeID       string  `json:"episodeId"`
 	Title           string  `json:"title"`
 	Description     string  `json:"description"`
@@ -74,6 +82,9 @@ type galleryWorkView struct {
 	CreatedAt       time.Time            `json:"createdAt"`
 	UpdatedAt       time.Time            `json:"updatedAt"`
 }
+
+const galleryCardFields = "id, owner_id, owner_name, project_id, episode_id, title, description, cover, video, duration, ratio, visibility, like_count, comment_count, created_at, updated_at, canvas_node_count"
+const galleryDetailFields = galleryCardFields + ", assets, script"
 
 // galleryEpisodeView 作品详情里的分集条目；workId 是该集已公开到广场的成片 id（没有则为空）。
 type galleryEpisodeView struct {
@@ -144,9 +155,14 @@ func (h *GalleryHandler) views(viewer string, rows []model.GalleryWork) []galler
 		}
 	}
 	for _, r := range rows {
+		mode := ""
+		if r.CanvasNodeCount > 0 {
+			mode = "canvas"
+		}
 		out = append(out, galleryWorkView{
 			ID: r.ID, OwnerID: r.OwnerID, OwnerName: r.OwnerName, OwnerAvatar: avatars[r.OwnerID],
 			ProjectID: r.ProjectID, EpisodeID: r.EpisodeID,
+			CreationMode: mode, CanvasNodeCount: r.CanvasNodeCount,
 			Title: r.Title, Description: r.Description, Cover: r.Cover, Video: r.Video,
 			ScriptPublished: r.ScriptPublished || strings.TrimSpace(r.Script) != "",
 			Duration:        r.Duration, Ratio: r.Ratio, Visibility: r.Visibility,
@@ -166,21 +182,22 @@ func (h *GalleryHandler) one(viewer string, w model.GalleryWork) galleryWorkView
 		out.Script = w.Script
 		out.ScriptPublished = w.Script != ""
 	}
-	if out.Script == "" && viewer != "" && viewer == w.OwnerID && w.ProjectID != "" {
+	if w.CanvasNodeCount == 0 && out.Script == "" && viewer != "" && viewer == w.OwnerID && w.ProjectID != "" {
 		out.Script, _ = h.episodeScript(w)
 	}
 	var followers int64
 	h.db.Model(&model.Follow{}).Where("followee_id = ?", w.OwnerID).Count(&followers)
 	out.AuthorFollowers = int(followers)
-	if w.ProjectID != "" {
-		h.fillProjectDetail(&out, w)
+	if w.CanvasNodeCount == 0 && w.ProjectID != "" {
+		h.fillProjectDetail(&out, w, viewer)
 	}
 	return out
 }
 
 // fillProjectDetail 把作品所属项目的分集和角色/场景填进详情。
-// 只读取项目 JSON 里的展示字段，不返回剧本正文；公开作品也需要这些才能显示选集与资产。
-func (h *GalleryHandler) fillProjectDetail(out *galleryWorkView, w model.GalleryWork) {
+// 只返回「已经单独公开」的分集，以及本集实际用到的资产快照。
+// 公开一集不应带出同项目里未发布的分集标题，也不应让未使用资产的图片变成公开可读。
+func (h *GalleryHandler) fillProjectDetail(out *galleryWorkView, w model.GalleryWork, viewer string) {
 	var row model.Project
 	if err := h.db.Select("data").Where("id = ? AND owner_id = ?", w.ProjectID, w.OwnerID).First(&row).Error; err != nil {
 		return
@@ -189,8 +206,9 @@ func (h *GalleryHandler) fillProjectDetail(out *galleryWorkView, w model.Gallery
 	if err := json.Unmarshal([]byte(row.Data), &p); err != nil {
 		return
 	}
+	out.CreationMode = p.CreationMode
 
-	// 每集可能已经公开成片；有 workId 的集在客户端可以直接切过去播放。
+	// 每集可能已经公开成片；只有存在独立公开记录的集才能出现在选集里。
 	workIDs := map[string]string{}
 	var rows []model.GalleryWork
 	h.db.Select("id", "episode_id").
@@ -200,29 +218,79 @@ func (h *GalleryHandler) fillProjectDetail(out *galleryWorkView, w model.Gallery
 		workIDs[r.EpisodeID] = r.ID
 	}
 
-	eps := make([]galleryEpisodeView, 0, len(p.Episodes))
+	eps := make([]galleryEpisodeView, 0, len(workIDs))
 	for i, e := range p.Episodes {
+		workID := workIDs[e.ID]
+		if workID == "" && viewer != "" && viewer == w.OwnerID && e.ID == w.EpisodeID {
+			// The owner may preview a work that is still private.
+			workID = w.ID
+		}
+		if workID == "" {
+			continue
+		}
 		var dur float64
 		if e.Export != nil {
 			dur = e.Export.Duration
 		}
 		eps = append(eps, galleryEpisodeView{
-			ID: e.ID, Title: e.Title, Index: i + 1, Duration: dur, WorkID: workIDs[e.ID],
+			ID: e.ID, Title: e.Title, Index: i + 1, Duration: dur, WorkID: workID,
 		})
 	}
 	out.Episodes = eps
 
-	assets := make([]galleryAssetView, 0, len(p.Assets))
+	var assets []galleryAssetView
+	if strings.TrimSpace(w.Assets) != "" {
+		_ = json.Unmarshal([]byte(w.Assets), &assets)
+	}
+	if assets == nil {
+		// Legacy works predate the asset snapshot. Derive it from the published
+		// episode once and persist it so media access stays scoped to this work.
+		assets = galleryAssetsOfEpisode(&p, w.EpisodeID)
+		if len(assets) > 0 && w.Visibility == "public" {
+			if raw, err := json.Marshal(assets); err == nil {
+				_ = h.db.Model(&model.GalleryWork{}).
+					Where("id = ? AND owner_id = ?", w.ID, w.OwnerID).
+					UpdateColumn("assets", string(raw)).Error
+			}
+		}
+	}
+	out.Assets = assets
+}
+
+// galleryAssetsOfEpisode returns the assets actually used by one episode.
+// It deliberately ignores assets that only exist in other episodes of the project.
+func galleryAssetsOfEpisode(p *domain.Project, episodeID string) []galleryAssetView {
+	if p == nil {
+		return nil
+	}
+	var episode *domain.Episode
+	for i := range p.Episodes {
+		if p.Episodes[i].ID == episodeID {
+			episode = &p.Episodes[i]
+			break
+		}
+	}
+	if episode == nil {
+		return nil
+	}
+	used := map[string]bool{}
+	for _, id := range episode.AssetIDsInUse(p.Assets) {
+		used[id] = true
+	}
+	assets := make([]galleryAssetView, 0, len(used))
 	for _, a := range p.Assets {
+		if !used[a.ID] || a.Archived || a.Kind == "voice" {
+			continue
+		}
 		if a.Kind != "character" && a.Kind != "scene" && a.Kind != "prop" {
 			continue
 		}
 		assets = append(assets, galleryAssetView{ID: a.ID, Kind: a.Kind, Name: a.Name, Image: a.Image})
-		if len(assets) >= 12 {
+		if len(assets) >= 120 {
 			break
 		}
 	}
-	out.Assets = assets
+	return assets
 }
 
 func (h *GalleryHandler) episodeScript(w model.GalleryWork) (string, error) {
@@ -253,6 +321,13 @@ func (h *GalleryHandler) publishingEpisode(tx *gorm.DB, owner, projectID, episod
 	if err != nil {
 		return nil, nil, err
 	}
+	if strings.HasPrefix(episodeID, domain.EpisodeMergePrefix) {
+		draft := project.EpisodeMerges[episodeID]
+		if project.CreationMode != "whole" || draft == nil || draft.Export == nil {
+			return nil, nil, apperr.NotFound("找不到已导出的整集合并成片")
+		}
+		return project, &domain.Episode{ID: episodeID, Export: draft.Export}, nil
+	}
 	episode, err := episodeOf(project, episodeID)
 	return project, episode, err
 }
@@ -277,6 +352,46 @@ func validateGalleryMedia(tx *gorm.DB, owner, video, cover string, episode *doma
 	return nil
 }
 
+func (h *GalleryHandler) auditPublicWork(ctx context.Context, subject *miniContentSubject, title, description, script, cover string) error {
+	if err := h.miniSafety.image(ctx, subject, miniWorkScene, cover); err != nil {
+		return err
+	}
+	return h.miniSafety.text(ctx, subject, miniWorkScene, title, description, script)
+}
+
+// Read the proposed publication before making any external calls. The write
+// transaction checks again that the media and any shared script still match.
+func (h *GalleryHandler) auditNewPublication(c *gin.Context, subject *miniContentSubject, owner, title, description, video, cover string, in publishInput) (string, error) {
+	ctx := c.Request.Context()
+	db := h.db.WithContext(ctx)
+	project, err := repo.NewProjectRepo(db).GetOwned(in.ProjectID, owner)
+	if err != nil {
+		return "", err
+	}
+	episode, err := episodeOf(project, in.EpisodeID)
+	if err != nil {
+		return "", err
+	}
+	if err := validateGalleryMedia(db, owner, video, cover, episode); err != nil {
+		return "", err
+	}
+	var script string
+	if in.ShareScript == nil {
+		var existing model.GalleryWork
+		if err := db.Select("script").Where("owner_id = ? AND project_id = ? AND episode_id = ?", owner, in.ProjectID, in.EpisodeID).
+			Limit(1).Find(&existing).Error; err != nil {
+			return "", err
+		}
+		script = existing.Script
+	} else if *in.ShareScript {
+		script = strings.TrimSpace(episode.Script)
+		if script == "" {
+			return "", apperr.New("本集还没有剧本可公开")
+		}
+	}
+	return script, h.auditPublicWork(ctx, subject, title, description, script, cover)
+}
+
 func atoiOr(v string, def int) int {
 	if n, err := strconv.Atoi(v); err == nil {
 		return n
@@ -298,7 +413,7 @@ func clampInt(v, lo, hi int) int {
 // 非作者只能读 public，作者自己什么状态都能读（用于「我的发布」回填）。
 func (h *GalleryHandler) load(c *gin.Context, id string) (model.GalleryWork, bool) {
 	var w model.GalleryWork
-	if err := h.db.First(&w, "id = ?", id).Error; err != nil {
+	if err := h.db.Select(galleryDetailFields).First(&w, "id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			apperr.Fail(c, apperr.NotFound("作品不存在或已下架"))
 		} else {
@@ -306,21 +421,34 @@ func (h *GalleryHandler) load(c *gin.Context, id string) (model.GalleryWork, boo
 		}
 		return w, false
 	}
-	if w.Visibility != "public" && w.OwnerID != middleware.UserID(c) {
+	viewer := middleware.UserID(c)
+	if w.Visibility != "public" && (viewer == "" || w.OwnerID != viewer) {
 		apperr.Fail(c, apperr.NotFound("作品不存在或已下架"))
 		return w, false
 	}
 	return w, true
 }
 
-// Feed GET /gallery?scope=mine|all&page=1&limit=24
+// Feed GET /gallery?scope=all&sort=popular&q=title&page=1&limit=24
 func (h *GalleryHandler) Feed(c *gin.Context) {
 	viewer := middleware.UserID(c)
-	limit := clampInt(atoiOr(c.Query("limit"), 24), 1, 60)
-	page := clampInt(atoiOr(c.Query("page"), 1), 1, 500)
+	scope := c.Query("scope")
+	if viewer == "" && (scope == "mine" || scope == "following") {
+		apperr.Fail(c, apperr.Unauthorized("请先登录"))
+		return
+	}
+	const defaultPageSize, defaultMaxPages = 24, 500
+	limit := clampInt(atoiOr(c.Query("limit"), defaultPageSize), 1, 60)
+	// 小页加载仍应能浏览默认分页所能覆盖的作品范围。
+	maxPages := max(defaultMaxPages, (defaultPageSize*defaultMaxPages+limit-1)/limit)
+	page := clampInt(atoiOr(c.Query("page"), 1), 1, maxPages)
 
 	q := h.db.Model(&model.GalleryWork{})
-	switch c.Query("scope") {
+	// Native and mini-program feeds consuming only video opt out by default.
+	if c.Query("includeCanvases") != "1" {
+		q = q.Where("canvas_node_count = 0")
+	}
+	switch scope {
 	case "mine":
 		// 「我的发布」包含已撤下的，作者要能看到自己能重新公开什么
 		q = q.Where("owner_id = ?", viewer)
@@ -332,6 +460,14 @@ func (h *GalleryHandler) Feed(c *gin.Context) {
 	default:
 		q = q.Where("visibility = ?", "public")
 	}
+	if search := strings.TrimSpace(c.Query("q")); search != "" {
+		search, err := apperr.Text(search, "作品名称", 100, true)
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		q = q.Where("LOCATE(LOWER(?), LOWER(title)) > 0", search)
+	}
 
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -339,35 +475,78 @@ func (h *GalleryHandler) Feed(c *gin.Context) {
 		return
 	}
 	var rows []model.GalleryWork
+	if c.Query("sort") == "popular" {
+		q = q.Order("like_count DESC").Order("comment_count DESC")
+	}
 	// Do not ship the full script body in feed cards; a boolean is enough for
 	// the client to decide whether "remix from script" is available.
-	if err := q.Select("id, owner_id, owner_name, project_id, episode_id, title, description, cover, video, duration, ratio, visibility, like_count, comment_count, created_at, updated_at, (script <> '') AS script_published").
-		Order("created_at DESC").Offset((page - 1) * limit).Limit(limit).Find(&rows).Error; err != nil {
+	if err := q.Select(galleryCardFields + ", (script <> '') AS script_published").
+		Order("created_at DESC").Order("id DESC").Offset((page - 1) * limit).Limit(limit).Find(&rows).Error; err != nil {
 		apperr.Fail(c, err)
 		return
 	}
+	items := h.views(viewer, rows)
+	if c.Query("includeCreationMode") == "1" && len(items) > 0 {
+		projectIDs := make([]string, 0, len(items))
+		for _, item := range items {
+			if item.ProjectID != "" && item.CanvasNodeCount == 0 {
+				projectIDs = append(projectIDs, item.ProjectID)
+			}
+		}
+		var projects []struct{ ID, OwnerID, CreationMode string }
+		if len(projectIDs) > 0 {
+			err := h.db.WithContext(c.Request.Context()).Model(&model.Project{}).
+				Select("id, owner_id, JSON_UNQUOTE(JSON_EXTRACT(data, '$.creationMode')) AS creation_mode").
+				Where("id IN ?", projectIDs).Find(&projects).Error
+			if err != nil {
+				apperr.Fail(c, err)
+				return
+			}
+		}
+		modes := make(map[[2]string]string, len(projects))
+		for _, project := range projects {
+			switch project.CreationMode {
+			case "canvas", "whole", "episodic":
+				modes[[2]string{project.OwnerID, project.ID}] = project.CreationMode
+			}
+		}
+		for i := range items {
+			if items[i].CanvasNodeCount == 0 {
+				items[i].CreationMode = modes[[2]string{items[i].OwnerID, items[i].ProjectID}]
+			}
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"items": h.views(viewer, rows),
+		"items": items,
 		"total": total,
 		"page":  page,
 		"limit": limit,
 	})
 }
 
-// Lookup GET /gallery/lookup?projectId=&episodeId=
+// Lookup GET /gallery/lookup?projectId=&episodeId= (or &kind=canvas)
 // 导出面板用它判断「这一集公开过没有」，没有就返回 work=null（不是 404）。
 func (h *GalleryHandler) Lookup(c *gin.Context) {
 	viewer := middleware.UserID(c)
 	pid := c.Query("projectId")
 	eid := c.Query("episodeId")
-	if pid == "" || eid == "" {
+	canvas := c.Query("kind") == "canvas"
+	if pid == "" || (eid == "" && !canvas) {
 		c.JSON(http.StatusOK, gin.H{"work": nil})
 		return
 	}
 	var w model.GalleryWork
-	if err := h.db.Where("owner_id = ? AND project_id = ? AND episode_id = ?", viewer, pid, eid).
-		First(&w).Error; err != nil {
+	q := h.db.Select(galleryDetailFields).Where("owner_id = ? AND project_id = ?", viewer, pid)
+	if canvas {
+		q = q.Where("canvas_node_count > 0")
+	} else {
+		q = q.Where("episode_id = ?", eid)
+	}
+	if err := q.First(&w).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(http.StatusOK, gin.H{"work": nil})
+		return
+	} else if err != nil {
+		apperr.Fail(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"work": h.one(viewer, w)})
@@ -406,6 +585,10 @@ func (h *GalleryHandler) Publish(c *gin.Context) {
 	var in publishInput
 	if err := c.ShouldBindJSON(&in); err != nil {
 		apperr.Fail(c, apperr.New("请求格式无效"))
+		return
+	}
+	if strings.HasPrefix(in.EpisodeID, domain.EpisodeMergePrefix) {
+		apperr.Fail(c, apperr.NotFound("找不到作品对应的分集"))
 		return
 	}
 
@@ -451,6 +634,22 @@ func (h *GalleryHandler) Publish(c *gin.Context) {
 		apperr.Fail(c, apperr.New("成片地址无效"))
 		return
 	}
+	var checkedScript *string
+	if visibility == "public" {
+		subject, err := h.miniSafety.subject(c)
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		if subject != nil {
+			script, err := h.auditNewPublication(c, subject, u.ID, title, desc, video, cover, in)
+			if err != nil {
+				apperr.Fail(c, err)
+				return
+			}
+			checkedScript = &script
+		}
+	}
 
 	var w model.GalleryWork
 	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
@@ -460,6 +659,14 @@ func (h *GalleryHandler) Publish(c *gin.Context) {
 		}
 		if err := validateGalleryMedia(tx, u.ID, video, cover, episode); err != nil {
 			return err
+		}
+		assetsJSON := ""
+		if assets := galleryAssetsOfEpisode(project, episode.ID); len(assets) > 0 {
+			raw, err := json.Marshal(assets)
+			if err != nil {
+				return err
+			}
+			assetsJSON = string(raw)
 		}
 		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("owner_id = ? AND project_id = ? AND episode_id = ?", u.ID, in.ProjectID, in.EpisodeID).First(&w).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -476,9 +683,13 @@ func (h *GalleryHandler) Publish(c *gin.Context) {
 				}
 			}
 		}
+		if checkedScript != nil && w.Script != *checkedScript {
+			return apperr.Conflict("剧本已更新，请重新提交内容检测")
+		}
 		w.OwnerName = u.DisplayName
 		w.Title = title
 		w.Description = desc
+		w.Assets = assetsJSON
 		w.Cover = cover
 		w.Video = video
 		w.Duration = episode.Export.Duration
@@ -518,25 +729,56 @@ func (h *GalleryHandler) SetVisibility(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
+	before := w
+	if visibility == "public" && w.CanvasNodeCount > 0 {
+		apperr.Fail(c, apperr.New("请在画布中公开最新版本"))
+		return
+	}
+	var screened bool
+	if visibility == "public" {
+		subject, err := h.miniSafety.subject(c)
+		if err == nil && subject != nil {
+			err = h.auditPublicWork(c.Request.Context(), subject, w.Title, w.Description, w.Script, w.Cover)
+			screened = true
+		}
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+	}
 	err = h.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var project *domain.Project
 		var episode *domain.Episode
 		if visibility == "public" {
-			_, e, err := h.publishingEpisode(tx, viewer, w.ProjectID, w.EpisodeID)
+			p, e, err := h.publishingEpisode(tx, viewer, w.ProjectID, w.EpisodeID)
 			if err != nil {
 				return err
 			}
-			episode = e
+			project, episode = p, e
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&w, "id = ? AND owner_id = ?", w.ID, viewer).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select(galleryDetailFields).First(&w, "id = ? AND owner_id = ?", w.ID, viewer).Error; err != nil {
 			return err
 		}
+		if screened && (w.Title != before.Title || w.Description != before.Description || w.Script != before.Script || w.Cover != before.Cover) {
+			return apperr.Conflict("作品已更新，请重新提交内容检测")
+		}
+		updates := map[string]any{"visibility": visibility}
 		if episode != nil {
 			if err := validateGalleryMedia(tx, viewer, repo.MediaKey(w.Video), repo.MediaKey(w.Cover), episode); err != nil {
 				return err
 			}
+			assetsJSON := ""
+			if assets := galleryAssetsOfEpisode(project, episode.ID); len(assets) > 0 {
+				raw, err := json.Marshal(assets)
+				if err != nil {
+					return err
+				}
+				assetsJSON = string(raw)
+			}
+			updates["assets"] = assetsJSON
 		}
 		w.Visibility = visibility
-		return tx.Model(&w).Update("visibility", visibility).Error
+		return tx.Model(&w).Updates(updates).Error
 	})
 	if err != nil {
 		apperr.Fail(c, err)
@@ -623,6 +865,14 @@ func (h *GalleryHandler) AddComment(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
+	subject, err := h.miniSafety.subject(c)
+	if err == nil {
+		err = h.miniSafety.text(c.Request.Context(), subject, miniCommentScene, content)
+	}
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
 	row := model.GalleryComment{
 		ID: newID(), WorkID: w.ID, OwnerID: u.ID, OwnerName: u.DisplayName,
 		Content: content, CreatedAt: time.Now(),
@@ -656,7 +906,7 @@ func (h *GalleryHandler) RemoveComment(c *gin.Context) {
 	allowed := row.OwnerID == viewer
 	if !allowed {
 		var w model.GalleryWork
-		if err := h.db.First(&w, "id = ?", row.WorkID).Error; err == nil && w.OwnerID == viewer {
+		if err := h.db.Select("owner_id").First(&w, "id = ?", row.WorkID).Error; err == nil && w.OwnerID == viewer {
 			allowed = true
 		}
 	}
@@ -717,7 +967,7 @@ func (h *GalleryHandler) Like(c *gin.Context) {
 		return
 	}
 	var fresh model.GalleryWork
-	h.db.First(&fresh, "id = ?", w.ID)
+	h.db.Select("like_count").First(&fresh, "id = ?", w.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"liked":     liked,
 		"likeCount": fresh.LikeCount,

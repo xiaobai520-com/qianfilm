@@ -515,7 +515,7 @@ func (h *WorkflowHandler) PatchSegments(c *gin.Context) {
 		if len(body.Order) > 0 {
 			return orderSegments(e, body.Order)
 		}
-		return setSegments(e, body.StartIDs)
+		return setSegments(e, body.StartIDs, h.cfg())
 	})
 	if err != nil {
 		apperr.Fail(c, err)
@@ -525,7 +525,10 @@ func (h *WorkflowHandler) PatchSegments(c *gin.Context) {
 }
 
 // setSegments 对齐 segment-core.js setSegments。
-func setSegments(e *domain.Episode, startIDs []string) error {
+//
+// 分段上限按段首镜实际使用的模型能力计算：旧版写死 30 秒，后台把
+// HappyWan 调到 45 秒后，用户把一段合到 31–45 秒会被这里直接拒绝。
+func setSegments(e *domain.Episode, startIDs []string, cfg *provider.Config) error {
 	if startIDs == nil || len(unique(startIDs)) != len(startIDs) {
 		return apperr.New("分段起点必须属于本集，且包含第一个镜头")
 	}
@@ -553,15 +556,33 @@ func setSegments(e *domain.Episode, startIDs []string) error {
 	}
 	for _, ids := range groups {
 		total := 0.0
+		var first *domain.Shot
 		for _, id := range ids {
-			for _, s := range e.Shots {
+			for i := range e.Shots {
+				s := &e.Shots[i]
 				if s.ID == id {
 					total += s.Duration
+					if first == nil {
+						first = s
+					}
 				}
 			}
 		}
-		if total > 30 {
-			return apperr.New("每个分段最多 30 秒，请增加分段起点")
+		maxSeconds := 30
+		if cfg != nil {
+			model := ""
+			if first != nil && first.Generation != nil {
+				model = strOf(first.Generation["model"])
+			}
+			if model == "" {
+				model = cfg.VideoModel
+			}
+			if _, configured := cfg.VideoModelDurationBounds(model); configured > maxSeconds {
+				maxSeconds = configured
+			}
+		}
+		if total > float64(maxSeconds) {
+			return apperr.New(fmt.Sprintf("每个分段最多 %d 秒，请增加分段起点", maxSeconds))
 		}
 	}
 	e.VideoSegments = groups
@@ -710,6 +731,9 @@ func normalizeVideoSettings(v map[string]any, cfg *provider.Config) (map[string]
 	}
 
 	allowed := provider.VideoResolutions(effective)
+	if cfg != nil {
+		allowed = cfg.VideoModelResolutions(effective)
+	}
 	res := strings.TrimSpace(strOf(v["resolution"]))
 	res = strings.ToLower(res)
 	if res == "" {

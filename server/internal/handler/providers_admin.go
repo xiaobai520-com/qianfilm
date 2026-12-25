@@ -1,8 +1,12 @@
 package handler
 
 import (
+	"context"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -30,13 +34,19 @@ func (h *BillingHandler) AdminProviders(c *gin.Context) {
 		apperr.Fail(c, apperr.New("模型配置未初始化"))
 		return
 	}
-	data, rev := provider.LoadSettings(h.db)
+	data, rev, cfg, err := h.savedProviderConfig(c)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	h.rt.SetSaved(cfg, rev)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, map[string]any{
-		"view":         provider.SettingsView(h.cfg(), rev),
+		"source":       "database",
+		"view":         provider.SettingsView(cfg, rev, data),
 		"overrides":    maskedProviderOverrides(data),
-		"capabilities": configuredModelChoices(h.cfg()),
-		"warning":      h.pricingModelWarning(h.cfg()),
+		"capabilities": configuredModelChoices(cfg),
+		"warning":      h.pricingModelWarning(cfg),
 	})
 }
 
@@ -55,40 +65,100 @@ func (h *BillingHandler) AdminProvidersSave(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Data map[string]any `json:"data"`
+		Data     map[string]any `json:"data"`
+		Revision int            `json:"revision"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		apperr.Fail(c, apperr.New("请求格式不正确"))
 		return
 	}
-	data, err := provider.NormalizeSettings(provider.SettingsData(body.Data))
+	patch, err := provider.NormalizeSettings(provider.SettingsData(body.Data))
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
-	data, next, err := h.candidateProviderSettings(data)
+	if len(patch) == 0 || body.Revision < 1 {
+		apperr.Fail(c, apperr.Conflict("请刷新页面读取当前模型配置后再保存。"))
+		return
+	}
+	saved, previousRev, current, err := h.savedProviderConfig(c)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
-	if err := validateProviderSelection(next, data); err != nil {
-		apperr.Fail(c, err)
+	if previousRev != body.Revision {
+		apperr.Fail(c, apperr.Conflict("模型配置已更新，请刷新页面后重新编辑；这次修改没有覆盖已保存的配置。"))
 		return
 	}
-	rev, err := provider.SaveSettings(h.db, user.ID, data)
+	data, next, err := h.candidateProviderSettings(mergeProviderPatch(saved, patch), current)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
-	h.rt.Set(next)
+	if next.BeatAPIKey != "" && (current.BeatAPIKey == "" || (patch["video"] != nil && !slices.Equal(beatAPIVideoModels(current), beatAPIVideoModels(next)))) {
+		if err := provider.PrepareBeatAPIVideoSpecs(c.Request.Context(), provider.HTTPClient, next, data); err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+	}
+	if (patch["text"] != nil || next.BeatAPIKey != current.BeatAPIKey) && next.BeatAPIKey != "" &&
+		(next.BeatAPIKey != current.BeatAPIKey || !slices.Equal(beatAPITextModels(current), beatAPITextModels(next))) {
+		if err := validateBeatAPITextSelection(c.Request.Context(), next); err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+	}
+	if err := validateProviderSelection(next, patch); err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	rev, err := provider.SaveSettings(c.Request.Context(), h.db, user.ID, data, previousRev)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
 	clearGatewayModelsCache()
 	invalidatePrefix(c, "config:")
+	// Return values read from the DB, not the pending form or process snapshot.
+	persisted, storedRev, active, err := h.savedProviderConfig(c)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	if storedRev != rev {
+		h.rt.SetSaved(active, storedRev)
+		apperr.Fail(c, apperr.Conflict("模型配置刚被其他操作更新。请刷新后核对数据库中最新版本。"))
+		return
+	}
+	h.rt.SetSaved(active, storedRev)
+	if !reflect.DeepEqual(provider.VideoEndpointsSettings(next.VideoModelEndpoints), provider.VideoEndpointsSettings(active.VideoModelEndpoints)) {
+		apperr.Fail(c, apperr.WithStatus(http.StatusInternalServerError, "数据库回读的单模型视频服务与提交配置不一致，请刷新核对。"))
+		return
+	}
+	if !maps.Equal(next.VideoPlatforms, active.VideoPlatforms) {
+		apperr.Fail(c, apperr.WithStatus(http.StatusInternalServerError, "数据库回读的视频平台配置与提交不一致，请刷新核对。"))
+		return
+	}
+	if !reflect.DeepEqual(next.ModelRoutes, active.ModelRoutes) {
+		apperr.Fail(c, apperr.WithStatus(http.StatusInternalServerError, "数据库回读的文本、图片或音频平台与提交不一致，请刷新核对。"))
+		return
+	}
+	if next.ImageTimeoutSeconds != active.ImageTimeoutSeconds || !maps.Equal(next.ImageModelTimeouts, active.ImageModelTimeouts) {
+		apperr.Fail(c, apperr.WithStatus(http.StatusInternalServerError, "数据库回读的图片超时配置不一致，请刷新核对。"))
+		return
+	}
+	if !reflect.DeepEqual(next.WorkspaceModels, active.WorkspaceModels) {
+		apperr.Fail(c, apperr.WithStatus(http.StatusInternalServerError, "数据库回读的创作模式模型配置不一致，请刷新核对。"))
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, map[string]any{
+		"source":       "database",
 		"revision":     rev,
-		"view":         provider.SettingsView(next, rev),
-		"overrides":    maskedProviderOverrides(data),
-		"capabilities": configuredModelChoices(next),
-		"warning":      h.pricingModelWarning(next),
+		"view":         provider.SettingsView(active, rev, persisted),
+		"overrides":    maskedProviderOverrides(persisted),
+		"capabilities": configuredModelChoices(active),
+		"warning":      h.pricingModelWarning(active),
 	})
 }
 
@@ -98,8 +168,15 @@ func maskedProviderOverrides(data provider.SettingsData) provider.SettingsData {
 		if fields, ok := data[kind].(map[string]any); ok {
 			copyFields := make(map[string]any, len(fields))
 			for field, value := range fields {
-				if field == "key" {
+				if field == "key" || (kind == "speech" && field == "seedAudioKey") {
 					value = provider.MaskKey(strOfMap(value))
+				}
+				if kind == "video" && field == "endpoints" {
+					value = provider.MaskedVideoEndpoints(provider.NormalizeVideoEndpoints(value))
+				}
+				if field == "platforms" {
+					// The masked, effective platform settings are already in the view.
+					continue
 				}
 				copyFields[field] = value
 			}
@@ -107,6 +184,45 @@ func maskedProviderOverrides(data provider.SettingsData) provider.SettingsData {
 		}
 	}
 	return result
+}
+
+func mergeProviderPatch(saved, patch provider.SettingsData) provider.SettingsData {
+	out := maps.Clone(saved)
+	for kind, value := range patch {
+		fields, _ := value.(map[string]any)
+		previous, _ := saved[kind].(map[string]any)
+		section := make(map[string]any, len(previous)+len(fields))
+		maps.Copy(section, previous)
+		maps.Copy(section, fields)
+		if fields["platforms"] != nil {
+			savedPlatforms, _ := previous["platforms"].(map[string]any)
+			updatedPlatforms, _ := fields["platforms"].(map[string]any)
+			platforms := make(map[string]any, len(savedPlatforms)+len(updatedPlatforms))
+			maps.Copy(platforms, savedPlatforms)
+			for id, updated := range updatedPlatforms {
+				oldFields, _ := savedPlatforms[id].(map[string]any)
+				newFields, _ := updated.(map[string]any)
+				merged := make(map[string]any, len(oldFields)+len(newFields))
+				maps.Copy(merged, oldFields)
+				maps.Copy(merged, newFields)
+				platforms[id] = merged
+			}
+			section["platforms"] = platforms
+		}
+		out[kind] = section
+	}
+	return out
+}
+
+func beatAPIVideoModels(cfg *provider.Config) []string {
+	var models []string
+	for _, id := range append([]string{cfg.VideoModel}, cfg.VideoModels...) {
+		if id != "" && cfg.VideoPlatformEnabled(id) && cfg.VideoPlatformFor(id) == provider.BeatAPIProvider && !slices.Contains(models, id) {
+			models = append(models, id)
+		}
+	}
+	slices.Sort(models)
+	return models
 }
 
 // AdminProviderCatalog queries the connection in the editor, including unsaved changes.
@@ -125,8 +241,37 @@ func (h *BillingHandler) AdminProviderCatalog(c *gin.Context) {
 		return
 	}
 	cfg := h.cfg()
+	id := strings.TrimSpace(strOfMap(body.Data["platform"]))
 	effective, _ := provider.SettingsFromConfig(cfg)[body.Kind].(map[string]any)
 	base, key := strOfMap(effective["base"]), strOfMap(effective["key"])
+	if id != "" {
+		var ok bool
+		base, key, ok = cfg.PlatformConnection(body.Kind, id)
+		if !ok {
+			apperr.Fail(c, apperr.New("此类别不支持所选平台"))
+			return
+		}
+	}
+	if id == provider.BeatAPIProvider || (id == "" && strOfMap(body.Data["provider"]) == provider.BeatAPIProvider) {
+		key := strings.TrimSpace(strOfMap(body.Data["key"]))
+		if key == "" {
+			key = cfg.BeatAPIKey
+		}
+		models, err := provider.FetchBeatAPICatalog(c.Request.Context(), provider.HTTPClient, key, body.Kind)
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		if body.Kind == "text" {
+			rememberGatewayModels(provider.BeatAPITextBase, key, models)
+		}
+		choices := make([]providerModelChoice, 0, len(models))
+		for _, model := range models {
+			choices = append(choices, beatAPIProviderChoice(body.Kind, model))
+		}
+		c.JSON(http.StatusOK, gin.H{"models": choices, "upstreamCount": len(models)})
+		return
+	}
 	draftBase := strings.TrimSpace(strOfMap(body.Data["base"]))
 	draftKey := strings.TrimSpace(strOfMap(body.Data["key"]))
 	if draftKey != "" && draftKey != provider.MaskKey(key) {
@@ -138,7 +283,15 @@ func (h *BillingHandler) AdminProviderCatalog(c *gin.Context) {
 	if draftBase != "" {
 		base = draftBase
 	}
-	models, err := provider.FetchUpstreamModels(c.Request.Context(), provider.HTTPClient, base, key)
+	fetchModels := provider.FetchUpstreamModels
+	if body.Kind == "speech" {
+		fetchModels = provider.FetchSpeechUpstreamModels
+	} else if body.Kind == "text" && isBeatAPITextGateway(base) {
+		fetchModels = func(ctx context.Context, client *http.Client, _, key string) ([]provider.UpstreamModel, error) {
+			return provider.FetchBeatAPICatalog(ctx, client, key, "text")
+		}
+	}
+	models, err := fetchModels(c.Request.Context(), provider.HTTPClient, base, key)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -146,7 +299,12 @@ func (h *BillingHandler) AdminProviderCatalog(c *gin.Context) {
 	rememberGatewayModels(base, key, models)
 	choices := []providerModelChoice{}
 	for _, m := range models {
-		if upstreamModelKind(m) == body.Kind {
+		kind := classifyUpstreamModel(m)
+		if body.Kind == "speech" && kind == "unknown" {
+			choice := providerChoice(body.Kind, m)
+			choice.Unverified = true
+			choices = append(choices, choice)
+		} else if kind == body.Kind || (body.Kind == "text" && kind == "unknown") {
 			choices = append(choices, providerChoice(body.Kind, m))
 		}
 	}
@@ -163,21 +321,100 @@ type providerModelChoice struct {
 	ID              string   `json:"id"`
 	Resolutions     []string `json:"resolutions,omitempty"`
 	Duration        []int    `json:"duration,omitempty"`
+	MinDuration     int      `json:"minDuration,omitempty"`
+	MaxDuration     int      `json:"maxDuration,omitempty"`
 	Sizes           []string `json:"sizes,omitempty"`
 	Qualities       []string `json:"qualities,omitempty"`
 	Reasoning       []string `json:"reasoning,omitempty"`
 	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
 	ParameterSource string   `json:"parameterSource,omitempty"`
 	Unsupported     bool     `json:"unsupported,omitempty"`
+	Unverified      bool     `json:"unverified,omitempty"`
+
+	ReferenceImages bool `json:"referenceImages"`
+	ReferenceVideos bool `json:"referenceVideos"`
+	ReferenceAudios bool `json:"referenceAudios"`
+	FirstFrame      bool `json:"firstFrame"`
+	LastFrame       bool `json:"lastFrame"`
+	MaxImages       int  `json:"maxImages,omitempty"`
+	MaxVideos       int  `json:"maxVideos,omitempty"`
+	MaxAudios       int  `json:"maxAudios,omitempty"`
+}
+
+func beatAPIProviderChoice(kind string, model provider.UpstreamModel) providerModelChoice {
+	choice := providerChoice(kind, model)
+	switch kind {
+	case "video":
+		if model.VideoCapability != nil {
+			applyVideoCapability(&choice, *model.VideoCapability)
+		}
+		choice.Unsupported = len(choice.Resolutions) == 0
+	case "image":
+		choice.Sizes, choice.Qualities = model.Sizes, model.Qualities
+	}
+	return choice
+}
+
+func validateBeatAPITextSelection(ctx context.Context, cfg *provider.Config) error {
+	selected := beatAPITextModels(cfg)
+	if len(selected) == 0 {
+		return nil
+	}
+	models, err := provider.FetchBeatAPICatalog(ctx, provider.HTTPClient, cfg.BeatAPIKey, "text")
+	if err != nil {
+		return err
+	}
+	for _, id := range selected {
+		if !slices.ContainsFunc(models, func(model provider.UpstreamModel) bool { return model.ID == id }) {
+			return apperr.New("「" + id + "」不在当前密钥开放的 BeatAPI 对话模型中，请重新拉取文本模型后选择")
+		}
+	}
+	return nil
+}
+
+func beatAPITextModels(cfg *provider.Config) []string {
+	var models []string
+	for _, id := range append([]string{cfg.TextModel}, cfg.TextModels...) {
+		if cfg.ModelPlatformFor("text", id) == provider.BeatAPIProvider && cfg.ModelPlatformAvailable("text", id) && !slices.Contains(models, id) {
+			models = append(models, id)
+		}
+	}
+	slices.Sort(models)
+	return models
+}
+
+func applyVideoCapability(choice *providerModelChoice, capability provider.VideoCapability) {
+	choice.Resolutions = append([]string{}, capability.Resolutions...)
+	choice.MinDuration = capability.MinDuration
+	choice.MaxDuration = capability.MaxDuration
+	choice.Duration = []int{capability.MinDuration, capability.MaxDuration}
+	choice.ReferenceImages = capability.ReferenceImages != nil && *capability.ReferenceImages
+	choice.ReferenceVideos = capability.ReferenceVideos != nil && *capability.ReferenceVideos
+	choice.ReferenceAudios = capability.ReferenceAudios != nil && *capability.ReferenceAudios
+	choice.FirstFrame = capability.FirstFrame != nil && *capability.FirstFrame
+	choice.LastFrame = capability.LastFrame != nil && *capability.LastFrame
+	choice.MaxImages = capability.MaxImages
+	choice.MaxVideos = capability.MaxVideos
+	choice.MaxAudios = capability.MaxAudios
 }
 
 func upstreamModelKind(model provider.UpstreamModel) string {
+	if kind := classifyUpstreamModel(model); kind != "unknown" {
+		return kind
+	}
+	return "text"
+}
+
+func classifyUpstreamModel(model provider.UpstreamModel) string {
+	if provider.IsSeedAudioModel(model.ID) {
+		return "speech"
+	}
 	fieldsByKind := map[string][]string{
-		"video": {"video-generation", "video"}, "image": {"image-generation", "image"}, "speech": {"text-to-speech", "audio/speech", "tts", "speech"},
+		"video": {"video-generation", "video"}, "image": {"image-generation", "image"}, "speech": {"text-to-speech", "audio/speech", "tts", "speech", "speech-generation", "speech-synthesis"},
 	}
 	for _, kind := range []string{"video", "image", "speech"} {
 		for _, field := range fieldsByKind[kind] {
-			if model.Kind == field || slicesContainsFold(model.Endpoints, field) {
+			if catalogFieldMatches(model.Kind, field) || slices.ContainsFunc(model.Endpoints, func(value string) bool { return catalogFieldMatches(value, field) }) {
 				return kind
 			}
 		}
@@ -189,31 +426,34 @@ func upstreamModelKind(model provider.UpstreamModel) string {
 		return "image"
 	case hasAnyPrefix(model.ID, speechModelPrefixes):
 		return "speech"
-	case strings.Contains(strings.ToLower(model.ID), "embed"), strings.Contains(strings.ToLower(model.ID), "rerank"):
+	case catalogFieldMatches(model.Kind, "asr"), catalogFieldMatches(model.Kind, "speech-to-text"),
+		slices.ContainsFunc(model.Endpoints, func(value string) bool { return catalogFieldMatches(value, "audio/transcriptions") }),
+		hasAnyPrefix(model.ID, []string{"whisper", "paraformer", "sensevoice", "funasr", "asr-"}),
+		strings.Contains(strings.ToLower(model.ID), "embed"), strings.Contains(strings.ToLower(model.ID), "rerank"):
 		return ""
-	default:
+	case catalogFieldMatches(model.Kind, "text"), catalogFieldMatches(model.Kind, "chat"),
+		slices.ContainsFunc(model.Endpoints, func(value string) bool { return catalogFieldMatches(value, "chat/completions") }):
 		return "text"
+	default:
+		return "unknown"
 	}
 }
 
-func slicesContainsFold(values []string, value string) bool {
-	for _, candidate := range values {
-		if strings.EqualFold(candidate, value) {
-			return true
-		}
-	}
-	return false
+func catalogFieldMatches(value, field string) bool {
+	value = strings.ReplaceAll(strings.ToLower(strings.Trim(strings.TrimSpace(value), "/")), "_", "-")
+	return value == field || strings.Contains(field, "/") && strings.HasSuffix(value, "/"+field)
 }
 
 func providerChoice(kind string, model provider.UpstreamModel) providerModelChoice {
 	choice := providerModelChoice{ID: model.ID, ParameterSource: "adapter"}
+	if kind == "speech" && provider.IsSeedAudioModel(model.ID) {
+		choice.Unverified = !slices.ContainsFunc(model.Endpoints, func(value string) bool { return catalogFieldMatches(value, "contents/generations") })
+	}
 	switch kind {
 	case "video":
-		choice.Resolutions = provider.CatalogChoices(provider.VideoResolutions(model.ID), model.Resolutions)
-		if len(choice.Resolutions) > 0 {
-			duration := provider.CatalogVideoDuration(model.ID)
-			choice.Duration = duration[:]
-		}
+		capability := provider.DefaultVideoCapability(model.ID)
+		capability.Resolutions = provider.CatalogChoices(capability.Resolutions, model.Resolutions)
+		applyVideoCapability(&choice, capability)
 		choice.Unsupported = len(choice.Resolutions) == 0
 	case "image":
 		options := provider.ImageQualityFor(model.ID)
@@ -243,24 +483,92 @@ func configuredModelChoices(cfg *provider.Config) map[string]map[string]provider
 	} {
 		result[kind] = map[string]providerModelChoice{}
 		for _, id := range ids {
-			if id != "" {
-				result[kind][id] = providerChoice(kind, provider.UpstreamModel{ID: id})
+			if id == "" {
+				continue
 			}
+			choice := providerChoice(kind, provider.UpstreamModel{ID: id})
+			if kind == "video" {
+				applyVideoCapability(&choice, cfg.VideoModelCapability(id))
+				choice.Unsupported = len(choice.Resolutions) == 0
+			}
+			if kind == "image" && cfg.ModelPlatformFor("image", id) == provider.BeatAPIProvider {
+				choice.Sizes, choice.Qualities = nil, nil
+				options := cfg.ImageModelQuality(id)
+				if options.Parameter == "size" {
+					choice.Sizes = options.Values
+				} else {
+					choice.Qualities = options.Values
+				}
+			}
+			result[kind][id] = choice
 		}
 	}
 	return result
 }
 
 func validateProviderSelection(cfg *provider.Config, data provider.SettingsData) error {
-	if sec, ok := data["video"].(map[string]any); ok && cfg.VideoProvider != "" && cfg.VideoProvider != "none" {
-		if resolution := strOfMap(sec["resolution"]); resolution != "" {
+	for _, scope := range []string{"story", "canvas"} {
+		if _, changed := data[scope+"Models"]; !changed {
+			continue
+		}
+		for _, kind := range []string{"text", "image", "video", "speech"} {
+			policy := cfg.WorkspaceModelPolicy(scope, kind)
+			if !policy.Configured() {
+				continue
+			}
+			available := configuredModelIDs(cfg, kind)
+			for _, id := range append([]string{policy.Model}, policy.Models...) {
+				if id != "" && !slices.Contains(available, id) {
+					return apperr.New("模型「" + id + "」尚未接入，请先在通用设置中启用")
+				}
+			}
+		}
+	}
+	for _, selection := range []struct{ kind, model string }{
+		{"text", cfg.TextModel}, {"image", cfg.ImageModel}, {"speech", cfg.SpeechModel},
+	} {
+		if _, changed := data[selection.kind]; changed && cfg.ModelPlatformFor(selection.kind, selection.model) == provider.BeatAPIProvider && cfg.ModelPlatformAvailable(selection.kind, selection.model) {
+			if err := cfg.AssertReady(selection.kind); err != nil {
+				return err
+			}
+		}
+	}
+	if sec, ok := data["video"].(map[string]any); ok {
+		if _, bindingsChanged := sec["endpoints"]; bindingsChanged {
+			for id, endpoint := range cfg.VideoModelEndpoints {
+				if endpoint.Platform != "" {
+					if err := provider.ValidateVideoPlatformModel(endpoint.Platform, id); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if resolution := strOfMap(sec["resolution"]); resolution != "" && cfg.VideoModelEnabled(cfg.VideoModel) {
 			if err := cfg.ValidateVideoSelection(cfg.VideoModel, strings.ToLower(resolution)); err != nil {
 				return err
 			}
 		}
 	}
-	if cfg.ImageQuality != "" {
-		options := provider.ImageQualityFor(cfg.ImageModel)
+	if _, ok := data["image"]; ok {
+		for _, selection := range []struct{ label, model string }{
+			{"元素编辑", cfg.CanvasElementEditModel},
+			{"多角度", cfg.CanvasAngleImageModel},
+		} {
+			if selection.model == "" {
+				continue
+			}
+			if selection.model != cfg.ImageModel && !slices.Contains(cfg.ImageModels, selection.model) {
+				return apperr.New(selection.label + "默认模型必须是已启用的图片模型，请在「画布功能与限制」调整")
+			}
+			selected := *cfg
+			selected.ImageModel = selection.model
+			if !selected.ImageSupportsReference() {
+				return apperr.New(selection.label + "默认模型必须支持参考图")
+			}
+		}
+	}
+	if data["image"] != nil && cfg.ImageQuality != "" {
+		options := cfg.ImageModelQuality(cfg.ImageModel)
 		if options.Parameter != "quality" {
 			return apperr.New("当前图片模型请使用尺寸档位设置画质")
 		}
@@ -297,7 +605,12 @@ func (h *BillingHandler) AdminProvidersTest(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
-	_, next, err := h.candidateProviderSettings(data)
+	saved, _, current, err := h.savedProviderConfig(c)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	_, next, err := h.candidateProviderSettings(mergeProviderPatch(saved, data), current)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -311,8 +624,7 @@ func (h *BillingHandler) AdminProvidersTest(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-func (h *BillingHandler) candidateProviderSettings(data provider.SettingsData) (provider.SettingsData, *provider.Config, error) {
-	current := h.cfg()
+func (h *BillingHandler) candidateProviderSettings(data provider.SettingsData, current *provider.Config) (provider.SettingsData, *provider.Config, error) {
 	base, err := h.buildConfig(data)
 	if err != nil {
 		return nil, nil, err
@@ -334,8 +646,21 @@ func (h *BillingHandler) candidateProviderSettings(data provider.SettingsData) (
 		}
 	}
 	data = provider.MergeMaskedKeys(data, current)
+	if err := provider.MergePlatformKeys(data, current); err != nil {
+		return nil, nil, err
+	}
 	provider.ApplySettings(base, data)
 	return data, base, nil
+}
+
+func (h *BillingHandler) savedProviderConfig(c *gin.Context) (provider.SettingsData, int, *provider.Config, error) {
+	data, revision, err := provider.LoadSettings(c.Request.Context(), h.db)
+	if err != nil {
+		_ = c.Error(err)
+		return nil, 0, nil, apperr.WithStatus(http.StatusServiceUnavailable, "暂时无法读取已保存的模型配置，未使用默认配置替代，请稍后刷新。")
+	}
+	cfg, err := h.buildConfig(data)
+	return data, revision, cfg, err
 }
 
 // buildConfig .env 基线 + 后台覆盖 → 一份新的 Config（不碰运行时快照）。
@@ -348,49 +673,37 @@ func (h *BillingHandler) buildConfig(data provider.SettingsData) (*provider.Conf
 	return base, nil
 }
 
-// pricingModelWarning 提醒「换了模型但计价表里没有它」。
-//
-// 文本类目缺同模型规则时会退化到同类目规则（能跑，但单价可能不对）；
-// 图片/视频/配音不退化，会直接 409 点名模型 —— 这两种都值得在保存时提醒一句。
+// pricingModelWarning names the default models and modes with no matching price.
 func (h *BillingHandler) pricingModelWarning(cfg *provider.Config) string {
 	if cfg == nil {
 		return ""
 	}
-	rules := billing.RulesOf(h.generationPricing(h.pricing.Load(), cfg))
-	has := func(kind, model string) bool {
-		for _, r := range rules {
-			rm, ok := r.(map[string]any)
-			if !ok {
+	pricing := h.generationPricing(h.pricing.Load(), cfg)
+	modes := []struct{ key, label string }{{"whole", "整剧"}, {"episodic", "逐集"}, {"canvas", "画布"}}
+	var missing []string
+	for _, mode := range modes {
+		active := generationConfig(cfg, billing.DefaultEntitlements(), nil, mode.key)
+		models := []struct{ kind, label, id string }{
+			{"text", "文本", active.TextModel}, {"image", "图片", active.ImageModel},
+			{"video", "视频", active.VideoModel}, {"speech", "配音", active.SpeechModel},
+		}
+		for _, model := range models {
+			if model.id == "" {
 				continue
 			}
-			if strOfMap(rm["kind"]) == kind && strOfMap(rm["model"]) == model {
-				return true
+			var resolutions []string
+			if model.kind == "video" {
+				resolutions = active.VideoModelResolutions(model.id)
+			}
+			if !billing.HasModelPrice(pricing, model.kind, model.id, mode.key, resolutions) {
+				missing = append(missing, mode.label+"默认"+model.label+"模型「"+model.id+"」缺少模型专价或统一价。")
 			}
 		}
-		return false
-	}
-	missing := []string{}
-	if cfg.TextModel != "" && !has("outline", cfg.TextModel) && !has("shots", cfg.TextModel) {
-		missing = append(missing, "文本")
-	}
-	if cfg.ImageModel != "" && !has("image", cfg.ImageModel) && !has("shot-image", cfg.ImageModel) {
-		missing = append(missing, "图片")
-	}
-	if cfg.VideoModel != "" && !has("video", cfg.VideoModel) {
-		missing = append(missing, "视频")
-	}
-	if cfg.SpeechModel != "" && !has("speech", cfg.SpeechModel) && !has("speech", cfg.SpeechGatewayModel) {
-		missing = append(missing, "配音")
 	}
 	if len(missing) == 0 {
 		return ""
 	}
-	msg := "当前模型还没有积分计价规则："
-	for i, m := range missing {
-		if i > 0 {
-			msg += "、"
-		}
-		msg += m
-	}
-	return msg + "。普通用户将优先使用本工作区已有计价的可用模型。请在「模型计价」中为这些模型配置价格。"
+	return strings.Join(missing, "\n") +
+		"\n有本模式可用价目时，任务按该价目报价。没有可用价目时，付费任务无法提交。" +
+		"\n请在「一键创作」或「画布创作」的「模型与计费」设置对应价目。"
 }

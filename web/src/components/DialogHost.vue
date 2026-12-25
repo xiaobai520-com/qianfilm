@@ -8,6 +8,7 @@ import { nextTick, ref, watch, type FunctionalComponent } from 'vue'
 import { dialogState, closeDialog } from '@/composables/dialog'
 import LanguagePicker from '@/components/LanguagePicker.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import ToastHost from '@/components/ToastHost.vue'
 import { t } from '@/i18n'
 
 const el = ref<HTMLDialogElement | null>(null)
@@ -51,5 +52,6 @@ watch(
            弹窗里还是 A 的数据（用户报的「B 里显示 A 的信息」）。 -->
       <DialogBody v-if="dialogState.body" :key="dialogState.key" />
     </div>
+    <ToastHost v-if="dialogState.open" within-dialog />
   </dialog>
 </template>

@@ -18,12 +18,19 @@ func AssetVisualDescription(asset map[string]any, lookID string) string {
 	return strings.TrimSpace(strOf(asset["visualDescription"]))
 }
 
-func AssetReferencePrompt(asset map[string]any, lookID string, sceneGridCount int, mode string) string {
+func AssetReferencePrompt(asset map[string]any, lookID string, sceneGridCount int, mode, characterLayout, characterTemplate string) string {
 	kind := strOf(asset["kind"])
 	var framing string
 	switch kind {
 	case "character":
-		framing = "横向 16:9 角色设定表，只有一行四格，依次是面部特写、正面全身、侧面全身、背面全身。三个全身视图从头到脚完整呈现，保持同一人、同一套造型和一致的比例。"
+		if strings.TrimSpace(characterTemplate) != "" {
+			// 模板自带构图要求（例如脸身分离、三视图不带头），不能再用内置版式覆盖。
+			framing = "角色形象模板要求：" + strings.TrimSpace(characterTemplate)
+		} else if characterLayout == "portrait" {
+			framing = "横向 16:9 单幅角色全身图，只出现同一个角色一次；从头到脚完整呈现，不分格，不拼贴多个视角。"
+		} else {
+			framing = "横向 16:9 角色设定表，只有一行四格，依次是面部特写、正面全身、侧面全身、背面全身。三个全身视图从头到脚完整呈现，保持同一人、同一套造型和一致的比例。"
+		}
 	case "scene":
 		framing = SceneViewPrompt(sceneGridCount)
 	default:

@@ -712,14 +712,38 @@ export function isArkSeedance(id = ''): boolean {
  */
 export const BATCH_LIMIT = 200
 
+/**
+ * /config 下发的能力覆盖。
+ *
+ * 这些函数被几十个组件直接调用，如果每个都改成「先取 config 再判断」，
+ * 很容易漏掉一处又回到硬编码。这里由 config/studio.ts 在配置加载后
+ * 一次性写入，所有调用点自动拿到后台配置。
+ */
+let capabilityResolutions: Record<string, string[]> = {}
+let capabilityDurations: Record<string, [number, number]> = {}
+
+export function setVideoCapabilityOverrides(
+  resolutions: Record<string, string[]>,
+  durations: Record<string, [number, number]>,
+) {
+  capabilityResolutions = resolutions || {}
+  capabilityDurations = durations || {}
+}
+
 export function videoResolutions(id = ''): string[] {
+  const configured = capabilityResolutions[id]
+  if (configured?.length) return [...configured]
   if (id === 'minimax-h3') return ['768p', '2k']
   // 方舟原生：2.5 flash / 2.0 fast / 2.0 mini 官方只到 720p；
   // 2.5 与 2.0 标准版支持 4K。
   if (isArkSeedance(id)) {
     return /flash|fast|mini/.test(id) ? ['480p', '720p'] : ['480p', '720p', '1080p', '4k']
   }
-  return /^cdance/.test(id) ? (/mini|fast/.test(id) ? ['480p', '720p'] : ['480p', '720p', '1080p']) : ['720p', '1080p']
+  if (/^cdance/.test(id)) return /mini|fast/.test(id) ? ['480p', '720p'] : ['480p', '720p', '1080p']
+  // HappyWan / Muse 与后端 DefaultVideoCapability 保持一致。
+  if (/^happywan(?:-|$)/.test(id)) return ['480p', '720p', '1080p']
+  if (/^(?:muse-video(?:-cdn)?|magi-2)$/.test(id)) return ['1080p']
+  return ['720p', '1080p']
 }
 
 export function resolveVideoResolution(model: string, resolution = '', configured = ''): string {
@@ -754,6 +778,8 @@ export function videoModelName(id = ''): string {
  * 就是按这个区间限定的。
  */
 export function videoDurationBounds(id = ''): { min: number; max: number } {
+  const configured = capabilityDurations[id]
+  if (configured) return { min: configured[0], max: configured[1] }
   if (id === 'minimax-h3') return { min: 4, max: 15 }
   // 方舟原生 Seedance：2.5 系列（含 flash）4–30 秒，2.0 系列 4–15 秒。
   if (isArkSeedance(id)) {
@@ -762,6 +788,9 @@ export function videoDurationBounds(id = ''): { min: number; max: number } {
   // cdance 全线最短 4 秒，不分网关，
   // 于是 2–3 秒的段前端放行、后端发出去、被服务商按 4–15 秒打回。
   if (/^cdance/.test(id)) return /^cdance2\.5-/.test(id) ? { min: 4, max: 30 } : { min: 4, max: 15 }
+  // HappyWan 官方 2–45；网关更严时由后台模型能力覆盖。Muse 4–10。
+  if (/^happywan(?:-|$)/.test(id)) return { min: 2, max: 45 }
+  if (/^(?:muse-video(?:-cdn)?|magi-2)$/.test(id)) return { min: 4, max: 30 }
   return { min: 2, max: 15 }
 }
 
@@ -771,90 +800,82 @@ export interface VideoRateRow {
   model: string
   resolution?: string
   workspace?: string
+  basePrice?: boolean
   freeUntil?: string
   creditsPerCall?: number
   creditsPerSecond?: number
+  creditsPerInputSecond?: number
+  flatRate?: boolean
 }
 
-/**
- * 取某模型某清晰度的计价行。
- * 与后端一致：工作区专价优先，同一工作区内清晰度专价优先。
- */
+function rateScope(rule: VideoRateRow, workspace: string): number {
+  if (!rule.workspace) return -1
+  if (rule.workspace === workspace) return rule.basePrice ? 0 : 2
+  if (rule.workspace === 'story' && (workspace === 'whole' || workspace === 'episodic')) return rule.basePrice ? 0 : 1
+  return -1
+}
+
+function matchRate<T extends VideoRateRow>(rows: T[], model: string, resolution: string, workspace: string): T | null {
+  let best: T | null = null
+  let bestScore = -1
+  for (const row of rows) {
+    if (row.model !== model && row.model !== '*') continue
+    if (row.resolution && row.resolution !== resolution) continue
+    const scope = rateScope(row, workspace)
+    if (scope < 0) continue
+    const score = scope * 4 + (row.model === '*' ? 2 : 0) + (row.resolution ? 1 : 0)
+    if (score > bestScore) {
+      best = row
+      bestScore = score
+    }
+  }
+  return best
+}
+
 export function videoRate(
   catalog: VideoRateRow[] | undefined,
   model: string,
   resolution: string,
   workspace = 'story',
 ): VideoRateRow | null {
-  const selected = resolution.trim().toLowerCase()
-  const id = model.trim()
-  let best: VideoRateRow | null = null
-  let bestScore = -1
-  for (const row of catalog || []) {
-    if (row.model !== id) continue
-    if (row.resolution && row.resolution !== selected) continue
-    if (row.workspace && row.workspace !== workspace) continue
-    const score = (row.workspace ? 2 : 0) + (row.resolution ? 1 : 0)
-    if (score > bestScore) {
-      best = row
-      bestScore = score
-    }
-  }
+  const best = matchRate(catalog || [], model.trim(), resolution.trim().toLowerCase(), workspace)
   return best?.freeUntil && best.freeUntil <= new Date().toISOString() ? null : best
 }
 
 /* ---------- 文本 / 图片 / 配音计价（与后端 QuoteJob 同口径） ---------- */
 
-export interface GenerationRateRow {
+export interface GenerationRateRow extends VideoRateRow {
   kind: string
-  model: string
-  workspace?: string
-  resolution?: string
-  freeUntil?: string
-  creditsPerCall?: number
-  creditsPerSecond?: number
+  exactModel?: boolean
   inputPerThousand?: number
   outputPerThousand?: number
 }
 
-/**
- * 取某个类目 + 模型的计价行，规则照抄后端 `matchRule`：
- *
- *   1. kind 和 model 必须相等；
- *   2. 规则上的 resolution 非空时必须与请求一致（图片一般没有 resolution）；
- *   3. 规则上的 workspace 非空时必须与请求一致；优先返回 workspace 完全一致的行。
- *
- * 一条都没有时返回 null —— 卡片刻意显示「未配置积分」而不是 0，
- * 否则用户会以为这条免费，实际入队时被 409 拦下。
- */
+/** 优先使用功能专价，旧功能仍可沿用原类目和兼容模型价。 */
 export function generationRate(
   catalog: GenerationRateRow[] | undefined,
   kind: string,
   model: string,
   workspace = 'canvas',
   resolution = '',
+  legacyKind = kind,
 ): GenerationRateRow | null {
   const rows = catalog || []
-  let best: GenerationRateRow | null = null
-  let bestScore = -1
-  let textFallback: GenerationRateRow | null = null
+  const legacy = rows.filter((row) => row.kind === legacyKind)
+  const direct = matchRate(rows.filter((row) => row.kind === kind), model, resolution, workspace) ||
+    (legacyKind !== kind ? matchRate(legacy, model, resolution, workspace) : null)
   const now = new Date().toISOString()
-  for (const r of rows) {
-    if (r.kind !== kind) continue
-    if (r.resolution && r.resolution !== resolution) continue
-    if (r.workspace && r.workspace !== workspace) continue
-    if (kind === 'rewrite' && !r.resolution && (!r.freeUntil || r.freeUntil > now)) {
-      if (!textFallback || (r.workspace && !textFallback.workspace)) textFallback = r
-    }
-    if (r.model !== model) continue
-    const score = (r.workspace ? 2 : 0) + (r.resolution ? 1 : 0)
-    if (score > bestScore) {
-      best = r
-      bestScore = score
-    }
+  if (direct) return direct.freeUntil && direct.freeUntil <= now ? null : direct
+  let fallback: GenerationRateRow | null = null
+  let bestScope = -1
+  for (const row of legacy) {
+    if (row.exactModel || row.resolution || (row.freeUntil && row.freeUntil <= now)) continue
+    const scope = rateScope(row, workspace)
+    if (scope <= bestScope) continue
+    fallback = row
+    bestScope = scope
   }
-  if (best?.freeUntil && best.freeUntil <= now) return null
-  return best || textFallback
+  return fallback
 }
 
 /**
@@ -878,7 +899,6 @@ export function estimateTextCredits(
   const call = Number(rate.creditsPerCall || 0)
   const inPer = Number(rate.inputPerThousand || 0)
   const outPer = Number(rate.outputPerThousand || 0)
-  if (inPer <= 0 && outPer <= 0 && call <= 0) return null
   const inputTokens = Math.max(0, promptChars) + 2048
   // 与后端一致：输出按模型 maxTokens 估（画布文本节点就是一次整段生成）。
   const outputTokens = Math.max(256, Number(maxTokens || 0) || 8192)
@@ -899,7 +919,6 @@ export function estimateCallCredits(
   const call = Number(rate.creditsPerCall || 0)
   const per = Number(rate.creditsPerSecond || 0)
   const total = call + per * Math.max(0, seconds)
-  if (total <= 0) return null
   return Math.round(total)
 }
 

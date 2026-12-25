@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"qianfilm/internal/apperr"
@@ -37,10 +39,19 @@ func asAnySlice(v any) []any {
 	return nil
 }
 
-// normalizePricing 对齐 quotes.mjs normalizePricing：校验并规范化计价规则。
+// NormalizePricing also reads historical snapshots that predate separate mode pricing.
 func NormalizePricing(source map[string]any) (map[string]any, error) {
+	return normalizePricing(source, true)
+}
+
+// NormalizeScopedPricing is used for new administrative writes.
+func NormalizeScopedPricing(source map[string]any) (map[string]any, error) {
+	return normalizePricing(source, false)
+}
+
+func normalizePricing(source map[string]any, allowLegacy bool) (map[string]any, error) {
 	rulesRaw := asAnySlice(source["rules"])
-	if len(rulesRaw) > 200 {
+	if len(rulesRaw) > 4000 {
 		return nil, apperr.New("积分计价规则无效")
 	}
 	seen := map[string]bool{}
@@ -51,8 +62,9 @@ func NormalizePricing(source map[string]any) (map[string]any, error) {
 			return nil, apperr.New("积分计价规则无效")
 		}
 		kind := strOf(rule["kind"])
+		feature := pricingFeatureOf(kind)
 		model := strings.TrimSpace(strOf(rule["model"]))
-		if !inSet(kind, "outline", "assets", "shots", "rewrite", "image", "shot-image", "video", "speech") ||
+		if feature.Kind == "" ||
 			model == "" || len([]rune(model)) > 100 {
 			return nil, apperr.New("积分计价规则无效")
 		}
@@ -64,28 +76,41 @@ func NormalizePricing(source map[string]any) (map[string]any, error) {
 		if res != "" && resolutionRanks[res] == 0 {
 			return nil, apperr.New("积分计价规则无效")
 		}
-		if ws, ok := rule["workspace"]; ok && ws != nil && !inSet(strOf(ws), "canvas", "story") {
+		workspace, workspaceIsString := rule["workspace"].(string)
+		if (rule["workspace"] != nil && !workspaceIsString) || !inSet(workspace, "", "canvas", "story", "whole", "episodic") {
 			return nil, apperr.New("计价工作区无效")
 		}
-		key := fmt.Sprintf("%s:%s:%s:%s", kind, model, res, strOf(rule["workspace"]))
-		if seen[key] {
-			return nil, apperr.New("积分计价规则重复")
+		basePrice := rule["basePrice"] == true
+		if (workspace == "" && !allowLegacy) || (basePrice && workspace != "story" && workspace != "canvas") {
+			return nil, apperr.New("请选择计价适用的创作模式")
 		}
-		seen[key] = true
+		if workspace != "" && !basePrice && feature.LegacyKind != "" && feature.Workspace != "" && workspaceRank(feature.Workspace, workspace) < 0 {
+			return nil, apperr.New("此功能不适用所选创作模式")
+		}
 		out := map[string]any{"kind": kind, "model": model}
-		if ws := strOf(rule["workspace"]); ws != "" {
-			out["workspace"] = ws
-		}
 		if fu := strOf(rule["freeUntil"]); fu != "" {
 			out["freeUntil"] = fu
 		}
+		if rule["exactModel"] == true && model != AllPricingModels {
+			out["exactModel"] = true
+		}
+		if rule["flatRate"] == true {
+			if rule["inputPerThousand"] != nil || rule["outputPerThousand"] != nil ||
+				intVal(rule["creditsPerSecond"]) != 0 || intVal(rule["creditsPerInputSecond"]) != 0 {
+				return nil, apperr.New("固定积分不能同时设置按秒或按 token 计价")
+			}
+			out["flatRate"] = true
+			if kind == "video" {
+				out["creditsPerInputSecond"] = 0
+			}
+		}
 		if v, ok := rule["inputPerThousand"]; ok && v != nil {
-			n, err := integer(intVal(v), "输入千 token 积分", 0, 1000)
+			n, err := pricingInteger(v, "输入千 token 积分", 1000)
 			if err != nil {
 				return nil, err
 			}
 			out["inputPerThousand"] = n
-			n2, err := integer(intVal(rule["outputPerThousand"]), "输出千 token 积分", 0, 1000)
+			n2, err := pricingInteger(rule["outputPerThousand"], "输出千 token 积分", 1000)
 			if err != nil {
 				return nil, err
 			}
@@ -95,27 +120,61 @@ func NormalizePricing(source map[string]any) (map[string]any, error) {
 			out["resolution"] = res
 		}
 		if v, ok := rule["creditsPerInputSecond"]; ok && v != nil {
-			n, err := integer(intVal(v), "参考视频每秒积分", 0, 1000000)
+			n, err := pricingInteger(v, "参考视频每秒积分", 1000000)
 			if err != nil {
 				return nil, err
 			}
 			out["creditsPerInputSecond"] = n
 		}
-		cpc, err := integer(intVal(rule["creditsPerCall"]), "每次调用积分", 0, 1000000)
+		cpc, err := pricingInteger(rule["creditsPerCall"], "每次调用积分", 1000000)
 		if err != nil {
 			return nil, err
 		}
 		out["creditsPerCall"] = cpc
-		cps, err := integer(intVal(rule["creditsPerSecond"]), "每秒积分", 0, 1000000)
+		cps, err := pricingInteger(rule["creditsPerSecond"], "每秒积分", 1000000)
 		if err != nil {
 			return nil, err
 		}
 		out["creditsPerSecond"] = cps
-		rules = append(rules, out)
+		workspaces := []string{workspace}
+		if workspace == "" {
+			// Copy by value so subsequent edits cannot affect the other mode. Retain
+			// its lower priority even against a less specific price in that mode.
+			workspaces = []string{"story", "canvas"}
+			basePrice = true
+		}
+		for _, mode := range workspaces {
+			scoped := maps.Clone(out)
+			scoped["workspace"] = mode
+			if basePrice {
+				scoped["basePrice"] = true
+			}
+			key := ruleKey(scoped)
+			if seen[key] {
+				return nil, apperr.New("积分计价规则重复")
+			}
+			seen[key] = true
+			rules = append(rules, scoped)
+		}
+	}
+	if len(rules) > 4000 {
+		return nil, apperr.New("积分计价规则无效")
 	}
 	rulesJSON, _ := json.Marshal(rules)
 	sum := sha256.Sum256(rulesJSON)
 	return map[string]any{"version": hex.EncodeToString(sum[:])[:20], "rules": rules}, nil
+}
+
+func pricingInteger(value any, label string, max int) (int, error) {
+	if value == nil {
+		return 0, nil
+	}
+	// Settings saved by older versions can still contain numeric strings.
+	n, err := strconv.ParseFloat(fmt.Sprint(value), 64)
+	if err != nil || math.IsNaN(n) || n != math.Trunc(n) || n < 0 || n > float64(max) {
+		return 0, apperr.New(fmt.Sprintf("%s须为 0–%d 的整数", label, max))
+	}
+	return int(n), nil
 }
 
 func inSet(v string, set ...string) bool {
@@ -184,13 +243,14 @@ func ruleCovers(existing []any, candidate map[string]any) bool {
 		if !ok {
 			continue
 		}
-		if strOf(c["kind"]) != strOf(candidate["kind"]) || strOf(c["model"]) != strOf(candidate["model"]) {
+		m := strOf(c["model"])
+		if strOf(c["kind"]) != strOf(candidate["kind"]) || (m != strOf(candidate["model"]) && m != AllPricingModels) {
 			continue
 		}
 		if res := strOf(c["resolution"]); res != "" && res != strOf(candidate["resolution"]) {
 			continue
 		}
-		if cw := strOf(c["workspace"]); cw != "" && cw != strOf(candidate["workspace"]) {
+		if cw := strOf(c["workspace"]); workspaceRank(cw, strOf(candidate["workspace"])) < 0 {
 			continue
 		}
 		return true
@@ -198,9 +258,9 @@ func ruleCovers(existing []any, candidate map[string]any) bool {
 	return false
 }
 
-// ruleKey 计价规则的唯一键：同 kind+model+分辨率+工作区只能有一条。
+// A workspace can carry both its migrated base price and an explicit override.
 func ruleKey(rule map[string]any) string {
-	return fmt.Sprintf("%s:%s:%s:%s", strOf(rule["kind"]), strOf(rule["model"]), strOf(rule["resolution"]), strOf(rule["workspace"]))
+	return fmt.Sprintf("%s:%s:%s:%s:%t", strOf(rule["kind"]), strOf(rule["model"]), strOf(rule["resolution"]), strOf(rule["workspace"]), rule["basePrice"] == true)
 }
 
 // PricingWorkspace 返回任务所使用的工作区价目。
@@ -208,7 +268,32 @@ func PricingWorkspace(creationMode, kind string) string {
 	if creationMode == "canvas" || kind == "canvas-node" {
 		return "canvas"
 	}
+	if creationMode == "whole" || creationMode == "episodic" {
+		return creationMode
+	}
 	return "story"
+}
+
+// Whole and episodic projects inherit from their own family, never from canvas.
+func workspaceRank(rule, requested string) int {
+	switch {
+	case rule == "" || requested == "":
+		return -1
+	case rule == requested:
+		return 2
+	case rule == "story" && (requested == "whole" || requested == "episodic"):
+		return 1
+	default:
+		return -1
+	}
+}
+
+func priceRuleRank(rule map[string]any, workspace string) int {
+	rank := workspaceRank(strOf(rule["workspace"]), workspace)
+	if rank >= 0 && rule["basePrice"] == true {
+		return 0
+	}
+	return rank
 }
 
 // PricedModels 返回在工作区内能为指定任务类型报价的模型，优先保留已配置的默认模型。
@@ -219,7 +304,7 @@ func PricedModels(pricing map[string]any, preferred, workspace, kind string, oth
 	now := stamp()
 	kinds := append([]string{kind}, otherKinds...)
 	add := func(model string) {
-		if model == "" || seen[model] {
+		if model == "" || model == AllPricingModels || seen[model] {
 			return
 		}
 		seen[model] = true
@@ -273,7 +358,7 @@ func VideoOptions(pricing map[string]any, ent Entitlements, cfg *provider.Config
 			continue
 		}
 		available := []string{}
-		for _, resolution := range provider.VideoResolutions(model) {
+		for _, resolution := range cfg.VideoModelResolutions(model) {
 			if ent.AllowsResolution(resolution) && (pricing == nil || activeRate(matchRule(rules, "video", model, resolution, workspace), now)) {
 				available = append(available, resolution)
 			}
@@ -317,17 +402,85 @@ func activeRate(rule map[string]any, now string) bool {
 	return rule != nil && (until == "" || until > now)
 }
 
+type GenerationRate struct {
+	Rule     map[string]any
+	Kind     string
+	PricedAs string
+	Fallback bool
+}
+
+func (rate GenerationRate) Active() bool { return activeRate(rate.Rule, stamp()) }
+
+// ResolveGenerationRate is shared by task quotes and the read-only admin preview.
+func ResolveGenerationRate(rules []any, feature, model, resolution, workspace, imageModel string) GenerationRate {
+	price := GenerationRate{Kind: feature, Rule: matchRule(rules, feature, model, resolution, workspace)}
+	localUpscale := feature == "image-upscale" && model == provider.RealESRGANModel
+	if price.Rule == nil && localUpscale {
+		price.Rule = matchRule(rules, feature, imageModel, resolution, workspace)
+		if price.Rule == nil {
+			price.Rule = fallbackUpscalePrice(rules, workspace)
+		}
+	}
+	if price.Rule == nil {
+		if legacy := pricingFeatureOf(feature).LegacyKind; legacy != "" {
+			price.Kind = legacy
+			price.Rule = matchRule(rules, legacy, model, resolution, workspace)
+			if price.Rule == nil && localUpscale {
+				price.Rule = matchRule(rules, legacy, imageModel, resolution, workspace)
+			}
+		}
+	}
+	if price.Rule == nil && feature == provider.DirectorImageJob {
+		price.Rule = map[string]any{"creditsPerCall": directorImageCredits}
+	}
+	if localUpscale && price.Rule != nil && strOf(price.Rule["model"]) != AllPricingModels {
+		price.PricedAs = strOf(price.Rule["model"])
+	}
+	if price.Rule == nil {
+		switch {
+		case isTextPricingKind(price.Kind):
+			price.Rule = textPriceRule(rules, price.Kind, model, workspace)
+		case price.Kind == "image" || price.Kind == "shot-image" || price.Kind == "speech":
+			price.Rule = matchRuleAnyKind(rules, price.Kind, workspace)
+			if price.Rule == nil && price.Kind == "shot-image" {
+				price.Rule = matchRuleAnyKind(rules, "image", workspace)
+			}
+		}
+		if price.Rule != nil {
+			price.Fallback = true
+			price.PricedAs = strOf(price.Rule["model"])
+		}
+	}
+	return price
+}
+
+func GenerationBaseCredits(rule map[string]any, seconds, inputSeconds int) int {
+	credits := intVal(rule["creditsPerCall"])
+	if rule["flatRate"] != true {
+		credits += seconds*intVal(rule["creditsPerSecond"]) + inputSeconds*intVal(rule["creditsPerInputSecond"])
+	}
+	return credits
+}
+
 // QuoteJob 对齐 quotes.mjs quoteJob：按计价规则估算任务积分。
 func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]any, kind string, input map[string]any) (map[string]any, error) {
 	rules := RulesOf(pricing)
 	var assistantMessages []map[string]any
 	var voiceMessages []map[string]any
+	directVoice := false
 	if kind == provider.VoiceDesignJob {
-		request, err := provider.VoiceDesignInput(project, strOf(input["assetId"]))
+		asset, err := provider.VoiceDesignCharacter(project, strOf(input["assetId"]))
 		if err != nil {
 			return nil, err
 		}
-		voiceMessages = provider.VoiceDesignMessages(request)
+		directVoice = provider.IsSeedAudioModel(cfg.SpeechModel) || provider.BoundRoleVoice(asset, cfg.SpeechModel).ID != ""
+		if !directVoice {
+			request, err := provider.VoiceDesignInput(project, input)
+			if err != nil {
+				return nil, err
+			}
+			voiceMessages = provider.VoiceDesignMessages(request)
+		}
 	}
 	if provider.IsCanvasTextJob(kind) {
 		var err error
@@ -345,14 +498,14 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		if tk == "render" || tk == "subtitle-align" {
 			return map[string]any{"index": index, "kind": "render", "credits": 0, "label": "视频合成", "model": "ffmpeg", "units": 1}, nil
 		}
-		// 画布合成节点：纯 ffmpeg 拼接，不调任何模型，所以不扣积分。
-		// 必须在这里短路 —— 走到下面会拿 "merge" 去计价表里找模型，
+		// 画布多轨时间线：纯 ffmpeg 剪辑，不调任何模型，所以不扣积分。
+		// 必须在这里短路 —— 走到下面会把时间线当模型任务计价，
 		// 找不到就抛「模型 尚未配置积分计价」，用户连免费拼接都用不了。
-		if tk == "merge" {
+		if tk == "timeline" {
 			if strOf(target["canvasNodeKind"]) == "clip" {
-				return map[string]any{"index": index, "kind": "merge", "credits": 0, "label": "视频剪辑", "model": "ffmpeg", "units": 1}, nil
+				return map[string]any{"index": index, "kind": "timeline", "credits": 0, "label": "多轨剪辑", "model": "ffmpeg", "units": 1}, nil
 			}
-			return map[string]any{"index": index, "kind": "merge", "credits": 0, "label": "画布合成", "model": "ffmpeg", "units": 1}, nil
+			return map[string]any{"index": index, "kind": "timeline", "credits": 0, "label": "多轨剪辑", "model": "ffmpeg", "units": 1}, nil
 		}
 		// 画布 image / text / speech 节点同样不吃 shot：它们的模型在节点自己身上。
 		canvasNode := kind == "canvas-node"
@@ -374,9 +527,11 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		if tk == "speech" {
 			model = cfg.SpeechModel
 		} else if tk == "video" {
-			// 分镜任务只读项目中保存的生成设置；画布用后端展开的节点设置。
+			// 分镜模型优先读镜头设置，再读已保存的分集模型；画布读节点设置。
 			if canvasNode {
 				generation = target
+			} else {
+				generation = provider.ShotVideoSettings(p, episode, shot)
 			}
 			model, resolution = provider.ResolveVideoSelection(generation, cfg)
 		} else if tk == "image" || tk == "shot-image" {
@@ -394,49 +549,13 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 			}
 		}
 		workspace := PricingWorkspace(strOf(p["creationMode"]), kind)
-		workspaceLabel := "整剧 / 逐集"
-		if workspace == "canvas" {
-			workspaceLabel = "画布"
-		}
-		pricingKind := tk
-		if tk == "summary" {
-			pricingKind = "outline"
-		} else if tk == "shot-links" || tk == "shot-layout" {
-			pricingKind = "shots"
-		} else if tk == "next-episode" {
-			// 续写单集按「大纲」类目计价：同样是文本创作、按 token 计费，
-			// 且输出量（约一集）与大纲分批里的单批接近。
-			pricingKind = "outline"
-		} else if tk == "text" || tk == provider.VoiceDesignJob || provider.IsCanvasTextJob(tk) || tk == modeldb.JobInlineCanvasText {
-			// 画布文本节点、AI 搭画布和提示词优化共用画布文本价目。
-			pricingKind = "rewrite"
-		}
-		rule := matchRule(rules, pricingKind, model, resolution, workspace)
-		if tk == provider.DirectorImageJob {
-			rule = map[string]any{"creditsPerCall": directorImageCredits}
-		}
-		pricedAs := ""
-		if rule == nil && isTextPricingKind(pricingKind) {
-			rule = textPriceRule(rules, pricingKind, model, workspace)
-			if rule != nil {
-				pricedAs = strOf(rule["model"])
-				log.Printf("[billing] 文本任务 %s 没有 %s 的计价规则，暂按 %s 的价格计价（请在积分定价里补 %s）",
-					pricingKind, model, pricedAs, model)
-			}
-		}
-		if rule == nil && (pricingKind == "image" || pricingKind == "shot-image" || pricingKind == "speech") {
-			// A package can grant a newly added model before its exact price row
-			// is entered. Text already falls back to the task default; do the
-			// same for per-call image/speech rates so the model stays usable.
-			rule = matchRuleAnyKind(rules, pricingKind, workspace)
-			if rule == nil && pricingKind == "shot-image" {
-				rule = matchRuleAnyKind(rules, "image", workspace)
-			}
-			if rule != nil {
-				pricedAs = strOf(rule["model"])
-				log.Printf("[billing] %s 任务没有 %s 的专用价目，暂按 %s 的价格计价（请在积分定价里补 %s）",
-					pricingKind, model, pricedAs, model)
-			}
+		workspaceLabel := pricingWorkspaceLabel(workspace)
+		feature := jobPricingFeature(kind, tk, p, target)
+		price := ResolveGenerationRate(rules, feature, model, resolution, workspace, cfg.ImageModel)
+		rule, pricingKind, pricedAs := price.Rule, price.Kind, price.PricedAs
+		if price.Fallback {
+			log.Printf("[billing] %s 任务没有 %s 的专用价目，暂按 %s 的价格计价（请在积分定价里补 %s）",
+				pricingKind, model, pricedAs, model)
 		}
 		if rule == nil {
 			if tk == "video" {
@@ -446,7 +565,7 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 			}
 			return nil, apperr.WithStatus(409, fmt.Sprintf(
 				"模型 %s 尚未配置积分计价%s，请选用当前工作区已有计价的模型，或联系管理员补充价目",
-				model, pricingModelsHint(rules, pricingKind)))
+				model, pricingModelsHint(rules, pricingKind, workspace)))
 		}
 		if fu := strOf(rule["freeUntil"]); fu != "" && fu <= stamp() {
 			return nil, apperr.WithStatus(409, "配音免费活动已结束，请管理员配置后续积分价格")
@@ -456,7 +575,7 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 			refVideo, _ := shot["referenceVideo"].(map[string]any)
 			inputSeconds = intVal(refVideo["duration"])
 		}
-		if inputSeconds > 0 && rule["creditsPerInputSecond"] == nil {
+		if inputSeconds > 0 && rule["flatRate"] != true && rule["creditsPerInputSecond"] == nil {
 			return nil, apperr.WithStatus(409, fmt.Sprintf(
 				"参考视频尚未配置积分计价（%s · %s · %s），请联系管理员填写「参考视频每秒积分」",
 				model, resolution, workspaceLabel))
@@ -479,9 +598,9 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 				seconds = 5
 			}
 		}
-		baseCredits := intVal(rule["creditsPerCall"]) + seconds*intVal(rule["creditsPerSecond"]) + inputSeconds*intVal(rule["creditsPerInputSecond"])
+		baseCredits := GenerationBaseCredits(rule, seconds, inputSeconds)
 		var tokenPricing map[string]any
-		if rule["inputPerThousand"] != nil {
+		if rule["inputPerThousand"] != nil && rule["flatRate"] != true {
 			messages := assistantMessages
 			if tk == provider.VoiceDesignJob {
 				messages = voiceMessages
@@ -533,6 +652,13 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		}
 		if tokenPricing != nil {
 			out["tokenPricing"] = tokenPricing
+		}
+		if rule["flatRate"] == true {
+			out["flatRate"] = true
+		}
+		if featureRule := strOf(rule["kind"]); featureRule == feature && feature != tk {
+			out["feature"] = feature
+			out["featureLabel"] = pricingFeatureOf(feature).Label
 		}
 		if pricedAs != "" && pricedAs != model {
 			// 告诉前端/日志：这次按哪个模型的价目表算的（UI 可据此提示「计价未同步」）。
@@ -595,7 +721,11 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 			items = append(items, it)
 		}
 	} else if kind == provider.VoiceDesignJob {
-		for index, step := range []string{provider.VoiceDesignJob, "speech"} {
+		steps := []string{provider.VoiceDesignJob, "speech"}
+		if directVoice {
+			steps = steps[1:]
+		}
+		for index, step := range steps {
 			it, err := item(map[string]any{"kind": step}, index)
 			if err != nil {
 				return nil, err
@@ -612,7 +742,10 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		if e != nil {
 			return nil, e
 		}
-		perCall := intVal(it["creditsPerCall"]) * batches
+		perCall := intVal(it["creditsPerCall"])
+		if it["flatRate"] != true {
+			perCall *= batches
+		}
 		if tokenPricing, ok := it["tokenPricing"].(map[string]any); ok {
 			inputPerThousand := intVal(tokenPricing["inputPerThousand"])
 			outputPerThousand := intVal(tokenPricing["outputPerThousand"])
@@ -628,7 +761,7 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		it["creditsPerCall"] = perCall
 		it["batches"] = batches
 		it["label"] = "故事大纲"
-		if batches > 1 {
+		if batches > 1 && it["flatRate"] != true {
 			it["label"] = fmt.Sprintf("故事大纲（合并 %d 批计费）", batches)
 		}
 		items = append(items, it)
@@ -640,10 +773,10 @@ func QuoteJob(pricing map[string]any, cfg *provider.Config, project map[string]a
 		}
 		items = append(items, it)
 	} else {
-		it, e := item(map[string]any{
-			"kind": kind, "episodeId": strOf(input["episodeId"]),
-			"shotId": strOf(input["shotId"]), "segmentId": strOf(input["segmentId"]),
-		}, 0)
+		target := map[string]any{"kind": kind}
+		maps.Copy(target, input)
+		target["kind"] = kind
+		it, e := item(target, 0)
 		if e != nil {
 			return nil, e
 		}
@@ -715,37 +848,49 @@ func textPriceRule(rules []any, kind, model, workspace string) map[string]any {
 
 // matchRuleAnyKind 保留剧本工作台的文本计价兜底，只使用当前工作区或通用规则。
 func matchRuleAnyKind(rules []any, kind, workspace string) map[string]any {
-	var common map[string]any
+	var best map[string]any
+	bestRank := -1
 	now := stamp()
 	for _, r := range rules {
 		rm, _ := r.(map[string]any)
-		if strOf(rm["kind"]) != kind || strOf(rm["resolution"]) != "" || !activeRate(rm, now) {
+		if strOf(rm["kind"]) != kind || strOf(rm["resolution"]) != "" || rm["exactModel"] == true || !activeRate(rm, now) {
 			continue
 		}
-		switch strOf(rm["workspace"]) {
-		case workspace:
-			return rm
-		case "":
-			if common == nil {
-				common = rm
-			}
+		if rank := priceRuleRank(rm, workspace); rank > bestRank {
+			best, bestRank = rm, rank
 		}
 	}
-	return common
+	return best
+}
+
+func fallbackUpscalePrice(rules []any, workspace string) map[string]any {
+	var best map[string]any
+	bestRank := -1
+	now := stamp()
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		if strOf(rule["kind"]) != "image-upscale" || strOf(rule["resolution"]) != "" || !activeRate(rule, now) {
+			continue
+		}
+		if rank := priceRuleRank(rule, workspace); rank > bestRank {
+			best, bestRank = rule, rank
+		}
+	}
+	return best
 }
 
 // pricingModelsHint 列出某个类目下已配置计价的模型，供报错时点名。
 // 没有任何规则时返回空串（调用方拼进整句也不会出现空的括号）。
-func pricingModelsHint(rules []any, kind string) string {
+func pricingModelsHint(rules []any, kind, workspace string) string {
 	seen := map[string]bool{}
 	var models []string
 	for _, r := range rules {
 		rm, _ := r.(map[string]any)
-		if strOf(rm["kind"]) != kind {
+		if strOf(rm["kind"]) != kind || priceRuleRank(rm, workspace) < 0 {
 			continue
 		}
 		m := strOf(rm["model"])
-		if m == "" || seen[m] {
+		if m == "" || m == AllPricingModels || seen[m] {
 			continue
 		}
 		seen[m] = true
@@ -763,20 +908,21 @@ func matchRule(rules []any, kind, model, resolution, workspace string) map[strin
 	bestScore := -1
 	for _, r := range rules {
 		rm, _ := r.(map[string]any)
-		if strOf(rm["kind"]) != kind || strOf(rm["model"]) != model {
+		m := strOf(rm["model"])
+		if strOf(rm["kind"]) != kind || (m != model && m != AllPricingModels) {
 			continue
 		}
 		res := strOf(rm["resolution"])
 		if res != "" && res != resolution {
 			continue
 		}
-		ws := strOf(rm["workspace"])
-		if ws != "" && ws != workspace {
+		rank := priceRuleRank(rm, workspace)
+		if rank < 0 {
 			continue
 		}
-		// 工作区专价优先；同一工作区内清晰度专价优先于通用档。
-		score := 0
-		if ws != "" {
+		// Uniform pricing takes priority over saved model prices in the same scope.
+		score := rank * 4
+		if m == AllPricingModels {
 			score += 2
 		}
 		if res != "" {
@@ -787,6 +933,10 @@ func matchRule(rules []any, kind, model, resolution, workspace string) map[strin
 		}
 	}
 	return best
+}
+
+func VideoPriceRule(pricing map[string]any, model, resolution, workspace string) map[string]any {
+	return matchRule(RulesOf(pricing), "video", model, resolution, workspace)
 }
 
 func findEpisode(project map[string]any, id string) map[string]any {

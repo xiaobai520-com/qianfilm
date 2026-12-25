@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"qianfilm/internal/apperr"
+	"qianfilm/internal/canvas"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/worker"
 )
@@ -47,7 +48,21 @@ type EntitlementFeatures struct {
 	MaxResolution string `json:"maxResolution"`
 }
 
-// EntitlementLimits 数量额度，0 表示沿用全局配置。
+// UnlimitedQuota explicitly opts out of the per-user cap.
+const UnlimitedQuota = -1
+
+// ResolveQuota returns zero for an unlimited quota and a positive value for a cap.
+func ResolveQuota(packageLimit, fallback int) int {
+	if packageLimit == UnlimitedQuota {
+		return 0
+	}
+	if packageLimit > 0 {
+		return packageLimit
+	}
+	return max(0, fallback)
+}
+
+// EntitlementLimits 数量额度，0 表示沿用全局配置，-1 表示不设个人上限。
 type EntitlementLimits struct {
 	Projects  int `json:"projects"`
 	StorageMB int `json:"storageMB"`
@@ -118,14 +133,22 @@ func ParseEntitlements(raw any) Entitlements {
 		out.Features.MaxResolution = normalizeResolution(strOf(f["maxResolution"]))
 	}
 	if l, ok := obj["limits"].(map[string]any); ok {
-		out.Limits.Projects = clampInt(intVal(l["projects"]), 0, 100000)
-		out.Limits.StorageMB = clampInt(intVal(l["storageMB"]), 0, 10000000)
-		out.Limits.DailyAI = clampInt(intVal(l["dailyAI"]), 0, 1000000)
+		out.Limits.Projects = normalizeQuota(l["projects"], 100000)
+		out.Limits.StorageMB = normalizeQuota(l["storageMB"], 10000000)
+		out.Limits.DailyAI = normalizeQuota(l["dailyAI"], 1000000)
 		out.Limits.ImageParallel = clampInt(intVal(l["imageParallel"]), 0, 100)
 		out.Limits.VideoParallel = clampInt(intVal(l["videoParallel"]), 0, 100)
 		out.Limits.CanvasParallel = clampInt(intVal(l["canvasParallel"]), 0, 100)
 	}
 	return out
+}
+
+func normalizeQuota(raw any, ceiling int) int {
+	value := intVal(raw)
+	if value == UnlimitedQuota {
+		return UnlimitedQuota
+	}
+	return clampInt(value, 0, ceiling)
 }
 
 // EntitlementsMap 写回商品数据用的形态（字段名与 ParseEntitlements 对应）。
@@ -384,7 +407,14 @@ func CheckJobModels(ent Entitlements, cfg *provider.Config, project map[string]a
 			target, _ := item.(map[string]any)
 			targetKind := strOf(target["kind"])
 			if kind == "canvas-node" && targetKind != "video" {
-				if chosen := strOf(target["model"]); chosen != "" && !ent.AllowsModel(targetKind, chosen) {
+				chosen := strOf(target[canvas.TargetModel])
+				if chosen == provider.RealESRGANModel && strOf(target[canvas.TargetOperation]) == "image-upscale" {
+					continue
+				}
+				if chosen != "" && !ent.AllowsModel(targetKind, chosen) {
+					if target[canvas.TargetImageReferenceRequired] == true {
+						return apperr.Forbidden(fmt.Sprintf("当前套餐未开放此功能使用的图片模型 %s，请联系管理员", chosen))
+					}
 					return apperr.WithStatus(403, fmt.Sprintf("当前套餐未开放模型 %s，请在画布节点中重新选择", chosen))
 				}
 			}
@@ -407,14 +437,26 @@ func checkVideoTarget(ent Entitlements, cfg *provider.Config, project, target ma
 	generation := target
 	location := "画布节点"
 	if !canvasNode {
-		shot := findShot(findEpisode(project, episodeID), worker.VideoShotID(target))
+		episode := findEpisode(project, episodeID)
+		shot := findShot(episode, worker.VideoShotID(target))
 		if shot == nil {
 			return nil // 镜头不存在由 validateJob 处理。
 		}
-		generation, _ = shot["generation"].(map[string]any)
+		generation = provider.ShotVideoSettings(project, episode, shot)
 		location = "生成设置"
 	}
 	model, res := provider.ResolveVideoSelection(generation, cfg)
+	if err := cfg.CheckVideoPlatform(model); err != nil {
+		return err
+	}
+	workspace := PricingWorkspace(strOf(project["creationMode"]), "video")
+	if canvasNode {
+		workspace = "canvas"
+	}
+	if policy := cfg.WorkspaceModelPolicy(workspace, "video"); policy.Configured() &&
+		(!cfg.VideoModelEnabled(model) || (len(policy.Models) > 0 && !slices.Contains(policy.Models, model))) {
+		return apperr.Forbidden("当前创作模式未开放此视频模型，请重新选择")
+	}
 	if !ent.AllowsVideoModel(model) {
 		return apperr.WithStatus(403, fmt.Sprintf(
 			"当前套餐不支持视频模型 %s，可用模型：%s", model, strings.Join(ent.Models.Video, "、")))

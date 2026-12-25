@@ -81,11 +81,20 @@ const running = computed(() => {
   return s === 'running' || s === 'queued'
 })
 const cancelling = computed(() => props.data.runtime?.status === 'cancelling')
+const canCancel = computed(() => !!props.data.runtime?.jobId && props.data.runtime.cancelable !== false)
+const remoteSubmitted = computed(() => props.data.runtime?.cancelable === false)
 const failed = computed(() => props.data.runtime?.status === 'failed')
 const errorText = computed(() => String(props.data.runtime?.error || ''))
 const canRun = computed(() => isGenerative(props.type) && outHandles.value.length > 0)
 const progressLabel = computed(() => t(props.data.runtime?.status === 'queued' ? '排队中' : '生成中'))
 const progress = computed(() => Math.round(props.data.runtime?.progress || 0))
+const isTimeline = computed(() => props.type === 'remote-videoTimelineNode')
+const showGenerationWave = computed(() => (running.value || cancelling.value) && canRun.value &&
+  !isTimeline.value && (props.type === 'remote-textNode' || outHandles.value.some(({ dataType }) =>
+    dataType === 'IMAGE' || dataType === 'VIDEO' || dataType === 'AUDIO')))
+const waveDelays = Array.from({ length: 77 }, (_, index) =>
+  `${Math.round(-1500 + Math.hypot(index % 11 - 5, Math.floor(index / 11) - 3) * 155)}ms`,
+)
 
 /** 端口是否已接线（vue-flow 的 connectionLookup 键：`${nodeId}-${type}-${handleId}`）。 */
 function connected(h: NodeHandle): boolean {
@@ -148,6 +157,7 @@ const preview = computed(() => {
 
 /** 标题栏悬停才出现的操作（Toonflow 是 refresh + delete，这里换成 duplicate + delete）。 */
 const showActions = computed(() => hovered.value && !running.value && !cancelling.value)
+
 </script>
 
 <template>
@@ -158,6 +168,8 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
       'is-failed': failed,
       'is-hover': hovered,
       'is-video': props.type === 'remote-videoNode' || props.type === 'remote-videoGenerationNode',
+      'is-image': props.type === 'remote-imageNode' || props.type === 'remote-imageGenerationNode',
+      'is-timeline': props.type === 'remote-videoTimelineNode',
     }"
     :style="{
       '--cn-handle-nudge-left-x': `${leftHandleNudge.x}px`,
@@ -203,11 +215,11 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
       <span v-else-if="failed" class="cn3-dot is-failed" />
 
       <div v-if="showActions && !data.canvasReadonly" class="cn3-actions cn-glass nodrag" @pointerdown.stop @dblclick.stop>
-        <button v-if="canRun" type="button" title="运行这个节点" @click.stop="fire('run')">▶</button>
+        <button v-if="canRun && type !== 'remote-videoTimelineNode'" type="button" title="运行这个节点" @click.stop="fire('run')">▶</button>
         <button type="button" title="创建副本" @click.stop="fire('duplicate')">⧉</button>
         <button type="button" title="移除节点" @click.stop="fire('remove')">✕</button>
       </div>
-      <div v-else-if="hovered && (running || cancelling)" class="cn3-actions cn3-actions-cancel cn-glass nodrag" @pointerdown.stop @dblclick.stop>
+      <div v-else-if="hovered && ((running && canCancel) || cancelling)" class="cn3-actions cn3-actions-cancel cn-glass nodrag" @pointerdown.stop @dblclick.stop>
         <button
           type="button"
           class="cn3-cancel"
@@ -221,8 +233,8 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
     </div>
 
     <!-- 卡片 -->
-    <div class="cn3-card">
-      <div class="cn3-content">
+    <div class="cn3-card" :class="{ 'is-timeline-card': isTimeline }">
+      <div class="cn3-content" :class="{ 'is-timeline-content': isTimeline }" :inert="showGenerationWave">
         <slot>
           <!-- 没有内容 slot 时的兜底：显示产物或空态 -->
           <div class="cn3-preview" :class="{ 'is-empty': !preview }">
@@ -243,10 +255,21 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
         </slot>
       </div>
 
-      <div v-if="running || cancelling" class="cn3-generation-progress" :class="{ 'is-cancelling': cancelling }">
+      <div v-if="showGenerationWave" class="cn3-generation-wave">
+        <div class="cn3-wave-dots" aria-hidden="true">
+          <i v-for="(delay, index) in waveDelays" :key="index" :style="{ animationDelay: delay }" />
+        </div>
+        <span class="cn3-wave-label" role="status">{{ cancelling ? t('取消中') : progressLabel }}</span>
+        <span v-if="progress > 0" class="cn3-wave-percent">{{ progress }}%</span>
+        <button v-if="cancelling || canCancel" type="button" class="cn3-progress-cancel cn3-wave-cancel nodrag"
+          :disabled="cancelling" @pointerdown.stop @click.stop="fire('cancel')">{{ cancelling ? t('正在取消…') : t('取消任务') }}</button>
+        <span v-else-if="remoteSubmitted" class="cn3-wave-remote">{{ t('已提交服务商 · 无法取消') }}</span>
+      </div>
+      <div v-else-if="running || cancelling" class="cn3-generation-progress" :class="{ 'is-cancelling': cancelling }">
         <div class="cn3-generation-status"><span>{{ progressLabel }}</span><span>{{ progress }}%</span></div>
         <progress :value="progress" max="100" :aria-label="progressLabel" />
         <button
+          v-if="cancelling || canCancel"
           type="button"
           class="cn3-progress-cancel nodrag"
           :disabled="cancelling"
@@ -499,6 +522,15 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
   border-color: var(--cn-card-border-hover);
 }
 
+.cn3-node.is-timeline:not(.is-running):not(.is-failed) .cn3-card {
+  border-color: transparent;
+  background: transparent;
+}
+
+.cn3-card.is-timeline-card {
+  background: transparent;
+}
+
 .cn3-node.is-running .cn3-card {
   border-color: color-mix(in srgb, var(--cn-accent) 55%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--cn-accent) 30%, transparent);
@@ -519,6 +551,65 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
 
 .cn3-node.is-failed .cn3-card {
   border-color: color-mix(in srgb, var(--cn-danger) 55%, transparent);
+}
+
+.cn3-generation-wave {
+  position: absolute;
+  inset: 1px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--cn-accent) 10%, var(--cn-node-bg)), var(--cn-node-bg) 80%);
+}
+
+.cn3-wave-dots {
+  position: absolute;
+  inset: 8% 5%;
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  grid-template-rows: repeat(7, 1fr);
+  place-items: center;
+  mask-image: radial-gradient(ellipse, #000 55%, #0005 88%, transparent 100%);
+}
+
+.cn3-wave-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--cn-accent) 65%, white);
+  animation: cn3DotWave 1.65s ease-in-out infinite;
+}
+
+@keyframes cn3DotWave {
+  0%, 72%, 100% { opacity: .18; transform: translateY(1px) scale(.72); }
+  27% { opacity: 1; transform: translateY(-6px) scale(1.5); }
+  51% { opacity: .35; transform: translateY(2px) scale(.8); }
+}
+
+.cn3-wave-label {
+  z-index: 1;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--cn-node-bg);
+  color: var(--cn-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cn3-wave-percent, .cn3-wave-cancel, .cn3-wave-remote { position: absolute; bottom: 7px; }
+.cn3-wave-percent { left: 9px; color: var(--cn-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cn3-wave-cancel { right: 8px; }
+.cn3-wave-remote { right: 8px; color: var(--cn-dim); font-size: 11px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cn3-wave-dots i { animation-name: cn3DotPulse; }
+}
+
+@keyframes cn3DotPulse {
+  0%, 72%, 100% { opacity: .18; }
+  27% { opacity: .9; }
 }
 
 .cn3-generation-progress {
@@ -598,6 +689,11 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
   overflow: hidden;
   padding: 12px;
   border-radius: calc(var(--cn-radius) - 1px);
+}
+
+.cn3-content.is-timeline-content {
+  padding: 0;
+  overflow: visible;
 }
 
 .cn3-node.is-video .cn3-content {
@@ -825,7 +921,8 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
 }
 
 .cn3-slot.is-top {
-  bottom: calc(100% + 8px);
+  /* 标题栏本身占节点上方 4–24px；工具条再贴 8px 会被节点名挡住。 */
+  bottom: calc(100% + 30px);
 }
 
 .cn3-slot.is-bottom {
@@ -834,6 +931,12 @@ const showActions = computed(() => hovered.value && !running.value && !cancellin
 
 .cn3-node.is-video .cn3-slot.is-bottom {
   top: calc(100% + 30px);
+}
+
+/* 图片节点把「创建副本 / 删除」收进顶部工具条的「更多」菜单，
+   标题栏不再浮出第二排小按钮，避免和工具条叠在一起。 */
+.cn3-node.is-image .cn3-actions {
+  display: none;
 }
 
 .cn3-error {

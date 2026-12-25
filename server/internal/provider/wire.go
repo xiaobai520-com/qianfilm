@@ -21,6 +21,7 @@ type wireCatalogItem struct {
 	Name        string
 	Kind        string
 	Description string
+	Accent      string     `json:"accent,omitempty"`
 	Looks       []wireLook `json:"looks,omitempty"`
 }
 
@@ -92,6 +93,7 @@ func buildWire(assets []map[string]any, episodeAssetIDs []string, creationMode s
 		resolver.ids[aid] = aid
 		item := wireCatalogItem{ID: id, Name: strOf(a["name"]), Kind: strOf(a["kind"]), Description: strOf(a["description"])}
 		if strOf(a["kind"]) == "character" {
+			item.Accent = assetAccent(a)
 			looks := appearancesOf(a)
 			for j, l := range looks {
 				key := fmt.Sprintf("%s-l%d", id, j+1)
@@ -243,6 +245,7 @@ func compactStoryboardMessages(project map[string]any, episode map[string]any, p
 		fmt.Sprintf(`当前批次参考片长 %d 秒（不是硬截止，全部批次结束后统一平衡整集时长），全部子镜头不超过 %d 个。只返回 shots 数组，按动作主体、说话与反应、视线和景别自动切成独立子镜头；每镜 duration 为1–%d的整数，不机械平均、不重复动作。segmentStarts 是每个视频分段起始镜头的1基序号，第一项为1；允许%d–%d个分段，每段子镜头时长之和在%d–%d秒内。不要把多个拍摄镜头合写进一个描述。换场景、时间或同一角色换造型时开始新段。`,
 			plan.Target, plan.MaxShots, plan.MaxSeconds, plan.MinSegments, plan.MaxSegments, plan.MinSeconds, plan.MaxSeconds) +
 		`若提供sourceShotLabels，须按原文顺序覆盖每个独立镜头，可细化，不能遗漏或把多个镜头合成一条描述。` +
+		`资产目录中的 accent 是该角色明确的口音或方言要求，按说话人匹配；不能由场景所在地推断或改成其他方言，保留原对白文字。` +
 		`requiredDialogue是当前批次原文里的对白行，供你判断剧情，不是逐字复制任务。请按剧情需要决定哪些字是念出来的台词：句首的时间状语（「一年后」「三天后」「次日」）通常是画面或字幕信息，写进 timeOfDay/description 更合适，不必强行塞进 speech；真正的台词须写进 dialogue 及 speech，可按原句拆入多个子镜头，不改写、不只保留摘要、不省略整场。说话人冒号之后的动作提示（「走到一边对苏晴说:」）属于表演说明，不是台词。对白的动作括注不是说话文字。batchContext.currentScene仅提供场景连续性背景，不生成相邻批次内容。参考片长不足时按完整对白延长，不得压快语速或删句凑片长。` +
 		`每个视频分段内所有子镜头的入镜资产合计最多8项，不是每镜各8项；超过时在子镜头边界开始新段，不丢弃资产。同一分段同一人物仅使用同一造型。` +
 		`使用所给简短资产ID，不写UUID或另造ID。entries/looks/speech 的每一项都是**具名对象**：字段名固定、不可改名、不可省略（没有内容就写空字符串），**禁止写成位置数组**（如 ["a1",0,4,"左侧","笑"]）——位置数组只要漏一项，后面所有字段都会错位。` +
@@ -252,6 +255,9 @@ func compactStoryboardMessages(project map[string]any, episode map[string]any, p
 		`speech 每项固定6个字段 {asset,speaker,mode,start,end,text}，mode 取 onscreen/offscreen/narration；asset 为说话者角色ID或空字符串。画内对白的角色必须在整个说话区间入镜。说话区间不重叠，无对白speech为[]，不要漏写。不同说话者的dialogue按一行一人书写；单人台词内部的冒号不代表换说话人。双人同框不切镜时在camera明确写一镜到底或固定双人中景。dialogue与speech必须是同一组原对白，不新增、删减或加速对白。按每秒约4个汉字估计自然语速，长对白按原句及说话者变化拆成多个子镜头，不能把超出分段容量的台词压进短镜头；时长不足时优先保全内容。画外音不要求角色入镜。description控制40–100字，描述本镜动作，不重复外观资料。场景、服装、道具与灯光保持当前剧本的连续性。`
 	if strOf(project["storyboardSource"]) == "prompt" {
 		system += `【本次任务性质】episode.script 不是原始剧本，而是用户逐段确认过的最终画面提示词（含“参考图N、无对白、画面比例、子镜头”等制作约束）。请把它当作唯一事实来源重新拆分整集分镜：保留其中写明的动作、台词、场景、时段、灯光与参考图顺序，不要回退到旧镜头分法，也不要把“参考图N”当成剧情人物名。`
+	}
+	if isStoryWorkspace(strOf(project["creationMode"])) || isStoryWorkspace(strOf(project["storyboardWorkspace"])) {
+		system += "\n" + storyContentGuidance
 	}
 
 	ctx, _ := project["storyboardContext"].(map[string]any)

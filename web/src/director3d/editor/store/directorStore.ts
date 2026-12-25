@@ -235,6 +235,10 @@ const DEFAULT_SCENE: SceneSettings = {
   showGround: true,
   groundOpacity: 0.4,
   groundHeight: 0,
+  ambientIntensity: 1.15,
+  sunIntensity: 1.2,
+  exposure: 1,
+  lights: [],
 };
 
 const CHARACTER_COLOR_PALETTE = [

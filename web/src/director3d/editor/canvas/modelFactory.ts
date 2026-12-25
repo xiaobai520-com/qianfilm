@@ -69,7 +69,16 @@ export function createPartModel(parts: DirectorModelPart[], size?: [number, numb
   if (size) group.scale.set(...size)
   for (const part of parts) {
     const geometry = createPartGeometry(part)
-    const mesh = new Mesh(geometry, new MeshStandardMaterial({ color: part.color, roughness: 0.72 }))
+    const opacity = part.opacity ?? 1
+    const mesh = new Mesh(geometry, new MeshStandardMaterial({
+      color: part.color,
+      roughness: part.roughness ?? 0.72,
+      metalness: part.metalness ?? 0.05,
+      emissive: part.emissive ?? '#000000',
+      emissiveIntensity: part.emissive ? (part.emissiveIntensity ?? 1) : 0,
+      transparent: opacity < 1,
+      opacity,
+    }))
     mesh.name = part.name
     mesh.position.set(...part.position)
     const [x, y, z] = part.rotation

@@ -14,27 +14,6 @@ import (
 // storyboardBatch → generateText → checkpointStoryboard → merge → finalize 的流程。
 // demo 模式下不走到这里（走 GenerateText 的 demo 分支）。
 
-// isOutputTruncated 判断错误是否为「模型输出被 max_tokens 截断」。
-// callTextJSON 在 finish_reason=length 时返回固定文案，这里按文案识别：
-// 该错误可以做「降额重试」，而别的 502（网关超时/格式错误）重试也没意义。
-func isOutputTruncated(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(err.Error(), "输出截断")
-}
-
-// isUnsupportedParam 判断错误是否为「服务商不接受这个参数」。
-// providerStatusError 把 400/InvalidParameter 映射成「请求格式不被模型支持」，
-// 422 映射成「模型参数不受支持」；两种情况都值得去掉扩展参数再试一次。
-func isUnsupportedParam(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "请求格式不被模型支持") || strings.Contains(msg, "模型参数不受支持")
-}
-
 // statusFromPanic 把 panicStatus 抛出的 *statusError 转成 apperr。
 //
 // 注意：recover() 必须由 defer 函数「直接」调用才有效（Go 语言规范），
@@ -54,7 +33,11 @@ func statusFromPanic(r any) (err error) {
 // GenerateStoryboard 对齐原版 worker 里 shots/shot-layout 的完整链路。
 // project/episode 为 map 快照（已含 assets/shots 等），options 为 job input。
 // 返回已验证、已校准、已解码的分镜结果（shots/videoSegments/shotTiming）。
-func GenerateStoryboard(ctx context.Context, client *http.Client, cfg *Config, kind string, project, episode map[string]any, options map[string]any) (result map[string]any, err error) {
+func GenerateStoryboard(ctx context.Context, client *http.Client, cfg *Config, kind string, project, episode, options map[string]any) (map[string]any, error) {
+	return generateStoryboard(ctx, client, cfg, kind, project, episode, options, false)
+}
+
+func generateStoryboard(ctx context.Context, client *http.Client, cfg *Config, kind string, project, episode, options map[string]any, segment bool) (result map[string]any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = statusFromPanic(r)
@@ -80,10 +63,14 @@ func GenerateStoryboard(ctx context.Context, client *http.Client, cfg *Config, k
 		project = cloneMap(project)
 		project["storyboardSource"] = "prompt"
 	}
-	batches := storyboardBatches(project, episode, options, cfg)
+	plan, err := storyboardPlanForEpisode(project, episode, options, cfg, segment)
+	if err != nil {
+		return nil, apperr.WithStatus(400, err.Error())
+	}
+	batches := storyboardBatches(project, episode, plan, cfg)
 	if batches == nil {
 		// 无需分批：走紧凑 wire 协议单次生成。
-		plan := textShotPlan(batchesPlan(project, episode, options, cfg), options, false)
+		plan := textShotPlan(plan, options, false)
 		msgs := compactStoryboardMessages(project, episode, plan, kind)
 		raw, err := callTextJSON(ctx, client, cfg, msgs)
 		if err != nil {
@@ -164,103 +151,27 @@ func GenerateStoryboard(ctx context.Context, client *http.Client, cfg *Config, k
 			"minSegments": chunk.MinSegments, "maxSegments": chunk.MaxSegments, "maxShots": chunk.MaxShots,
 		}
 
-		// 该批生成 + 对白覆盖校验，缺失对白时追加强调并重试（最多 3 次），
-		// 而不是把「模型漏一句台词」直接判成整单失败。
-		const maxRetry = 3
 		// 关键：提示词必须用「本批」限额，而不是整集限额（原版 textShotPlan 的作用）。
 		batchPlan := textShotPlan(batches.Plan, batchOptions, true)
-		var cp map[string]any
-		retryNote := ""
-		for attempt := 0; ; attempt++ {
-			msgs := compactStoryboardMessages(batchProject, batchEpisode, batchPlan, kind)
-			if retryNote != "" {
-				// 把「缺对白」或「镜头超限」的纠正说明塞进 system 提示，让模型重排。
-				for i := range msgs {
-					if strOf(msgs[i]["role"]) == "system" {
-						msgs[i]["content"] = strOf(msgs[i]["content"]) + "\n" + retryNote
-					}
-				}
-			}
-			raw, err := callTextJSON(ctx, client, cfg, msgs)
-			if err != nil {
-				// 输出被 max_tokens 截断（finish_reason=length）：
-				// 剧本大时个别批次注定要吐几十个镜头，一次响应装不下。
-				// 与其让整单任务失败，不如把本批镜头额度减半、明确要求模型
-				// 压缩输出后重试——这是「大剧本」最后的保险。
-				if isOutputTruncated(err) && attempt+1 < maxRetry {
-					// 只压 MaxShots 是不够的：MinSegments 若本身就有 8，MaxShots 减半到
-					// 4 又会被 MinSegments 顶回 8，等于没压，三次重试发出的是同样长度的
-					// 请求，照样截断。所以分段与镜头的下/上限要一起减半，输出才真的变短。
-					if batchPlan.MinSegments > 1 {
-						batchPlan.MinSegments = max(1, batchPlan.MinSegments/2)
-					}
-					if batchPlan.MaxShots > 3 {
-						batchPlan.MaxShots = max(3, batchPlan.MaxShots/2)
-					}
-					if batchPlan.MaxShots < batchPlan.MinSegments {
-						batchPlan.MaxShots = batchPlan.MinSegments
-					}
-					// MaxShots 变小后，MaxSegments 也得跟着收，否则「分段上限 20、镜头上限 3」
-					// 自相矛盾，模型只能靠疯狂拆段来凑，反而更容易爆。
-					if batchPlan.MaxSegments > batchPlan.MaxShots {
-						batchPlan.MaxSegments = batchPlan.MaxShots
-					}
-					if batchPlan.MaxSegments < batchPlan.MinSegments {
-						batchPlan.MaxSegments = batchPlan.MinSegments
-					}
-					log.Printf("worker: 分镜第 %d/%d 批输出被截断（第 %d 次），镜头上限降到 %d 后重试",
-						index+1, len(batches.Chunks), attempt+1, batchPlan.MaxShots)
-					retryNote = "【上一版响应被输出长度上限截断，JSON 不完整】必须压缩后重新输出**完整** JSON：" +
-						"合并动作连续的相邻子镜头、删掉纯过场与纯反应镜头，把 shots 总数严格压到 " +
-						itoaStr(batchPlan.MaxShots) + " 个以内；每个 description 控制在 40–60 字，不复述原文；" +
-						"requiredDialogue 里的对白仍须逐句保留，不得删减。"
-					continue
-				}
-				return nil, err
-			}
-			decoded := decodeStoryboardWire(raw, project, episode)
-			// 关键：每批都要像原版 generateText 那样先 normalize 再 finalize，
-			// 产出本批真实的 videoSegments / shotTiming。之前直接塞 decoded 的
-			// videoSegments（恒为 nil），合并后拿不到任何分段边界，整集被当成一个
-			// 大分段 → 按对白切成 40+ 段 → 报「需要超过 40 个视频分段」而整单失败。
-			// deferBudget=true：本批只是整集的一段，精确预算留给最后的整集平衡。
-			chunkResult, verr := buildBatchChunk(decoded, project, episode, batchProject, batchEpisode, batchPlan, cfg, attempt+1 >= maxRetry)
-			if verr != nil {
-				// 模型输出不合规（复合镜头没拆、造型 id 不在目录、分段起点无效…）：
-				// 把具体原因回灌进提示词重试，而不是把整单任务直接判死。
-				if attempt+1 >= maxRetry {
-					return nil, verr
-				}
-				log.Printf("worker: 分镜第 %d/%d 批输出不合规（第 %d 次）：%v",
-					index+1, len(batches.Chunks), attempt+1, verr)
-				retryNote = "【上一版输出不合规，必须修正后重新输出完整 JSON】" + verr.Error() +
-					"\n请逐条自检：每个子镜头的 speech 必须与 dialogue 逐句对应且填好起止秒数；" +
-					"同一镜头里不同人物说话、或出现“切至/反到/分别特写”等机位变化时，必须拆成独立子镜头，" +
-					"不得把多个机位合写进一条 description；looks 只能用给定清单里的角色id与造型id；" +
-					"segmentStarts 必须从 1 开始、严格递增且不超过 shots 数量。"
-				continue
-			}
-			// 本批已拿到合规响应，直接保存。
-			//
-			// 这里以前还有一道「对白覆盖」门禁：模型没把每句台词都写进 speech
-			// 就重试、重试耗尽就返回 502。已移除 —— 分镜是模型按剧情拆的，
-			// 时间状语（「一年后」）被它写成 description/timeOfDay 是合理的语义
-			// 判断，不是错误；用字符串比对去否定模型的专业判断，只会让用户
-			// 反复拿到报错而不是分镜。覆盖情况仅记日志（logDialogueGap）。
-			reportStage(ctx, Stage{Phase: "saving", Index: index, Total: len(batches.Chunks)})
-			cp, err = checkpointStoryboardRetryable(batches, orEmptyMap(checkpoint), chunkResult, attempt+1 >= maxRetry)
-			if err != nil {
-				// 只剩「分批已完成」这类不可恢复的错，直接抛出。
-				return nil, err
-			}
-			usage = append(usage, raw["usage"])
-			break
+		raw, err := callTextJSON(ctx, client, cfg, compactStoryboardMessages(batchProject, batchEpisode, batchPlan, kind))
+		if err != nil {
+			return nil, err
 		}
-		checkpoint = cp
+		// 直接使用本地容错整理本批结果，不为同一批再次调用模型。
+		decoded := decodeStoryboardWire(raw, project, episode)
+		chunkResult, err := buildBatchChunk(decoded, project, episode, batchProject, batchEpisode, batchPlan, cfg, true)
+		if err != nil {
+			return nil, err
+		}
+		reportStage(ctx, Stage{Phase: "saving", Index: index, Total: len(batches.Chunks)})
+		checkpoint, err = checkpointStoryboardRetryable(batches, orEmptyMap(checkpoint), chunkResult, true)
+		if err != nil {
+			return nil, err
+		}
+		usage = append(usage, raw["usage"])
 		// 每批完成立刻把「当前累计镜头」交给 worker 落库：
 		// 一集十来个批次，等全部跑完才写库的话界面十几分钟都是空的。
 		persistStoryboardBatch(ctx, index+1, len(batches.Chunks), mergeStoryboardCheckpoint(checkpoint))
-		_ = batchOptions
 	}
 
 	merged := mergeStoryboardCheckpoint(checkpoint)
@@ -487,7 +398,7 @@ func callTextJSON(ctx context.Context, client *http.Client, cfg *Config, message
 	content0, _ := completion["message"].(map[string]any)
 	log.Printf("[callTextJSON] model=%s max_tokens=%d finish=%s contentLen=%d usage=%v", cfg.TextModel, cfg.TextMaxTokens, finishReason, len(strOf(content0["content"])), resp["usage"])
 	if finishReason == "length" {
-		return nil, apperr.WithStatus(502, "本次响应因输出截断而未完整返回，已有项目未修改，可从任务中心重试。")
+		return nil, apperr.WithStatus(502, "本次响应因输出截断而未完整返回，请核查任务记录。")
 	}
 	if finishReason != "" && finishReason != "stop" {
 		return nil, apperr.WithStatus(502, "模型未正常完成生成，本次未修改项目。请核对输入和服务商记录。")
@@ -503,15 +414,6 @@ func callTextJSON(ctx context.Context, client *http.Client, cfg *Config, message
 	}
 	result["usage"] = resp["usage"]
 	return result, nil
-}
-
-// batchesPlan 对齐 storyboardBatches 里无需分批时的 plan。
-func batchesPlan(project, episode map[string]any, options map[string]any, cfg *Config) ShotPlan {
-	plan, err := storyboardPlanForEpisode(project, episode, options, cfg)
-	if err != nil {
-		panicStatus(400, err.Error())
-	}
-	return plan
 }
 
 // buildBatchChunk 把单批模型输出整理成 checkpoint 可用的结构：

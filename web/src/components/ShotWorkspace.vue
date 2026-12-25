@@ -22,15 +22,14 @@
  */
 import { computed, h, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import ShotMonitor from '@/components/ShotMonitor.vue'
-import ShotPreviewPanel from '@/components/ShotPreviewPanel.vue'
 import ShotAssetReplaceForm from '@/components/ShotAssetReplaceForm.vue'
 import ShotPromptMedia from '@/components/ShotPromptMedia.vue'
 import StagingSummary from '@/components/StagingSummary.vue'
 import { fmt, timestamp } from '@/utils/format'
 import { mediaFallback, mediaUrl } from '@/utils/media'
 import {
-  availableVideoResolutions, canvasVideoModel, defaultVideoResolution, liveMode, speechVoices, textReady,
-  videoCatalog, videoModel, videoModels, videoPricingRequired, voiceDesignEnabled,
+  availableVideoResolutions, defaultVideoModel, defaultVideoResolution, liveMode, modelLabel, speechVoices, textReady,
+  videoAllowsReference, videoCatalog, videoModels, videoPricingRequired, voiceDesignEnabled,
 } from '@/config/studio'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/composables/toast'
@@ -47,7 +46,6 @@ import {
   syncStagingWithReferences,
   timeline,
   videoDurationBounds,
-  videoModelName,
   videoRate,
 } from '@/utils/shot-core'
 import { openAssetPickerDialog, openGenSettingsDialog } from '@/composables/genDialogs'
@@ -64,8 +62,9 @@ import {
   patchSegments,
   patchShot,
   reorderShots,
-  renderStagingFusion,
   replaceShotAssets,
+  replacePromptText,
+  type PromptTextReplacement,
   undoShotAssetReplacement,
   uploadMedia,
   exportUrl,
@@ -348,11 +347,13 @@ async function mergeSelectedSegments() {
   }
   const ordered = [...picked].sort((a, b) => a.index - b.index)
   const total = ordered.reduce((sum, group) => sum + group.duration, 0)
-  if (total > 30) {
+  const bounds = segmentBounds(ordered[0]?.shots || [])
+  if (total > bounds.max) {
     toast(
       tr(
-        '合并后分段为 {0} 秒，超过 30 秒上限；请先缩短镜头或删掉段内部分镜头。',
+        '合并后分段为 {0} 秒，超过该模型的上限 {1} 秒；请先缩短镜头或删掉段内部分镜头。',
         Math.round(total * 10) / 10,
+        bounds.max,
       ),
       true,
     )
@@ -410,7 +411,7 @@ const generationLocked = computed(
  */
 const auth = useAuthStore()
 const defaultsKey = computed(() => auth.user ? `qianfilm.videoDefaults.${auth.user.id}` : '')
-const rateWorkspace = computed(() => props.project.creationMode === 'canvas' ? 'canvas' : 'story')
+const rateWorkspace = computed(() => props.project.creationMode || 'whole')
 
 function readWorkbenchDefaults(): { model?: string; resolution?: string } {
   try {
@@ -444,9 +445,11 @@ const selectableModels = computed(() =>
 )
 
 const defaultModel = computed(() => {
+  const configured = String(props.episode.generation?.model || props.project.videoModel || '')
+  if (configured && (selectableModels.value.includes(configured) || !videoModels.value.length)) return configured
   const remembered = workbenchModel.value
   if (selectableModels.value.includes(remembered)) return remembered
-  return rateWorkspace.value === 'canvas' ? canvasVideoModel.value : videoModel.value
+  return defaultVideoModel(rateWorkspace.value)
 })
 
 const currentModel = computed(
@@ -492,7 +495,11 @@ const segmentEstimate = computed(() => {
   const shot = selected.value
   if (!rate || !shot) return ''
   const seconds = currentGroup.value?.duration || shot.duration
-  const credits = (rate.creditsPerCall || 0) + Math.ceil(seconds) * (rate.creditsPerSecond || 0)
+  const head = currentGroup.value?.shots[0] || shot
+  const reference = head.generation?.mode === 'video-reference' && typeof head.referenceVideo === 'object'
+    ? Math.floor(head.referenceVideo?.duration || 0) : 0
+  const credits = (rate.creditsPerCall || 0) + Math.ceil(seconds) * (rate.creditsPerSecond || 0) +
+    reference * (rate.creditsPerInputSecond || 0)
   return tr('当前分段预计 {0} 积分', credits)
 })
 
@@ -1081,7 +1088,21 @@ const draft = ref({
   entries: [] as StagingEntry[],
 })
 
-const editDuration = computed(() => Math.max(0.1, Math.min(30, Number(draft.value.duration) || draft.value.entryDuration)))
+/**
+ * 编辑中的镜头允许的计划时长上限。
+ *
+ * 旧版写死 30 秒，后台把 HappyWan 调到 45 秒后，用户在这里仍然只能填
+ * 1–30 秒。镜头时长是计划值，上限按「该镜头实际使用的模型」取，并保留
+ * 30 秒下限，避免对原先可用的其它模型更严。
+ */
+const editDurationMax = computed(() => {
+  const shot = shots.value.find((item) => item.id === editingShotId.value)
+  const model = String(shot?.generation?.model || defaultModel.value || '')
+  return Math.max(30, videoDurationBounds(model).max)
+})
+const editDuration = computed(() =>
+  Math.max(0.1, Math.min(editDurationMax.value, Number(draft.value.duration) || draft.value.entryDuration)),
+)
 const editEntries = computed(() => fitStaging({
   timeOfDay: '', lighting: '', speech: [], entries: draft.value.entries,
 }, editDuration.value, draft.value.entryDuration).entries)
@@ -1191,6 +1212,10 @@ async function saveEdit() {
     toast(tr('时长要填一个大于 0 的数字'), true)
     return
   }
+  if (duration > editDurationMax.value) {
+    toast(fmt('镜头时长不能超过当前模型上限 {0} 秒', editDurationMax.value), true)
+    return
+  }
   if (!d.description.trim()) {
     toast(tr('画面描述不能为空'), true)
     return
@@ -1277,13 +1302,23 @@ async function replaceAssets() {
   try {
     const { revision, usage } = await fetchShotAssetUsage(projectId, episodeId)
     if (props.project.id !== projectId || props.episode.id !== episodeId) return
-    const replacement = await openDialogAsync<ShotAssetReplacement>(tr('一键替换'), (finish) => h(ShotAssetReplaceForm, {
+    const replacement = await openDialogAsync<ShotAssetReplacement | PromptTextReplacement>(tr('一键替换'), (finish) => h(ShotAssetReplaceForm, {
       assets: props.project.assets,
       usage,
+      projectId,
+      episodeId,
+      episodes: props.project.episodes.map((episode) => ({ id: episode.id, title: episode.title, hasShots: episode.shots.length > 0 })),
       onSubmit: (value) => finish(value),
       onCancel: () => finish(null),
     }))
     if (!replacement || disabled.value || props.project.id !== projectId || props.episode.id !== episodeId) return
+    if ('find' in replacement) {
+      const result = await replacePromptText(projectId, revision, episodeId, replacement)
+      if (props.project.id !== projectId) return
+      emit('updated', result.project)
+      toast(tr('已替换 {0} 处文字，涉及 {1} 条提示词', result.matches, result.prompts))
+      return
+    }
     const updated = await replaceShotAssets(projectId, episodeId, revision, replacement)
     if (props.project.id !== projectId) return
     emit('updated', updated)
@@ -1348,60 +1383,13 @@ function job(kind: string, input: Record<string, unknown> = {}, msg = '任务已
 async function enqueueVideo(input: Record<string, unknown>, msg: string, done?: (ok: boolean) => void) {
   const targetId = String(input.segmentId || input.shotId || '')
   try {
-    let revision = props.project.revision
-    // Existing shots may have positions but no fused overhead (the fusion step
-    // used to be optional). Build it before enqueueing so the model never gets
-    // the old grid/clean scene without the character layout.
-    if (targetId) revision = await ensureStagingFusion(targetId, revision, Boolean(input.segmentId))
     // 补写失败（revision 冲突等）就中止：宁可报错，也不要用错的模型静默出片
-    if (targetId) await prepareVideoGeneration(targetId, revision)
+    if (targetId) await prepareVideoGeneration(targetId)
   } catch (err) {
     fail(err)
     return
   }
   emit('job', 'video', { episodeId: props.episode.id, ...input }, msg, done)
-}
-
-function sceneForShot(shot: Shot): Asset | null {
-  const stagedSceneId = shot.stagingFusion?.assetId || shot.sceneCell?.assetId
-  const stagedScene = props.project.assets.find((asset) => asset.id === stagedSceneId && asset.kind === 'scene' && !asset.archived)
-  if (stagedScene) return stagedScene
-  const explicit = scenesOf(shot)
-  const withOverhead = explicit.find((asset) => asset.sceneOverhead?.url)
-  return withOverhead || explicit[0] || inferredSceneOf(shot)
-}
-
-function hasPlacement(entries: StagingEntry[], view: 'overhead' | 'camera') {
-  return entries.some((entry) => {
-    const character = props.project.assets.some((asset) => asset.id === entry.assetId && asset.kind === 'character' && !asset.archived)
-    if (!character) return false
-    if (view === 'camera') return (entry.cameraX != null && entry.cameraY != null) || (entry.cameraPath?.length ?? 0) >= 2
-    return (entry.x != null && entry.y != null) || (entry.path?.length ?? 0) >= 2
-  })
-}
-
-async function ensureStagingFusion(targetId: string, startRevision: number, wholeGroup: boolean) {
-  const group = groups.value.find((item) => item.shots.some((shot) => shot.id === targetId))
-  const targets = wholeGroup && group?.shots?.length ? group.shots : shots.value.filter((shot) => shot.id === targetId)
-  let revision = startRevision
-  for (const shot of targets) {
-    const scene = sceneForShot(shot)
-    const sceneOverhead = scene?.sceneOverhead
-    const overhead = sceneOverhead && mediaFallback(sceneOverhead.source) === mediaFallback(scene?.image)
-      ? sceneOverhead.url
-      : ''
-    const entries = shot.staging?.entries || []
-    const cameraCell = shot.stagingFusion?.cameraCell
-    const overheadPlaced = Boolean(overhead && hasPlacement(entries, 'overhead'))
-    const cameraPlaced = Boolean(cameraCell && hasPlacement(entries, 'camera'))
-    if (!scene || !(overheadPlaced || cameraPlaced)) continue
-    const updated = await renderStagingFusion(
-      props.project.id, props.episode.id, shot.id, revision, scene.id, overheadPlaced ? overhead : '', entries, cameraCell,
-    )
-    revision = updated.revision
-    emit('updated', updated)
-  }
-  return revision
 }
 
 /**
@@ -1435,7 +1423,7 @@ async function prepareVideoGeneration(targetId: string, revision = props.project
 
 /** AI 重新识别镜头：整集重新编排（原 AI 重新识别镜头按钮） */
 async function regenShots() {
-  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots' })
+  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots', videoModel: defaultModel.value })
   if (!choice) return
   if (
     props.episode.shots.length &&
@@ -1461,12 +1449,13 @@ async function relayoutSegment(g: { id: string; shots: Shot[]; index: number; du
     project: props.project,
     episode: props.episode,
     kind: 'shot-layout',
+    videoModel: defaultModel.value,
     segment: { index: g.index, shotIds, seconds: g.duration },
   })
   if (!choice) return
   if (
     !(await confirmDialog(
-      tr('将只重新识别这一段的分镜，段内原有镜头与视频会被替换（其它分段不受影响，可从项目修订历史找回）。继续吗？'),
+      tr('将只重新识别这一段的分镜，原视频会保留在「重识别前的视频」，其它分段不受影响。继续吗？'),
     ))
   )
     return
@@ -1479,7 +1468,7 @@ async function relayoutSegment(g: { id: string; shots: Shot[]; index: number; du
  * v2 之前是点了直接 job('shots', {})，区间和预览都看不到。
  */
 async function generateShots() {
-  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots' })
+  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots', videoModel: defaultModel.value })
   if (!choice) return
   if (
     props.episode.shots.length &&
@@ -1516,7 +1505,10 @@ async function askShotDraft(
   intro: string,
   defaultDuration: number,
   leading: FormFieldSpec[] = [],
+  maxDuration = 30,
 ): Promise<{ draft: { description: string; dialogue: string; camera: string; duration: number }; values: Record<string, string> } | null> {
+  // 表单上限跟随模型能力；下限保留旧版的 30 秒，短时长模型不受影响。
+  const durationMax = Math.max(30, maxDuration)
   const values = await formDialog(
     title,
     [
@@ -1545,7 +1537,7 @@ async function askShotDraft(
         type: 'number',
         value: defaultDuration,
         min: 1,
-        max: 30,
+        max: durationMax,
         step: '1',
         required: true,
       },
@@ -1561,7 +1553,7 @@ async function askShotDraft(
       description,
       dialogue: (values.dialogue || '').trim(),
       camera: (values.camera || '').trim() || '固定镜头',
-      duration: Number(values.duration) || defaultDuration,
+      duration: Math.min(durationMax, Math.max(1, Number(values.duration) || defaultDuration)),
     },
   }
 }
@@ -1611,6 +1603,7 @@ async function addSegmentAction() {
         required: true,
       },
     ],
+    videoDurationBounds(defaultModel.value || '').max,
   )
   if (!result) return
   const draft = result.draft
@@ -1667,6 +1660,8 @@ async function addShotToSegment(g: { id: string; shots: Shot[]; duration: number
     tr('添加镜头'),
     fmt('本段当前 {0} 秒（该模型上限 {1} 秒），新镜头会追加到本段末尾并沿用上一镜的参考。', g.duration, bounds.max),
     defaultDuration,
+    [],
+    bounds.max,
   )
   if (!result) return
   const draft = result.draft
@@ -1941,14 +1936,16 @@ async function genSettings(input?: Shot) {
     for (;;) {
       const shot = current()
       if (!shot) return
+      const gen = (shot.generation || {}) as Record<string, unknown>
+      const effectiveModel = String(gen.model || defaultModel.value || '')
       const result = await openGenSettingsDialog({
         project: props.project,
         episode: props.episode,
         shot,
         videoModels: selectableModels.value,
         defaultModel: defaultModel.value,
-        // 后端支持 video-reference，但前端没拿到独立开关，交给「已上传过参考视频」触发
-        videoReferenceReady: false,
+        // 参考视频是否开放由后台模型能力决定；已上传过的镜头仍然显示入口。
+        videoReferenceReady: videoAllowsReference(effectiveModel, 'video'),
         canAI: liveMode.value && textReady.value,
         workspace: props.project.creationMode === 'canvas' ? 'canvas' : 'story',
         onAIReferences: () => job('shot-links', { shotId }, '镜头资产已识别'),
@@ -2127,11 +2124,14 @@ async function deleteSegment(targetGroup: { id: string; index: number; duration:
   const keepId = index === 0 ? target.id : groups.value[index - 1]!.id
   const wasFocused = Boolean(activeSegId.value)
   const mergeWith = index === 0 ? groups.value[1] : groups.value[index - 1]
-  if (mergeWith && target.duration + mergeWith.duration > 30) {
+  // 删第一段时，合并后的段首仍是 target 的第一镜；删其它段时，段首是上一段的第一镜。
+  const bounds = segmentBounds(index === 0 ? target.shots : (mergeWith?.shots || target.shots))
+  if (mergeWith && target.duration + mergeWith.duration > bounds.max) {
     toast(
       fmt(
-        '合并后分段为 {0} 秒，超过 30 秒上限；请先缩短镜头或删掉段内部分镜头。',
+        '合并后分段为 {0} 秒，超过该模型的上限 {1} 秒；请先缩短镜头或删掉段内部分镜头。',
         Math.round((target.duration + mergeWith.duration) * 10) / 10,
+        bounds.max,
       ),
       true,
     )
@@ -2181,7 +2181,7 @@ function moveSegment(groupId: string, direction: number) {
 
 /** AI 自动识别段内镜头 / 时长规划：shot-layout 任务（同一个编排面板） */
 async function shotLayoutAction() {
-  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shot-layout' })
+  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shot-layout', videoModel: defaultModel.value })
   if (!choice) return
   if (shots.value.length && !(await confirmDialog(tr('重新编排会替换本集分镜，原镜头、视频和成片可从项目修订与成片历史查看。继续吗？'))))
     return
@@ -2203,7 +2203,7 @@ async function generateSegment(group: { id: string; duration: number; shots: Sho
   if (
     !(await confirmDialog(
       `本段 ${group.shots.length} 个镜头，共 ${group.duration} 秒，使用 ${
-        videoModelName(model) || '默认模型'
+        modelLabel('video', model) || '默认模型'
       }。生成结果保存为分段版本，原视频版本保留。开始生成吗？`,
     ))
   )
@@ -2300,6 +2300,19 @@ const prompts = ref<{
  * promptOrig 记打开弹窗时的原文，用来判「有没有真改过」，避免空保存。
  */
 const promptDesk = ref(false)
+const expandedPrompts = ref<string[]>([])
+function togglePromptEntry(id: string) {
+  if (expandedPrompts.value.includes(id)) {
+    expandedPrompts.value = expandedPrompts.value.filter((value) => value !== id)
+    if (editingPromptId.value === id) editingPromptId.value = ''
+    return
+  }
+  expandedPrompts.value = [...expandedPrompts.value, id]
+}
+function collapsePrompts() {
+  expandedPrompts.value = []
+  editingPromptId.value = ''
+}
 const promptDrafts = ref<Record<string, string>>({})
 const promptOrig = ref<Record<string, string>>({})
 const promptSaving = ref(false)
@@ -2307,6 +2320,7 @@ const promptBodyEl = ref<HTMLElement | null>(null)
 const editingPromptId = ref('')
 
 watch(promptDesk, (open) => {
+  if (!open) collapsePrompts()
   if (open) {
     window.addEventListener('keydown', onPromptKeydown)
     void nextTick(() => autosizePromptTextareas())
@@ -2345,14 +2359,6 @@ function onPromptInput(id: string, ev: Event) {
   promptDrafts.value[id] = el.value
   autosizePromptTextarea(el)
 }
-
-/**
- * 导演控制台（右侧「剧本预演 / 打开导演台」那块）。
- *
- * 用户要求先在分段镜头控制台里把它隐藏：右侧只留视频预览，把界面空间
- * 让给分段提示词。要恢复改成 true 就行，模板一行都不用动。
- */
-const showDirectorPanel = ref(false)
 
 /**
  * 弹窗里可编辑的条目：分段优先；没进任何分段的镜头（单镜生成）跟在后面。
@@ -2492,10 +2498,10 @@ async function regenerateAllFromPrompts() {
     toast(tr('还没有可用的分段提示词'), true)
     return
   }
-  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots' })
+  const choice = await openShotPlanDialog({ project: props.project, episode: props.episode, kind: 'shots', videoModel: defaultModel.value })
   if (!choice) return
   const ok = await confirmDialog(
-    tr('将用上面 {0} 段提示词作为唯一依据，重新识别整集全部分镜。现有镜头、视频和成片会被替换，可从项目修订历史找回。继续吗？').replace(
+    tr('将以这 {0} 段提示词重新识别整集分镜。已生成的分段视频会保留在「重识别前的视频」。继续吗？').replace(
       '{0}',
       String(promptEntries.value.length),
     ),
@@ -2531,6 +2537,7 @@ async function regeneratePromptSegment(entry: PromptEntry) {
     project: props.project,
     episode: props.episode,
     kind: 'shot-layout',
+    videoModel: defaultModel.value,
     segment: {
       index: entry.segmentIndex ?? 0,
       shotIds: seg.shotIds,
@@ -2539,7 +2546,7 @@ async function regeneratePromptSegment(entry: PromptEntry) {
   })
   if (!choice) return
   const ok = await confirmDialog(
-    tr('将只重新识别「{0}」，其它分段不受影响；本段原有镜头和视频会被替换，可从项目修订历史找回。继续吗？').replace(
+    tr('将只重新识别「{0}」，其它分段不受影响。本段已生成的视频会保留在「重识别前的视频」。继续吗？').replace(
       '{0}',
       entry.title,
     ),
@@ -2785,6 +2792,7 @@ async function editSegmentPrompt(segmentId: string) {
 }
 
 async function openPromptEditor(id: string) {
+  if (!expandedPrompts.value.includes(id)) expandedPrompts.value = [...expandedPrompts.value, id]
   editingPromptId.value = id
   await nextTick()
   autosizePromptTextareas()
@@ -2967,7 +2975,7 @@ async function batchAction(kind: 'shot-image' | 'video') {
   }
   const skipped = total - targets.length
   // 确认框里写清「用哪个模型」和「跳过了多少」，避免再出现「我明明选了 cdance、出来却是 minimax」
-  const useModel = kind === 'video' ? videoModelName(defaultModel.value) || '默认模型' : ''
+  const useModel = kind === 'video' ? modelLabel('video', defaultModel.value) || '默认模型' : ''
   // 单独设过模型的分段会沿用自己那份，这里提前说明，别让人以为是「换了模型没生效」
   const custom = kind === 'video'
     ? targets.filter((t) => {
@@ -3124,7 +3132,7 @@ defineExpose({ currentGroup, selected })
         <template v-if="selected && cloud">
           <!-- 原项目 selection：
                模型下拉的候选是 availableVideoModels(features.videoModels || [model])。
-               本机没配视频模型，候选只有一个空串，videoModelName('') 也返回空串，
+               本机没配视频模型，候选只有一个空串，modelLabel('video', '') 也返回空串，
                于是 select 里没有任何可见文本、宽度收缩到最小值 —— 这里保持同样的结果，
                不要塞「请选择视频模型」进去，那会把整个工具条推宽 8px。 -->
           <label class="sv-model-field">
@@ -3135,10 +3143,10 @@ defineExpose({ currentGroup, selected })
               @change="saveGeneration('model', ($event.target as HTMLSelectElement).value)"
             >
               <option v-if="!selectableModels.includes(currentModel)" :value="currentModel" disabled>
-                {{ currentModel ? `${videoModelName(currentModel)} · ${tr('未开放')}` : tr('未配置模型') }}
+                {{ currentModel ? `${modelLabel('video', currentModel)} · ${tr('未开放')}` : tr('未配置模型') }}
               </option>
               <option v-for="m in selectableModels" :key="m" :value="m">
-                {{ videoModelName(m) }}
+                {{ modelLabel('video', m) }}
               </option>
             </select>
           </label>
@@ -3164,6 +3172,7 @@ defineExpose({ currentGroup, selected })
                reference_audio 随视频请求发给模型（见 provider/videogen.go），
                模型用这个嗓子演绎分镜台词；所以放在视频工具条里、和模型/清晰度同一排。 -->
           <button
+            v-if="videoAllowsReference(currentModel, 'audio')"
             class="btn small"
             type="button"
             data-action="narration"
@@ -3176,7 +3185,7 @@ defineExpose({ currentGroup, selected })
           <!-- 试听条：生成/上传完就能直接听，不用再点开弹窗找播放器。
                用户原话「生成旁白音我不能听」，就是关掉弹窗之后没入口了。 -->
           <audio
-            v-if="narrationPlayable"
+            v-if="narrationPlayable && videoAllowsReference(currentModel, 'audio')"
             class="sv-narration-audio"
             :src="mediaUrl(currentNarration?.url)"
             controls
@@ -3209,6 +3218,15 @@ defineExpose({ currentGroup, selected })
         <button class="btn small" type="button" data-action="prompt-desk" @click="promptsAction">
           {{ tr('分段提示词') }}
         </button>
+        <details v-if="episode.previousSegmentVideos?.length" class="sv-more">
+          <summary class="btn small">{{ tr('重识别前的视频') }} · {{ episode.previousSegmentVideos.length }}</summary>
+          <div class="sv-video-archive">
+            <a v-for="video in [...episode.previousSegmentVideos].reverse()" :key="video.url" class="btn small"
+              :href="mediaUrl(video.url)" target="_blank" rel="noopener" :title="video.archivedAt">
+              {{ tr('原分段 {0} · 播放视频', video.segment) }}
+            </a>
+          </div>
+        </details>
         <button class="btn small" type="button" data-action="replace-shot-assets" aria-haspopup="dialog"
           :disabled="disabled || working || !shots.length" @click="replaceAssets">
           {{ tr('一键替换') }}
@@ -3628,7 +3646,7 @@ defineExpose({ currentGroup, selected })
                       :aria-label="tr('时长（秒）')"
                       type="number"
                       min="0.1"
-                      max="30"
+                      :max="editDurationMax"
                       step="any"
                       required
                       :disabled="Boolean(locked)"
@@ -4028,21 +4046,6 @@ defineExpose({ currentGroup, selected })
         <ShotMonitor v-if="previewShot" :project="project" :episode="episode" :shot="previewShot" segment-preview />
         <div v-else class="sv-empty-monitor">{{ tr('先添加分段') }}</div>
 
-        <!--
-          剧本预演：视频下方。
-          直接把「当前这一段」的分段剧本编译成三维场景去导演台里搭出来。
-          数据源是 currentGroup（segmentGroups 按 videoSegments 切出来的段），
-          不是用户手输 —— 改了脚本、换了分段，这里跟着变。
-        -->
-        <ShotPreviewPanel
-          v-if="showDirectorPanel && currentGroup"
-          :project="project"
-          :episode="episode"
-          :shots="currentGroup.shots"
-          :segment-index="currentGroup.index"
-          :disabled="disabled"
-        />
-
         <div class="sv-preview-actions">
           <template v-if="selected">
             <button
@@ -4203,6 +4206,9 @@ defineExpose({ currentGroup, selected })
                 <strong>{{ tr('分段提示词') }}</strong>
                 <span>{{ tr('改完点保存，分镜脚本里对应的分段会跟着更新') }}</span>
               </div>
+              <button v-if="expandedPrompts.length < promptEntries.length" class="btn small" type="button"
+                @click="expandedPrompts = promptEntries.map((entry) => entry.id)">{{ tr('全部展开') }}</button>
+              <button v-if="expandedPrompts.length" class="btn small" type="button" @click="collapsePrompts">{{ tr('全部折叠') }}</button>
               <button
                 class="sv-pd-x"
                 type="button"
@@ -4231,6 +4237,9 @@ defineExpose({ currentGroup, selected })
                   <strong>{{ entry.title }}</strong>
                   <span>{{ entry.meta }}</span>
                   <span v-if="entry.overridden" class="sv-pd-edited">{{ tr('已手改') }}</span>
+                  <button class="btn small" type="button" :aria-expanded="expandedPrompts.includes(entry.id)" @click="togglePromptEntry(entry.id)">
+                    {{ tr(expandedPrompts.includes(entry.id) ? '折叠' : '展开') }}
+                  </button>
                   <button
                     v-if="!entry.error && editingPromptId !== entry.id"
                     class="btn small" type="button" :disabled="promptSaving" @click="openPromptEditor(entry.id)"
@@ -4253,24 +4262,26 @@ defineExpose({ currentGroup, selected })
                     {{ tr('还原为自动') }}
                   </button>
                 </header>
-                <p v-if="entry.stale" class="sv-pd-stale">
-                  {{ tr('手改稿已过期：分段镜头数量或参考图顺序已经变了。生成时会自动按当前镜头重算；点「还原为自动」可以清掉旧稿。') }}
-                </p>
-                <p v-if="entry.error" class="sv-pd-error">{{ entry.error }}</p>
-                <template v-else>
-                  <textarea
-                    v-if="editingPromptId === entry.id"
-                    class="sv-pd-text"
-                    spellcheck="false"
-                    maxlength="5000"
-                    :aria-label="entry.title"
-                    :value="promptDrafts[entry.id] ?? entry.prompt"
-                    @input="onPromptInput(entry.id, $event)"
-                  ></textarea>
-                  <ShotPromptMedia
-                    :text="editingPromptId === entry.id ? undefined : promptDrafts[entry.id] ?? entry.prompt"
-                    text-class="sv-prompt-body" :references="entry.references"
-                  />
+                <template v-if="expandedPrompts.includes(entry.id)">
+                  <p v-if="entry.stale" class="sv-pd-stale">
+                    {{ tr('手改稿已过期：分段镜头数量或参考图顺序已经变了。生成时会自动按当前镜头重算；点「还原为自动」可以清掉旧稿。') }}
+                  </p>
+                  <p v-if="entry.error" class="sv-pd-error">{{ entry.error }}</p>
+                  <template v-else>
+                    <textarea
+                      v-if="editingPromptId === entry.id"
+                      class="sv-pd-text"
+                      spellcheck="false"
+                      maxlength="5000"
+                      :aria-label="entry.title"
+                      :value="promptDrafts[entry.id] ?? entry.prompt"
+                      @input="onPromptInput(entry.id, $event)"
+                    ></textarea>
+                    <ShotPromptMedia
+                      :text="editingPromptId === entry.id ? undefined : promptDrafts[entry.id] ?? entry.prompt"
+                      text-class="sv-prompt-body" :references="entry.references"
+                    />
+                  </template>
                 </template>
               </article>
             </div>

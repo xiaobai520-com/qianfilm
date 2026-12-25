@@ -5,6 +5,7 @@ import { useAuthStore, type SmsChallengeAnswer } from '@/stores/auth'
 import { toast } from '@/composables/toast'
 import LanguagePicker from '@/components/LanguagePicker.vue'
 import BonnieLoginForm from '@/components/BonnieLoginForm.vue'
+import IcpFooter from '@/components/IcpFooter.vue'
 import SmsSlider from '@/components/SmsSlider.vue'
 import { assetUrl } from '@/assets'
 import { t } from '@/i18n'
@@ -209,10 +210,6 @@ const highlights = [
       <header class="auth-hero-top">
         <div class="auth-brand">
           <img :src="assetUrl('customer-wordmark.png')" alt="" />
-          <strong>
-            <span class="auth-brand-en">QianFilm</span>
-            <span class="auth-brand-cn">{{ t('千影') }}</span>
-          </strong>
         </div>
       </header>
       <div class="auth-hero-body">
@@ -301,6 +298,8 @@ const highlights = [
       </div>
     </section>
 
+    <IcpFooter class="auth-icp-footer" />
+
     <!-- 旧账号首次登录：检测到未关联时直接弹窗，输入手机号和验证码关联 -->
     <div v-if="legacy.visible" class="bonnie-link-mask" role="dialog" aria-modal="true" :aria-label="t('关联 Bonnie 账号')">
       <div class="bonnie-link-dialog">
@@ -352,6 +351,9 @@ const highlights = [
 </template>
 
 <style scoped>
+.auth-shell { grid-template-rows: 1fr auto; }
+.auth-icp-footer { grid-column: 1 / -1; }
+
 .bonnie-link-mask {
   position: fixed;
   inset: 0;

@@ -314,7 +314,7 @@ function openCardPreview() {
                这颗是把资产从整个项目/资产库拿掉。所以文案与位置都分开。 -->
           <button
             v-if="deletable"
-            class="btn small ghost danger"
+            class="btn small ghost asset-delete"
             type="button"
             :title="`${t('删除')}：${asset.name}`"
             @click="emit('delete', asset.id)"
@@ -330,3 +330,10 @@ function openCardPreview() {
     </div>
   </article>
 </template>
+
+<style scoped>
+.asset-card .actions-secondary .asset-delete { color: #a82732; border: 1px solid #cf8a90; }
+.asset-card .actions-secondary .asset-delete:hover { color: #8c1d26; background: #ffe7e8; }
+:global(html:not([data-theme='light']) .asset-card .actions-secondary .asset-delete) { color: #ffb3b7; border-color: #a95259; background: #42252a; }
+:global(html:not([data-theme='light']) .asset-card .actions-secondary .asset-delete:hover) { color: #fff1f2; background: #603239; }
+</style>

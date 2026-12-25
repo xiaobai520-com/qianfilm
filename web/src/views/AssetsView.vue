@@ -79,6 +79,11 @@ const assetImageModelValue = computed({
   get: () => assetImageModel.value || config.value?.imageModel || '',
   set: (value: string) => { assetImageModel.value = value },
 })
+
+/** 后台配了别名就显示别名，模型 ID 仍用 value 原值。 */
+function imageModelLabel(model: string) {
+  return config.value?.modelAliases?.[`image:${model}`] || model
+}
 watch([assetImageModelOptions, () => config.value?.imageModel], () => {
   const list = assetImageModelOptions.value
   if (!list.includes(assetImageModel.value)) {
@@ -296,7 +301,7 @@ async function createAsset(kind: AssetKind, label: string) {
  * 与卡片上的「生成 / 重绘」同一条接口（POST /assets/:id/jobs），区别只在于
  * 这里由弹窗自己决定 kind 与 appearanceId：
  *   - image：单套造型；
- *   - batch：一次提交多套（例如「全部子图按主图重画」）。
+ *   - batch：一次提交多个生成目标。
  *
  * 不在弹窗里等任务结束：生图要轮询到出图，占着 await 会把弹窗上的按钮锁成
  * 「点一下就没反应」——那正是之前那个 bug 的观感。这里只负责入队，把 job id 交给
@@ -309,7 +314,7 @@ async function runLibraryJob(kind: string, input: Record<string, unknown>, doneM
     // 抛出去让弹窗的失败横幅显示原话（toast 会被用户正在看的弹窗挡住）
     throw new Error(imageHint.value)
   }
-  // 批量子图（「全部子图按主图重画」）的载荷只有 targets，没有顶层 assetId ——
+  // 批量生成的载荷只有 targets，没有顶层 assetId ——
   // 它是同一个资产的多套造型批量出图，归属仍是当前资产。
   // 之前这里硬取 input.assetId 直接抛「缺少资产 id」，用户点了按钮什么反应都没有。
   const targets = Array.isArray(input.targets)
@@ -742,7 +747,7 @@ onBeforeUnmount(() => {
             <label v-if="assetImageModelOptions.length" class="asset-model-picker">
               <span>{{ t('生图模型') }}</span>
               <select v-model="assetImageModelValue" :aria-label="t('生图模型')" :disabled="working || generating.size > 0">
-                <option v-for="model in assetImageModelOptions" :key="model" :value="model">{{ model }}</option>
+                <option v-for="model in assetImageModelOptions" :key="model" :value="model">{{ imageModelLabel(model) }}</option>
               </select>
             </label>
             <button

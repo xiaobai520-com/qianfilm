@@ -11,6 +11,7 @@ import (
 	"qianfilm/internal/bonnie"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
+	"qianfilm/internal/repo"
 	"qianfilm/internal/sms"
 )
 
@@ -22,6 +23,8 @@ type AuthHandler struct {
 	// onRegistered 用于注册后绑定邀请码。
 	onRegistered  func(userID, inviteCode string)
 	bonnie        *bonnie.Client
+	miniPhone     *miniPhoneClient
+	miniSafety    *MiniContentSafety
 	smsChallenges smsChallenges
 }
 
@@ -38,6 +41,14 @@ func (h *AuthHandler) SetOnRegistered(fn func(userID, inviteCode string)) {
 }
 
 func (h *AuthHandler) SetBonnie(client *bonnie.Client) { h.bonnie = client }
+
+func (h *AuthHandler) SetMiniContentSafety(checker *MiniContentSafety) {
+	h.miniSafety = checker
+	if checker != nil && checker.client != nil && checker.client.appID != "" && checker.client.secret != "" {
+		// Phone authorization and content checks share the same Mini App token cache.
+		h.miniPhone = checker.client
+	}
+}
 
 func (h *AuthHandler) userPayload(u *model.User) gin.H {
 	return gin.H{
@@ -71,6 +82,13 @@ func (h *AuthHandler) flags() gin.H {
 // 客户端显式带 X-Qianfilm-Token-Auth: 1（或 ?tokenAuth=1）时才回传。
 func wantsToken(c *gin.Context) bool {
 	if v := strings.TrimSpace(c.GetHeader("X-Qianfilm-Token-Auth")); v == "1" || strings.EqualFold(v, "true") {
+		return true
+	}
+	// 兼容已安装的旧 App：旧包可能只带 X-Qianfilm-Client: app，没带
+	// Token-Auth。原生端拿不到 HttpOnly Cookie，响应里没 token 就会
+	// 「登录 200 但页面仍显示登录失败」。显式 app 头只在预检后的原生
+	// 请求里出现，浏览器跨站无法静默伪造。
+	if strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Qianfilm-Client")), "app") {
 		return true
 	}
 	return c.Query("tokenAuth") == "1"
@@ -215,6 +233,47 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 	if err := c.ShouldBindJSON(&body); err != nil {
 		apperr.Fail(c, apperr.New("请求格式不正确"))
 		return
+	}
+	subject, err := h.miniSafety.subject(c)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	if subject != nil {
+		ctx := c.Request.Context()
+		var changedTexts []string
+		if body.DisplayName != nil && strings.TrimSpace(*body.DisplayName) != u.DisplayName {
+			name, err := apperr.Text(*body.DisplayName, "昵称", 40, true)
+			if err != nil {
+				apperr.Fail(c, err)
+				return
+			}
+			changedTexts = append(changedTexts, name)
+		}
+		if body.Bio != nil && strings.TrimSpace(*body.Bio) != u.Bio {
+			bio, err := apperr.Text(*body.Bio, "个人简介", 200, false)
+			if err != nil {
+				apperr.Fail(c, err)
+				return
+			}
+			changedTexts = append(changedTexts, bio)
+		}
+		if body.Avatar != nil && strings.TrimSpace(*body.Avatar) != "" && strings.TrimSpace(*body.Avatar) != u.Avatar {
+			avatar := repo.MediaKey(*body.Avatar)
+			if avatar == "" {
+				apperr.Fail(c, apperr.New("请重新上传头像图片"))
+				return
+			}
+			if err := h.miniSafety.image(ctx, subject, miniProfileScene, avatar); err != nil {
+				apperr.Fail(c, err)
+				return
+			}
+			body.Avatar = &avatar
+		}
+		if err := h.miniSafety.text(ctx, subject, miniProfileScene, changedTexts...); err != nil {
+			apperr.Fail(c, err)
+			return
+		}
 	}
 	updated, err := h.svc.UpdateProfileFields(u.ID, auth.ProfileInput{
 		DisplayName: body.DisplayName,

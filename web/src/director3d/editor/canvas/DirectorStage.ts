@@ -20,10 +20,13 @@ import {
   PerspectiveCamera,
   Plane,
   PlaneGeometry,
+  PMREMGenerator,
+  PointLight,
   Raycaster,
   RingGeometry,
   Scene,
   SphereGeometry,
+  SpotLight,
   Spherical,
   SRGBColorSpace,
   Texture,
@@ -34,12 +37,14 @@ import {
   type Object3D,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type {
   DirectorAssetRef,
   DirectorCameraShot,
   DirectorObject,
   DirectorProject,
+  DirectorSceneLight,
   DirectorTimeline,
   SceneSettings,
 } from '../schema/directorProject'
@@ -57,6 +62,7 @@ import {
 import { getGroundedLabelY } from '../runtime/mannequin/bodyTypes'
 import { getUE4GroundedLabelY } from '../runtime/ue4Mannequin/ue4MannequinRig'
 import { createUE4Mannequin, type UE4MannequinInstance } from '../runtime/ue4Mannequin/ue4ModelFactory'
+import { sampleDirectorMotion } from '../runtime/ue4Mannequin/directorMotionPlayback'
 import { createProceduralMannequin, disposeObject } from '../runtime/mannequin/characterFactory'
 import { createGeometryPrimitive, createPartModel, loadImportedModel } from './modelFactory'
 import { ModelSculpt } from './modelSculpt'
@@ -85,7 +91,7 @@ import {
   type ViewportVideoRecordResult,
 } from '../io/videoExportBridge'
 import { buildScreenshotMeta, type ScreenshotResult } from '../io/screenshotExport'
-import { createPrevisRecorder } from '../../../engine/previsVideo'
+import { createPrevisRecorder } from '../io/previsVideo'
 
 const HIDE_FROM_VIEWPORT_CAPTURE_KEY = 'hideFromViewportCapture'
 const VIEWPORT_GRID_ELEVATION = 0.002
@@ -179,6 +185,7 @@ export class DirectorStage {
   private readonly objectRoot = new Group()
   private readonly cameraRoot = new Group()
   private readonly crowdProxy = new Group()
+  private readonly sceneLightRoot = new Group()
   private readonly raycaster = new Raycaster()
   private readonly pointer = new Vector2()
   private readonly clock = { last: performance.now() }
@@ -187,6 +194,9 @@ export class DirectorStage {
   private readonly disposables: Array<() => void> = []
   private groundMesh: Mesh<PlaneGeometry, MeshBasicMaterial> | null = null
   private gridHelper: Object3D | null = null
+  private ambientLight: AmbientLight | null = null
+  private sunLight: DirectionalLight | null = null
+  private sceneLightKey = ''
   private panoramaMesh: Mesh | null = null
   private panoramaRadius = 0
   private panoramaTexture: Texture | null = null
@@ -246,13 +256,21 @@ export class DirectorStage {
     this.stageRoot.add(this.objectRoot)
     this.stageRoot.add(this.cameraRoot)
     this.stageRoot.add(this.crowdProxy)
+    this.stageRoot.add(this.sceneLightRoot)
     this.crowdProxy.userData[HIDE_FROM_VIEWPORT_CAPTURE_KEY] = true
 
-    const ambient = new AmbientLight('#ffffff', 1.15)
-    this.scene.add(ambient)
-    const sun = new DirectionalLight('#ffffff', 1.2)
-    sun.position.set(8, 10, 6)
-    this.scene.add(sun)
+    // 金属和玻璃需要环境反射才不是一团黑。用中性室内环境做低强度 IBL，
+    // 只补反射，不抢主光和环境光的亮度。
+    const pmrem = new PMREMGenerator(this.renderer)
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    this.scene.environmentIntensity = 0.3
+    pmrem.dispose()
+
+    this.ambientLight = new AmbientLight('#ffffff', 1.15)
+    this.scene.add(this.ambientLight)
+    this.sunLight = new DirectionalLight('#ffffff', 1.2)
+    this.sunLight.position.set(8, 10, 6)
+    this.scene.add(this.sunLight)
 
     this.scene.background = new Color('#000000')
     this.groundMesh = new Mesh(
@@ -387,6 +405,8 @@ export class DirectorStage {
       this.panoramaMesh.geometry.dispose()
       ;(this.panoramaMesh.material as MeshBasicMaterial).dispose()
     }
+    this.scene.environment?.dispose()
+    this.scene.environment = null
     this.renderer.dispose()
   }
 
@@ -682,6 +702,16 @@ export class DirectorStage {
     this.stageRoot.rotation.set(...sceneSettings.rotation)
     this.stageRoot.scale.setScalar(sceneSettings.scale)
 
+    // 灯光强度可以按场景（尤其夜景）调低，灯光本身由 AI 识图或场景面板生成。
+    this.renderer.toneMappingExposure = Math.min(3, Math.max(0.2, sceneSettings.exposure ?? 1))
+    if (this.ambientLight) {
+      this.ambientLight.intensity = Math.min(3, Math.max(0, sceneSettings.ambientIntensity ?? 1.15))
+    }
+    if (this.sunLight) {
+      this.sunLight.intensity = Math.min(5, Math.max(0, sceneSettings.sunIntensity ?? 1.2))
+    }
+    this.applySceneLights(sceneSettings.lights ?? [])
+
     const panoramaAsset = state.project.assets.find((item) => item.id === state.project.panoramaAssetId)
     const panoramaUrl = panoramaAsset ? `${panoramaAsset.url}\n${panoramaAsset.fallbackUrl ?? ''}\n${panoramaAsset.projectionMode ?? ''}` : ''
     if (panoramaUrl !== this.panoramaUrl) {
@@ -708,6 +738,66 @@ export class DirectorStage {
     if (this.gridHelper) {
       this.gridHelper.visible = true
       this.gridHelper.position.y = sceneSettings.groundHeight + VIEWPORT_GRID_ELEVATION
+    }
+  }
+
+  /**
+ * 按场景数据重建自定义灯光。
+ *
+ * 灯光挂在 stageRoot 上，和物件共用场景坐标；重建按 JSON 做脏检查，
+ * 避免每帧都销毁重加。
+ */
+private applySceneLights(lights: DirectorSceneLight[]) {
+    const capped = lights.slice(0, 8)
+    const key = JSON.stringify(capped)
+    if (key === this.sceneLightKey) return
+    this.sceneLightKey = key
+
+    for (const child of [...this.sceneLightRoot.children]) {
+      child.removeFromParent()
+      const disposable = child as Object3D & { dispose?: () => void }
+      disposable.dispose?.()
+    }
+
+    for (const item of capped) {
+      if (!item || typeof item !== 'object') continue
+      const color = /^#[\da-f]{6}$/i.test(item.color ?? '') ? item.color : '#ffffff'
+      const intensity = Number.isFinite(item.intensity) ? Math.max(0, item.intensity) : 1
+      const position: [number, number, number] = Array.isArray(item.position) && item.position.length === 3
+        ? [Number(item.position[0]) || 0, Number(item.position[1]) || 0, Number(item.position[2]) || 0]
+        : [0, 2, 0]
+      let light: AmbientLight | DirectionalLight | PointLight | SpotLight
+
+      if (item.type === 'ambient') {
+        light = new AmbientLight(color, intensity)
+      } else if (item.type === 'directional') {
+        const directional = new DirectionalLight(color, intensity)
+        directional.position.set(...position)
+        const target = item.target ?? [0, 1, 0]
+        directional.target.position.set(target[0], target[1], target[2])
+        this.sceneLightRoot.add(directional.target)
+        light = directional
+      } else if (item.type === 'spot') {
+        const angle = Math.min(90, Math.max(1, item.angle ?? 45)) * Math.PI / 180
+        const spot = new SpotLight(
+          color,
+          intensity,
+          Math.max(0, item.distance ?? 0),
+          angle,
+          Math.min(1, Math.max(0, item.penumbra ?? 0.3)),
+        )
+        spot.position.set(...position)
+        const target = item.target ?? [0, 1, 0]
+        spot.target.position.set(target[0], target[1], target[2])
+        this.sceneLightRoot.add(spot.target)
+        light = spot
+      } else {
+        light = new PointLight(color, intensity, Math.max(0, item.distance ?? 0))
+        light.position.set(...position)
+      }
+
+      light.name = item.name || item.id || 'scene-light'
+      this.sceneLightRoot.add(light)
     }
   }
 
@@ -841,13 +931,14 @@ export class DirectorStage {
 
       if (sampled.kind === 'character' && node.character) {
         const nextKey = `${sampled.bodyType ?? ''}|${sampled.color ?? ''}|${JSON.stringify(sampled.characterRig?.controls ?? {})}`
-        if (node.character.stateKey !== nextKey) {
+        if (node.character.instance || node.character.stateKey !== nextKey) {
           node.character.stateKey = nextKey
           if (node.character.instance) {
             node.character.instance.update(
               sampled.bodyType,
               sampled.color ?? '#F3F5F7',
               sampled.characterRig,
+              sampleDirectorMotion(object, timeline, time),
             )
             node.labelY = node.character.instance.labelAnchorY
           } else if (node.character.procedural) {

@@ -76,72 +76,18 @@ var reDeepseekReasoning = regexp.MustCompile(`(?i)^(?:deepseek-(?:v4[.\-_]|flash
 // 所以 GLM 的分镜任务用 reasoning_effort 关思考，而不是 thinking。
 var reZhipuReasoning = regexp.MustCompile(`(?i)^glm-`)
 
-// RequestChatCompletions 发出一次对话请求（流式），并在「服务商不接受扩展参数」时
-// 去掉 reasoning_effort / temperature 重试一次。
-//
-// 为什么需要：GLM 走 reasoning_effort，deepseek/kimi 走 thinking，各家兼容网关
-// 对未知字段的容忍度不一样（有的静默忽略，有的直接 400 InvalidParameter）。
-// 换模型不应该让整站分镜/大纲报废，所以这里做一层兜底。
+// RequestChatCompletions 发出一次流式对话请求。
 func RequestChatCompletions(ctx context.Context, client *http.Client, cfg *Config, body map[string]any) (map[string]any, error) {
-	url := cfg.TextBase + "/chat/completions"
-	timeout := time.Duration(cfg.TextTimeout) * time.Second
-	resp, err := RequestChatStream(ctx, client, url, cfg.TextKey, body, timeout, 2*1024*1024)
-	if err == nil {
-		return resp, nil
-	}
-	// 400/422 最常见的原因是「某条上游通道不认某个扩展参数」：可能不认
-	// response_format，也可能不认 reasoning_effort / temperature。
-	// 去掉这些**可选**参数再来一次，代价是一次额外请求，收益是换模型
-	// 不会让整站分镜/大纲报废。核心参数（model/messages/max_tokens）不动。
-	optional := []string{"response_format", "reasoning_effort", "temperature", "stream_options"}
-	hasOptional := false
-	for _, k := range optional {
-		if _, ok := body[k]; ok {
-			hasOptional = true
-			break
-		}
-	}
-	if !hasOptional || !rejectableExtraParam(err) {
+	if err := cfg.CheckModelPlatform("text", cfg.TextModel); err != nil {
 		return nil, err
 	}
-	log.Printf("[chat] 服务商拒绝本次请求（%v），移除可选参数后重试一次", err)
-	// 注意：RequestChatStream 内部会复制 body 再塞 stream:true，不会改动这里传进去的 map，
-	// 所以直接 delete 是安全的。
-	for _, k := range optional {
-		delete(body, k)
+	cfg = cfg.ForModelPlatform("text", cfg.TextModel)
+	base, key := cfg.TextEndpoint()
+	if cfg.TextProvider == BeatAPIProvider {
+		client = beatAPIClient(client)
 	}
-	return RequestChatStream(ctx, client, url, cfg.TextKey, body, timeout, 2*1024*1024)
-}
-
-// rejectableExtraParam 判断这次失败是否属于「上游 400/422 参数层拒绝」。
-//
-// 依据是 providerStatusError 自己产出的两种文案：
-//
-//	有上游 message ：HTTP 400：<上游原文>
-//	没有上游 message：服务商拒绝了本次请求…（HTTP 400）。
-//
-// 上一版只写了 strings.Contains(msg, "（HTTP 400")，只覆盖第二种（兜底）文案。
-// 真实网关几乎总会给 message，走的是第一种，于是判不出来：
-//
-//	HTTP 400：The request is invalid: the request was rejected by an internal
-//	          MaaS component. Please check the request body, required fields…
-//
-// 结果这段「剥离扩展参数重试」从头到尾没执行过（死代码），
-// 用户侧看到的就是「从剧本识别资产有时候 400，重试还是 400」。
-//
-// 为什么不用 AppError.Status 判断：上游状态码没有透传成 HTTP 状态，
-// providerStatusError 一律包成 502（对客户端而言这是网关语义），
-// 上游的 400 只存在于文案里。所以只能认文案，但要认**全两种格式**。
-var upstreamParamReject = regexp.MustCompile(`(?:^HTTP |（HTTP )(?:400|422)(?:：|）)`)
-
-func rejectableExtraParam(err error) bool {
-	if err == nil {
-		return false
-	}
-	if upstreamParamReject.MatchString(err.Error()) {
-		return true
-	}
-	return isUnsupportedParam(err)
+	timeout := time.Duration(cfg.TextTimeout) * time.Second
+	return RequestChatStream(ctx, client, base+"/chat/completions", key, body, timeout, 2*1024*1024)
 }
 
 // TextBody 构造 chat/completions 请求体，对齐原版 generateText 的 body 组装：
@@ -166,8 +112,7 @@ func TextBody(cfg *Config, messages []map[string]any, storyboard bool) map[strin
 	// 这条网关是**多上游通道**，不同通道认的参数不一样，实测：
 	//   thinking:{type:"disabled"}  → kimi-k3 多数通道有效（reasoning=0）
 	//   reasoning_effort:"none"     → glm 全系有效；部分 kimi 通道也认
-	// 所以「认识的都发一遍」：多发的未知字段一般被忽略；真被 400 拒绝时
-	// RequestChatCompletions 会去掉扩展参数重试一次。
+	// 是否支持这些参数由模型通道决定，拒绝时直接返回错误。
 	//
 	// 但即使两个都发，仍有约 1/8 的请求会落到强制思考的通道上（实测 kimi
 	// 单次 reasoning 达 7.6k）。所以 TEXT_MAX_TOKENS 必须给足，见 config.go。
@@ -184,6 +129,7 @@ func ApplyReasoningOff(body map[string]any, cfg *Config, storyboard bool) {
 	if cfg == nil || body == nil {
 		return
 	}
+	cfg = cfg.ForModelPlatform("text", cfg.TextModel)
 	if cfg.TextProvider == "deepseek" || reDeepseekReasoning.MatchString(cfg.TextModel) ||
 		reZhipuReasoning.MatchString(cfg.TextModel) {
 		body["thinking"] = map[string]any{"type": "disabled"}
@@ -222,7 +168,7 @@ func RequestJSON(ctx context.Context, client *http.Client, rawURL, key string, b
 // 有的通道回 {"data":{"audio":"<hex>"}}。原项目 speech-provider.mjs 是先拿
 // Buffer 再按 Content-Type / 首字节判断，而这里原先走 RequestJSON，
 // 二进制 mp3 会在 json.Unmarshal 处被误判成 502「模型服务返回的内容不是 JSON」。
-func RequestRaw(ctx context.Context, client *http.Client, rawURL, key string, body any, timeout time.Duration, maxBytes int64) ([]byte, string, error) {
+func RequestRaw(ctx context.Context, client *http.Client, rawURL, key string, body any, timeout time.Duration, maxBytes int64, idempotencyKey ...string) ([]byte, string, error) {
 	target, err := url.Parse(rawURL)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, "", apperr.New("模型服务地址配置无效")
@@ -242,9 +188,7 @@ func RequestRaw(ctx context.Context, client *http.Client, rawURL, key string, bo
 		}
 	}
 
-	// 请求体可能包含几十 MB 的内联参考图。连接还没建立就超时的请求，
-	// 服务商根本没收到，重试一次是安全的；已经写出去的请求绝不重试，
-	// 否则可能重复建任务、重复计费。httptrace 用来区分这两种情况。
+	// 只读查询可重新连接。生成 POST 的传输失败无法证明上游没有接收，不能重发。
 	for attempt := 0; attempt < 2; attempt++ {
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		var wrote atomic.Bool
@@ -268,26 +212,29 @@ func RequestRaw(ctx context.Context, client *http.Client, rawURL, key string, bo
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
+		if len(idempotencyKey) > 0 && idempotencyKey[0] != "" {
+			req.Header.Set("Idempotency-Key", idempotencyKey[0])
+		}
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
 
 		resp, err := jobtrace.Do(client, req, body, key)
 		if err != nil {
-			reqTimedOut := reqCtx.Err() != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded)
+			reqTimedOut := errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 			sent := wrote.Load()
 			cancel()
-			if !sent && ctx.Err() == nil && attempt == 0 {
+			if method == http.MethodGet && !sent && ctx.Err() == nil && attempt == 0 {
 				log.Printf("[provider] %s %s 未发出（%v），自动重试一次", method, target.Redacted(), err)
 				continue
 			}
-			if reqTimedOut && sent {
-				return nil, "", apperr.WithStatus(502, "模型请求超时，未自动重试。请核查服务商调用记录后再重试。")
+			if reqTimedOut && (sent || method == http.MethodPost) {
+				return nil, "", WithGenerationFailure(apperr.WithStatus(502, "模型请求超时，未自动重试。请核查服务商调用记录后再重试。"), "generation_timeout")
 			}
 			if reqTimedOut {
-				return nil, "", apperr.WithStatus(502, "连接模型服务超时，请求尚未发出；本次没有提交到服务商，请检查本机网络后重试。")
+				return nil, "", WithGenerationFailure(apperr.WithStatus(502, "连接模型服务超时，请求尚未发出；本次没有提交到服务商，请检查本机网络后重试。"), "generation_timeout")
 			}
-			if !sent {
+			if !sent && method == http.MethodGet {
 				return nil, "", apperr.WithStatus(502, "无法连接模型服务，请求尚未发出；本次没有提交到服务商，请检查本机网络后重试。")
 			}
 			return nil, "", apperr.WithStatus(502, "无法连接模型服务，未自动重试。请检查本机网络；生成请求可能已被接收，重试前请核查调用记录。")
@@ -316,9 +263,20 @@ func RequestRaw(ctx context.Context, client *http.Client, rawURL, key string, bo
 }
 
 var minimumReferenceAudioDuration = regexp.MustCompile(`(?i)\baudio duration(?:\s*\(seconds\))?(?:\s+specified in the request)?\s+must be greater than or equal to\s+([0-9]+(?:\.[0-9]+)?)\b`)
+var generationRequestID = regexp.MustCompile(`(?i)(?:\brequest\s*id|请求编号)\s*[:：]\s*([a-z0-9_-]+)`)
+var batchCompletionPrefix = regexp.MustCompile(`^已完成 [0-9]+/[0-9]+\s*(?:个节点|个|张|条|段)(?:[，,]\s*[0-9]+\s*(?:个节点|个|张|条|段)失败)?[：:]`)
 
-// GenerationErrorMessage translates reference audio duration errors, including stored job summaries.
+// GenerationErrorMessage translates upstream generation errors, including stored job summaries.
 func GenerationErrorMessage(message string) string {
+	category := moderationCode("", message)
+	if translated := moderationMessage(category); translated != "" {
+		if category == "copyright_restricted" {
+			if matched := generationRequestID.FindStringSubmatch(message); len(matched) == 2 && len(matched[1]) <= 96 {
+				translated += " 请求编号：" + matched[1]
+			}
+		}
+		return batchCompletionPrefix.FindString(message) + translated
+	}
 	summary, detail, found := strings.Cut(message, "HTTP 400：")
 	if !found {
 		return message
@@ -328,6 +286,20 @@ func GenerationErrorMessage(message string) string {
 		return message
 	}
 	return summary + fmt.Sprintf("参考音频太短，每段至少需要 %s 秒。请更换或延长参考音频后重试。", minimum[1])
+}
+
+func moderationMessage(category string) string {
+	switch category {
+	case "prompt_policy_violation":
+		return "提示词内容违规，未通过安全审核。请修改文本后重试。"
+	case "input_policy_violation":
+		return "参考素材内容违规，未通过安全审核。请更换素材后重试。"
+	case "content_policy_violation":
+		return "内容违规，未通过安全审核。请调整提示词或更换参考素材后重试。"
+	case "copyright_restricted":
+		return "生成内容未通过版权审核，请修改提示词或更换参考素材。"
+	}
+	return ""
 }
 
 // looksLikeHTML 判断上游「错误描述」其实是一整页 HTML。
@@ -349,27 +321,42 @@ func looksLikeHTML(s string) bool {
 // providerStatusError returns a user-facing message for a failed upstream response.
 func providerStatusError(resp *http.Response) error {
 	payload := readProviderError(resp)
+	code, reason := videoFailureDetail(payload)
+	category := upstreamGenerationCode(resp.StatusCode, code, reason)
+	if message := moderationMessage(category); message != "" {
+		if category == "copyright_restricted" {
+			message = GenerationErrorMessage(reason)
+			if message == reason {
+				message = moderationMessage(category)
+			}
+		}
+		return WithGenerationFailure(apperr.WithStatus(502, message), category)
+	}
+	return WithGenerationFailure(providerStatusDetail(resp.StatusCode, payload, reason), category)
+}
+
+func providerStatusDetail(status int, payload map[string]any, reason string) error {
 	// 401/403 是「密钥问题」，不是「这次生成内容有问题」，必须说清楚该去哪儿改。
 	// 否则用户看到裸的「HTTP 401：Invalid token」只会以为自己的登录掉了，
 	// 反复退出重登也修不好（真实案例：视频服务的 Key 被写成另一个账号的）。
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		hint := "模型服务拒绝了密钥（HTTP 401 Invalid token）：请到后台「服务商配置」更新对应服务的 API Key，并点「测试」确认能通"
-		if resp.StatusCode == http.StatusForbidden {
+		if status == http.StatusForbidden {
 			hint = "模型服务拒绝了本次调用（HTTP 403）：请到后台「服务商配置」核对 Key 权限、模型是否开通、账户余额"
 		}
-		if detail := clipText(providerErrText(payload), 200); detail != "" && !looksLikeHTML(detail) {
+		if detail := clipText(reason, 200); detail != "" && !looksLikeHTML(detail) {
 			return apperr.WithStatus(502, fmt.Sprintf("%s（服务商原话：%s）", hint, detail))
 		}
 		return apperr.WithStatus(502, hint)
 	}
-	if detail := clipText(providerErrText(payload), 500); detail != "" && !looksLikeHTML(detail) {
-		return apperr.WithStatus(502, GenerationErrorMessage(fmt.Sprintf("HTTP %d：%s", resp.StatusCode, detail)))
+	if detail := clipText(reason, 500); detail != "" && !looksLikeHTML(detail) {
+		return apperr.WithStatus(502, GenerationErrorMessage(fmt.Sprintf("HTTP %d：%s", status, detail)))
 	}
-	message := statusMessage[resp.StatusCode]
+	message := statusMessage[status]
 	if message == "" {
 		message = "模型服务请求失败，请检查服务配置"
 	}
-	if resp.StatusCode == 400 {
+	if status == 400 {
 		if code, ok := codeOf(payload); ok && invalidParamCode.MatchString(code) {
 			message = "请求格式不被模型支持，请检查模型名称和接口兼容性"
 		}
@@ -380,7 +367,7 @@ func providerStatusError(resp *http.Response) error {
 	if code, ok := codeOf(payload); ok {
 		suffix = "，服务商错误码 " + code
 	}
-	return apperr.WithStatus(502, fmt.Sprintf("%s（HTTP %d%s）。", message, resp.StatusCode, suffix))
+	return apperr.WithStatus(502, fmt.Sprintf("%s（HTTP %d%s）。", message, status, suffix))
 }
 
 // RequestChatStream 以 SSE 流式方式调用 chat/completions，边收边拼接，
@@ -471,8 +458,9 @@ func RequestChatStream(ctx context.Context, client *http.Client, rawURL, key str
 			usage = u
 		}
 		if e, ok := chunk["error"]; ok && e != nil {
-			// 流里报错也原话透出：这类错误（内容审核、上下文超限、参数不被支持）
-			// 概括成「流式返回中报错」等于什么都没说。
+			if err := generationResponseError(chunk, key); moderationMessage(GenerationFailureCode(err)) != "" {
+				return nil, err
+			}
 			if detail := clipText(providerErrText(map[string]any{"error": e}), 500); detail != "" && !looksLikeHTML(detail) {
 				return nil, apperr.WithStatus(502, "模型服务在流式返回中报错："+detail)
 			}

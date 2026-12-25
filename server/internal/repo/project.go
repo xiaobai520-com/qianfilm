@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"gorm.io/gorm"
@@ -145,6 +146,53 @@ func (r *ProjectRepo) UpdateOwned(id, ownerID string, expectRevision int64, fn f
 	return r.UpdateOwnedTx(id, ownerID, expectRevision, func(_ *gorm.DB, p *domain.Project) error { return fn(p) })
 }
 
+// Merge drafts use their own revisions, so saving them does not invalidate story jobs.
+func (r *ProjectRepo) UpdateEpisodeMerge(id, owner string, update func(*domain.Project) (*domain.EpisodeMerge, error)) (*domain.EpisodeMerge, error) {
+	var result *domain.EpisodeMerge
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var row model.Project
+		if err := tx.Clauses(lockingUpdate).First(&row, "id = ? AND owner_id = ?", id, owner).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return apperr.NotFound("项目不存在")
+			}
+			return err
+		}
+		var project domain.Project
+		if err := json.Unmarshal([]byte(row.Data), &project); err != nil {
+			return err
+		}
+		var err error
+		if result, err = update(&project); err != nil {
+			return err
+		}
+		if project.EpisodeMerges[result.ID] == result {
+			return nil
+		}
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
+			return err
+		}
+		if err := validateNewMedia(tx, owner, result.Board, data); err != nil {
+			return err
+		}
+		if project.EpisodeMerges == nil {
+			project.EpisodeMerges = make(map[string]*domain.EpisodeMerge)
+		}
+		project.EpisodeMerges[result.ID] = result
+		merges, err := json.Marshal(project.EpisodeMerges)
+		if err != nil {
+			return err
+		}
+		data["episodeMerges"] = merges
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&row).UpdateColumn("data", string(encoded)).Error
+	})
+	return result, err
+}
+
 // UpdateOwnedTx lets related records commit with the project edit under the same lock.
 func (r *ProjectRepo) UpdateOwnedTx(id, ownerID string, expectRevision int64, fn func(*gorm.DB, *domain.Project) error) (*domain.Project, error) {
 	var out *domain.Project
@@ -220,8 +268,9 @@ type Summary struct {
 // 项目多时既吃带宽又吃内存，前端还要一次性渲染全部卡片。
 // 这里把过滤/排序/分页全部下推到 SQL：只反序列化当前页的行。
 type SummaryQuery struct {
-	OwnerID string
-	Search  string
+	OwnerID       string
+	Search        string
+	ExcludeCanvas bool
 	// Archived nil 表示不过滤归档状态（管理端用），true/false 按状态过滤。
 	Archived  *bool
 	Published *bool
@@ -240,6 +289,9 @@ func (r *ProjectRepo) Summaries(query SummaryQuery) ([]Summary, int64, error) {
 	}
 	if query.Search != "" {
 		base = base.Where("title LIKE ?", "%"+query.Search+"%")
+	}
+	if query.ExcludeCanvas {
+		base = base.Where("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(data,'$.creationMode')), '') <> ?", "canvas")
 	}
 	if query.Archived != nil {
 		base = base.Where("archived = ?", *query.Archived)
@@ -388,48 +440,78 @@ func (r *ProjectRepo) UpdateOwnedFromHistory(id, ownerID string, revision int64,
 	})
 }
 
-// Create 新建项目。
-func (r *ProjectRepo) Create(p *domain.Project, ownerID string) error {
-	limit := 0
-	if r.createPolicy != nil {
-		var err error
-		limit, err = r.createPolicy(ownerID, p.CreationMode)
-		if err != nil {
-			return err
-		}
+func (r *ProjectRepo) creationLimit(ownerID, mode string) (int, error) {
+	if r.createPolicy == nil {
+		return 0, nil
 	}
-	p.Revision = 1
-	data, err := json.Marshal(p)
-	if err != nil {
+	return r.createPolicy(ownerID, mode)
+}
+
+func checkProjectCount(db *gorm.DB, ownerID string, limit int) error {
+	var count int64
+	if err := db.Model(&model.Project{}).Where("owner_id = ?", ownerID).Count(&count).Error; err != nil {
 		return err
 	}
-	row := model.Project{
-		ID: p.ID, OwnerID: ownerID, Title: p.Title, Data: string(data),
-		Version: 1, Archived: false, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	if count >= int64(limit) {
+		return apperr.WithCode(http.StatusForbidden, apperr.ProjectLimitReached, fmt.Sprintf("当前最多可保留 %d 个项目（含已归档），项目数已满", limit))
 	}
-	if err := r.db.Transaction(func(tx *gorm.DB) error {
+	return nil
+}
+
+// CheckCreateQuota rejects an already full account before consuming a quote.
+// Create still enforces the quota under lock for concurrent submissions.
+func (r *ProjectRepo) CheckCreateQuota(ownerID, mode string) error {
+	limit, err := r.creationLimit(ownerID, mode)
+	if err != nil || limit <= 0 {
+		return err
+	}
+	return checkProjectCount(r.db, ownerID, limit)
+}
+
+// Create 新建项目。
+func (r *ProjectRepo) Create(p *domain.Project, ownerID string) error {
+	_, err := r.create(r.db, ownerID, p.CreationMode, func(*gorm.DB) (*domain.Project, error) { return p, nil })
+	return err
+}
+
+func (r *ProjectRepo) create(db *gorm.DB, ownerID, mode string, prepare func(*gorm.DB) (*domain.Project, error)) (*domain.Project, error) {
+	limit, err := r.creationLimit(ownerID, mode)
+	if err != nil {
+		return nil, err
+	}
+	var p *domain.Project
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		if limit > 0 {
 			var owner model.User
 			if err := tx.Clauses(lockingUpdate).Select("id").First(&owner, "id = ?", ownerID).Error; err != nil {
 				return err
 			}
-			var count int64
-			if err := tx.Model(&model.Project{}).Where("owner_id = ?", ownerID).Count(&count).Error; err != nil {
+			if err := checkProjectCount(tx, ownerID, limit); err != nil {
 				return err
 			}
-			if count >= int64(limit) {
-				return apperr.Forbidden(fmt.Sprintf("当前套餐最多 %d 个项目（含已归档），请先删除不用的项目", limit))
-			}
+		}
+		var err error
+		if p, err = prepare(tx); err != nil {
+			return err
 		}
 		if err := validateNewMedia(tx, ownerID, p, nil); err != nil {
 			return err
 		}
+		p.Revision = 1
+		data, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		row := model.Project{
+			ID: p.ID, OwnerID: ownerID, Title: p.Title, Data: string(data),
+			Version: 1, Archived: false, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		}
 		return tx.Create(&row).Error
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	p.PopulateUsedAssetIDs()
-	return nil
+	return p, nil
 }
 
 // Delete removes a project and withdraws its gallery works. Terminal jobs are

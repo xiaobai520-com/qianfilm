@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { mediaUrl } from '@/utils/media'
 import { createDefaultDirectorProject, useDirectorStore } from '../store/directorStore'
-import type { DirectorObject, DirectorTransform, GeometryPrimitiveType } from '../schema/directorProject'
+import type { DirectorObject, DirectorSceneLight, DirectorTransform, GeometryPrimitiveType } from '../schema/directorProject'
 import { DEFAULT_CHARACTER_LOOK, modelPartSchema } from '../schema/modelShape'
 
 export interface DirectorImageSource {
@@ -27,28 +27,47 @@ const color = z.string().regex(/^#[\da-f]{6}$/i)
 const point = z.number().min(-60).max(60)
 const size = z.number().min(0.02).max(60)
 const list = <T extends z.ZodType>(schema: T, max: number) => z.array(schema).max(max).nullable().transform(values => values ?? [])
-const parts = z.array(modelPartSchema).max(16).optional()
+const parts = z.array(modelPartSchema).max(32).optional()
 const proportion = z.number().min(0.65).max(1.45)
 const characterLook = z.object({
   bodyType: z.enum(['mannequin', 'female', 'broad', 'muscular', 'slim', 'teen', 'child', 'chibi']).or(z.literal('')),
   hair: z.enum(['bald', 'short', 'long', 'bun']), hairColor: color,
   head: proportion, shoulders: proportion, waist: proportion, legs: proportion,
 })
+const sceneLight = z.object({
+  type: z.enum(['ambient', 'directional', 'point', 'spot']),
+  name: z.string().max(24).optional(),
+  color,
+  intensity: z.number().min(0).max(60),
+  x: point, y: point, z: point,
+  targetX: z.number().min(-60).max(60).optional(),
+  targetY: z.number().min(-60).max(60).optional(),
+  targetZ: z.number().min(-60).max(60).optional(),
+  distance: z.number().min(0).max(60).optional(),
+  angle: z.number().min(1).max(90).optional(),
+  penumbra: z.number().min(0).max(1).optional(),
+})
 const sceneResult = z.object({
   title: z.string(), summary: z.string(),
   ground: z.object({ color, width: size, depth: size }),
+  lighting: z.object({
+    ambient: z.number().min(0).max(3).optional(),
+    sun: z.number().min(0).max(5).optional(),
+    exposure: z.number().min(0.2).max(3).optional(),
+  }).optional(),
+  lights: list(sceneLight, 8),
   characters: list(z.object({
     name: z.string(), species: z.enum(['human', 'animal']),
     x: point, z: point, facingX: z.number(), facingZ: z.number(), height: size,
     width: size.optional(), depth: size.optional(),
     build: z.enum(['slim', 'normal', 'heavy']), skin: color, top: color,
     bottom: color.optional(), look: characterLook.optional(), parts,
-  }), 6),
+  }), 8),
   props: list(z.object({
     name: z.string(), shape: z.string(), x: point, y: point, z: point,
     sx: size, sy: size, sz: size, rotY: z.number().min(-360).max(360), color,
     parts,
-  }), 18),
+  }), 48),
 })
 
 const primitiveShapes: Partial<Record<string, GeometryPrimitiveType>> = {
@@ -100,6 +119,12 @@ function recognizedModelSize(model: RecognizedProp | RecognizedCharacter): Direc
 export function importRecognizedScene(result: RecognizedScene, image: DirectorImageSource, replace: boolean) {
   const store = useDirectorStore.getState()
   const project = store.project
+  const activePanorama = project.assets.find(asset => asset.id === project.panoramaAssetId && asset.kind === 'panorama')
+  const referencePanorama = Boolean(activePanorama && (
+    activePanorama.url === image.imageUrl ||
+    (image.fallbackUrl && activePanorama.fallbackUrl === image.fallbackUrl)
+  ))
+  if (referencePanorama) store.removePanoramaAsset()
   const groundHeight = replace ? 0 : project.scene.groundHeight
   store.setTimelinePlaying(false)
   store.setPathToolActive(false)
@@ -118,12 +143,31 @@ export function importRecognizedScene(result: RecognizedScene, image: DirectorIm
       store.setTimelineTime(0)
       store.setViewMode('director')
     }
-    if (replace || !project.panoramaAssetId) {
-      store.addImportedAsset({
-        kind: 'panorama', name: image.fileName, fileName: image.fileName,
-        url: image.imageUrl, fallbackUrl: image.fallbackUrl,
-        projectionMode: 'auto',
+    const lightStamp = Date.now().toString(36)
+    const aiLights: DirectorSceneLight[] = result.lights.map((light, index) => ({
+      id: `ai_light_${lightStamp}_${index + 1}`,
+      type: light.type,
+      name: light.name,
+      color: light.color,
+      intensity: light.intensity,
+      position: [light.x, light.y, light.z],
+      target: light.type === 'directional' || light.type === 'spot'
+        ? [light.targetX ?? 0, light.targetY ?? 1, light.targetZ ?? 0]
+        : undefined,
+      distance: light.distance,
+      angle: light.angle,
+      penumbra: light.penumbra,
+    }))
+    if (replace) {
+      store.updateScene({
+        ambientIntensity: result.lighting?.ambient ?? 1.15,
+        sunIntensity: result.lighting?.sun ?? 1.2,
+        exposure: result.lighting?.exposure ?? 1,
+        lights: aiLights,
       })
+    } else if (aiLights.length) {
+      const existing = store.project.scene.lights ?? []
+      store.updateScene({ lights: [...existing, ...aiLights].slice(0, 8) })
     }
     if (replace || !project.panoramaAssetId || (!result.props.length && !result.characters.length)) {
       store.addGeometryPrimitive('box', {

@@ -150,73 +150,50 @@ func GenerateText(ctx context.Context, client *http.Client, cfg *Config, kind st
 		if err := json.Unmarshal(b, &result); err != nil {
 			return nil, err
 		}
-		return ValidateResult(kind, result, project, episode, options)
+		return ValidateResult(kind, result, project, episode, options, cfg)
 	}
 
 	// live 模式
 	if err := cfg.AssertReady("text"); err != nil {
 		return nil, err
 	}
-	var (
-		validated map[string]any
-		usage     any
-		retryNote string
-	)
-	for attempt := 0; ; attempt++ {
-		messages := TextMessages(kind, project, episode, options)
-		if retryNote != "" && len(messages) > 0 && strOf(messages[0]["role"]) == "system" {
-			messages[0] = map[string]any{
-				"role":    "system",
-				"content": strOf(messages[0]["content"]) + "\n" + retryNote,
-			}
+	body := TextBody(cfg, TextMessages(kind, project, episode, options), false)
+	resp, err := RequestChatCompletions(ctx, client, cfg, body)
+	if err != nil {
+		return nil, err
+	}
+	choices, _ := resp["choices"].([]any)
+	if len(choices) == 0 {
+		return nil, apperr.WithStatus(502, "模型服务返回缺少 choices，请核查服务商调用记录")
+	}
+	completion, _ := choices[0].(map[string]any)
+	finishReason, _ := completion["finish_reason"].(string)
+	if finishReason == "length" {
+		return nil, apperr.WithStatus(502, "本次响应因输出截断而未完整返回，已有项目未修改。")
+	}
+	if finishReason != "" && finishReason != "stop" {
+		return nil, apperr.WithStatus(502, "模型未正常完成生成，本次未修改项目。请核对输入和服务商记录。")
+	}
+	message, _ := completion["message"].(map[string]any)
+	content, _ := message["content"].(string)
+	if strings.TrimSpace(content) == "" {
+		return nil, apperr.WithStatus(502, "模型返回空内容，本次未修改项目。请调整故事输入后手动重试。")
+	}
+	parsed, err := parseStructuredJSON(content)
+	if err != nil {
+		return nil, apperr.WithStatus(502, "模型没有返回有效的结构化结果，本次未修改项目。")
+	}
+	validated, err := ValidateResult(kind, parsed, project, episode, options, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "outline" {
+		if over, detail := scriptOverBudget(validated, project.Duration); over {
+			log.Printf("[outline] 剧本超出目标片长，保留首次结果：%s", detail)
 		}
-		body := TextBody(cfg, messages, false)
-		resp, err := RequestChatCompletions(ctx, client, cfg, body)
-		if err != nil {
-			return nil, err
-		}
-		usage = resp["usage"]
-		choices, _ := resp["choices"].([]any)
-		if len(choices) == 0 {
-			return nil, apperr.WithStatus(502, "模型服务返回缺少 choices，请核查服务商调用记录")
-		}
-		completion, _ := choices[0].(map[string]any)
-		finishReason, _ := completion["finish_reason"].(string)
-		if finishReason == "length" {
-			return nil, apperr.WithStatus(502, "本次响应因输出截断而未完整返回，已有项目未修改，可从任务中心重试。")
-		}
-		if finishReason != "" && finishReason != "stop" {
-			return nil, apperr.WithStatus(502, "模型未正常完成生成，本次未修改项目。请核对输入和服务商记录。")
-		}
-		message, _ := completion["message"].(map[string]any)
-		content, _ := message["content"].(string)
-		if strings.TrimSpace(content) == "" {
-			return nil, apperr.WithStatus(502, "模型返回空内容，本次未修改项目。请调整故事输入后手动重试。")
-		}
-		parsed, err := parseStructuredJSON(content)
-		if err != nil {
-			return nil, apperr.WithStatus(502, "模型没有返回有效的结构化结果，本次未修改项目。")
-		}
-		validated, err = ValidateResult(kind, parsed, project, episode, options)
-		if err != nil {
-			return nil, err
-		}
-		// 剧本时长兜底：模型经常无视「每集 90 秒」，写出四分钟的台词。分镜阶段为了
-		// 不删台词只能跟着拉长成片，用户看到的就是「选 1-2 分钟，出来 4 分钟」。
-		// 明显超长时带着压缩要求重生成一次（只一次，避免无限重试烧额度）。
-		if kind == "outline" && attempt == 0 {
-			if over, detail := scriptOverBudget(validated, project.Duration); over {
-				log.Printf("[outline] 剧本超出目标片长，压缩后重试一次：%s", detail)
-				retryNote = "【上一版每集台词超出目标片长】" + detail +
-					"必须压缩：删掉重复解释、过场寒暄、可省略的动作与景物描写，只保留推动剧情的对话；每集台词总量控制在 " +
-					itoaStr(project.Duration*4) + " 字左右；集数、分集标题、JSON 结构与字段名保持不变。"
-				continue
-			}
-		}
-		break
 	}
 	validated["model"] = cfg.TextModel
-	if usage != nil {
+	if usage := resp["usage"]; usage != nil {
 		validated["usage"] = usage
 	}
 	return validated, nil
@@ -226,7 +203,7 @@ func GenerateText(ctx context.Context, client *http.Client, cfg *Config, kind st
 //
 // 台词秒数沿用 dialogueSeconds（中文 4 字/秒 + 标点停顿）。允许 1.5 倍余量：
 // 动作、停顿、镜头留白都会占用片长，略微超出属于正常；超出这条线就说明模型写的
-// 是另一个篇幅的故事，必须压缩，否则成片时长会翻倍。
+// 是另一个篇幅的故事，记录偏差供排查。
 func scriptOverBudget(result map[string]any, targetSeconds int) (bool, string) {
 	if targetSeconds < 5 {
 		return false, ""
@@ -335,6 +312,10 @@ type TextShot struct {
 
 // TextMessages 对应 textMessages()：system + user 两条消息。
 // storyboard 分批/出镜编排的复杂 prompt 在简化版中保留主干结构。
+const storyContentGuidance = "【内容安全要求，优先于忠实复述或完整保留台词】生成适合公开发布的剧情、对白和画面描述。不要生成露骨性内容、涉及未成年人的不当内容、血腥伤害细节、仇恨煽动、自残或违法行为教程、可识别的私人联系方式及证件号。不为制造冲突而新增这些内容。原素材存在不适合呈现的细节时，保留人物动机和故事因果，改为非露骨、非血腥且不含个人隐私的表达；不得用谐音、变体或暗语绕过审核。继续按规定输出 JSON。"
+
+func isStoryWorkspace(mode string) bool { return mode == "whole" || mode == "episodic" }
+
 func TextMessages(kind string, project TextProject, episode TextEpisode, options map[string]any) []map[string]any {
 	s := outputSchemas[kind]
 	if s == "" {
@@ -522,6 +503,12 @@ func TextMessages(kind string, project TextProject, episode TextEpisode, options
 		user = nextEpisodeUser(project, episode, options)
 		system = nextEpisodeSystem(project, options)
 	}
+	if isStoryWorkspace(project.CreationMode) {
+		switch kind {
+		case "outline", "next-episode", "rewrite", "assets", "shots", "shot-layout", "summary":
+			system += "\n" + storyContentGuidance
+		}
+	}
 	return []map[string]any{
 		{"role": "system", "content": system},
 		{"role": "user", "content": mustJSON(user)},
@@ -625,7 +612,13 @@ func schemaOf(kind string) string {
 	}
 	return outputSchemas["shots"]
 }
-func ValidateResult(kind string, result map[string]any, project TextProject, episode TextEpisode, options map[string]any) (map[string]any, error) {
+func ValidateResult(kind string, result map[string]any, project TextProject, episode TextEpisode, options map[string]any, cfgs ...*Config) (map[string]any, error) {
+	// cfg 可选：历史调用方不传时仍按旧的 30 秒单镜上限处理；
+	// GenerateText 会传入当前配置，让 HappyWan 45 秒能力对 AI 分镜也生效。
+	var cfg *Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
 	switch kind {
 	case "summary":
 		keys := []string{"logline", "plot", "characterArc", "world", "foreshadowing", "ending"}
@@ -806,14 +799,20 @@ func ValidateResult(kind string, result map[string]any, project TextProject, epi
 				camera = "固定镜头"
 			}
 			// 时长只是相对节奏，最终会按对白底线重新分配；越界值（0、20、
-			// 字符串 "5"）折算到 1–30，不判死——这类偏差跟剧本、跟模型能力
-			// 都无关，判死在重试时也不会变好。
+			// 字符串 "5"）折算到 1–当前模型上限，不判死——这类偏差跟剧本、
+			// 跟模型能力都无关，判死在重试时也不会变好。
 			d := intOf(sm["duration"])
 			if d < 1 {
 				d = 2
 			}
-			if d > 30 {
-				d = 30
+			// 单镜时长仍以 30 秒为常规规划上限，但 HappyWan 等模型可生成
+			// 45 秒时一并放宽，避免 AI 分镜自己把合法长镜头截成 30 秒。
+			shotMax := 30
+			if _, maxSeconds := videoSegmentBounds(cfg); maxSeconds > shotMax {
+				shotMax = maxSeconds
+			}
+			if d > shotMax {
+				d = shotMax
 			}
 			ids := []string{}
 			for _, id := range stringsOfAny(sm["assetIds"]) {
@@ -834,8 +833,13 @@ func ValidateResult(kind string, result map[string]any, project TextProject, epi
 			}
 			shots = append(shots, shot)
 		}
-		// 超过本集上限不是数据损坏：合并相邻镜头后继续（本路径单镜上限 30 秒）。
-		shots, starts, _ := fitShotBudget(shots, intSliceOf(result["segmentStarts"]), maxEpisodeShots, 30)
+		// 超过本集上限不是数据损坏：合并相邻镜头后继续。单镜上限跟随
+		// 当前视频模型能力（HappyWan 可到 45 秒），其它模型仍保留 30 秒。
+		shotMax := 30
+		if _, maxSeconds := videoSegmentBounds(cfg); maxSeconds > shotMax {
+			shotMax = maxSeconds
+		}
+		shots, starts, _ := fitShotBudget(shots, intSliceOf(result["segmentStarts"]), maxEpisodeShots, shotMax)
 		return map[string]any{"shots": shots, "segmentStarts": starts}, nil
 	}
 	return nil, apperr.New("未知生成类型")

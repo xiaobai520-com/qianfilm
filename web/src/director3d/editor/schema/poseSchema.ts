@@ -19,6 +19,12 @@ export const POSE_PRESET_IDS = [
   "reach",
   "cross-arms",
   "phone",
+  "talk",
+  "eat",
+  "lie",
+  "hold",
+  "point",
+  "sword",
 ] as const;
 
 export type PosePresetId = (typeof POSE_PRESET_IDS)[number];

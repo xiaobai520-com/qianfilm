@@ -18,6 +18,12 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; applied: [id: string, isTargeted: boolean] }>()
 
 type TargetKind = 'character' | 'model'
+type DirectorImageJobInput = {
+  image: string
+  enhanced?: boolean
+  targetKind?: TargetKind
+  targetName?: string
+}
 type ImportRecord = {
   id: string
   image: DirectorImageSource
@@ -26,6 +32,7 @@ type ImportRecord = {
   summary?: string
   targetKind?: TargetKind
   targetName?: string
+  enhanced?: boolean
 }
 
 const kind = 'director-image-analysis'
@@ -43,12 +50,14 @@ const targetKind = computed<TargetKind | undefined>(() => {
   if (!props.target) return undefined
   return props.target.kind === 'character' ? 'character' : 'model'
 })
-const jobInput = computed(() => {
+const enhanced = ref(false)
+const jobInput = computed<DirectorImageJobInput | undefined>(() => {
   if (!source.value) return undefined
   const image = source.value.imageUrl
-  if (!targetKind.value || !props.target) return { image }
+  const enhancedFlag = enhanced.value ? { enhanced: true } : {}
+  if (!targetKind.value || !props.target) return { image, ...enhancedFlag }
   const targetName = props.target.name.trim() || (targetKind.value === 'character' ? '角色' : '模型')
-  return { image, targetKind: targetKind.value, targetName: [...targetName].slice(0, 80).join('') }
+  return { image, ...enhancedFlag, targetKind: targetKind.value, targetName: [...targetName].slice(0, 80).join('') }
 })
 const historyItems = computed(() => history.value.filter(item => item.targetKind === targetKind.value))
 const title = computed(() => props.target ? 'AI 参考图塑形' : 'AI 识图导入')
@@ -194,7 +203,7 @@ async function generate() {
       kind, input, quoteHash: price.hash, idempotencyKey: submitKey.key,
     })
     if (!job.id) throw new Error('识图任务未返回编号')
-    const record: ImportRecord = { id: job.id, image, status: 'pending', targetKind: input.targetKind, targetName: input.targetName }
+    const record: ImportRecord = { id: job.id, image, status: 'pending', targetKind: input.targetKind, targetName: input.targetName, enhanced: input.enhanced === true }
     saveRecord(record)
     submitKey = undefined
     if (mounted) await waitAndImport(record, mode, target, () => dialogSession === session && tab.value === 'upload')
@@ -243,6 +252,13 @@ onBeforeUnmount(() => {
           <button type="button" :aria-pressed="tab === 'upload'" @click="tab = 'upload'">本地上传</button>
           <button type="button" :aria-pressed="tab === 'history'" @click="tab = 'history'">历史记录</button>
         </nav>
+        <label class="director-image-enhanced" :class="{ 'is-selected': enhanced }">
+          <input v-model="enhanced" type="checkbox" :disabled="busy" />
+          <span>
+            增强模式
+            <small>提高细节、材质和灯光还原度；参考图只用于识图，不会作为 3D 背景导入</small>
+          </span>
+        </label>
         <template v-if="tab === 'upload'">
           <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="onFileChange" />
           <button

@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	CanvasStructureJob      = "canvas-structure"
-	CanvasPromptOptimizeJob = "canvas-prompt-optimize"
-	DirectorImageJob        = "director-image-analysis"
+	CanvasStructureJob         = "canvas-structure"
+	CanvasPromptOptimizeJob    = "canvas-prompt-optimize"
+	CanvasSubtitleTranslateJob = "canvas-subtitle-translate"
+	DirectorImageJob           = "director-image-analysis"
 
 	// CanvasPromptReverseModel 文本节点「提示词反推」当前唯一开放模型。
 	// 其它模型仍在灰度，前后端都必须按这个常量拦。
@@ -20,7 +21,11 @@ const (
 )
 
 func IsCanvasTextJob(kind string) bool {
-	return kind == CanvasStructureJob || kind == CanvasPromptOptimizeJob
+	return kind == CanvasStructureJob || UsesPromptOptimizationModel(kind)
+}
+
+func UsesPromptOptimizationModel(kind string) bool {
+	return kind == CanvasPromptOptimizeJob || kind == CanvasSubtitleTranslateJob
 }
 
 func IsCanvasResultJob(kind string) bool {

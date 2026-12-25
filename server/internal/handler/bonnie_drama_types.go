@@ -245,6 +245,7 @@ type DramaRunView struct {
 	EstimatedCredits    int       `json:"estimatedCredits,omitempty"`
 	ErrorCode           string    `json:"errorCode,omitempty"`
 	ErrorMessage        string    `json:"errorMessage,omitempty"`
+	GenerationErrorCode string    `json:"-"`
 	CreatedAt           time.Time `json:"createdAt"`
 	UpdatedAt           time.Time `json:"updatedAt"`
 }

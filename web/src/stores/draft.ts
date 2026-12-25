@@ -20,6 +20,7 @@ export const useDraftStore = defineStore('draft', () => {
     creationMode: 'whole' as 'whole' | 'episodic' | 'canvas',
     textModel: '',
     imageModel: '',
+    videoModel: '',
     language: '自动',
   })
   return { draft }

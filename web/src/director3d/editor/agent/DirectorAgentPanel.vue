@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Bot, Loader2, Send, Sparkles, Square, X } from 'lucide-vue-next'
+import { modelLabel } from '@/config/studio'
 import {
   DirectorAgentSession,
   directorAgentToolLabel,
@@ -53,7 +54,7 @@ watch(open, (isOpen) => {
   if (!isOpen) return
   focusTimer = window.setTimeout(() => inputRef.value?.focus(), 120)
   void readDirectorTextModel().then((model) => {
-    if (model) modelName.value = model
+    if (model) modelName.value = modelLabel('text', model)
   })
 })
 

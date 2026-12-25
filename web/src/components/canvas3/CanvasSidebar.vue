@@ -8,10 +8,11 @@ import { NODE_DEFS, NODE_ORDER, defOf, type NodeType } from '@/canvas3/nodes'
 import { formatDate, t } from '@/i18n'
 import { mediaFallback, mediaUrl } from '@/utils/media'
 import CnIcon from './CnIcon.vue'
-import type { CanvasSidebarMedia, CanvasSidebarPanel } from './sidebarTypes'
+import type { CanvasPublicationFile, CanvasPublicationSlot, CanvasSidebarMedia, CanvasSidebarPanel } from './sidebarTypes'
 
 const props = defineProps<{
   panel: CanvasSidebarPanel | null
+  timelineMediaKind?: 'video' | 'audio'
   projectId: string
   nodes: GraphNode[]
   canEdit: boolean
@@ -23,6 +24,10 @@ const props = defineProps<{
   restoringId: string
   saveState: string
   historyRevision: number
+  published: boolean
+  publicationBusy: boolean
+  publicationFiles: Record<CanvasPublicationSlot, CanvasPublicationFile | null>
+  publicationUploads: Record<CanvasPublicationSlot, boolean>
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +42,8 @@ const emit = defineEmits<{
   run: [scope: 'selected' | 'all']
   undo: []
   redo: []
+  publish: [visibility: 'public' | 'private']
+  publishUpload: [slot: CanvasPublicationSlot, file: File]
 }>()
 
 const navigation = [
@@ -44,9 +51,30 @@ const navigation = [
   { id: 'gallery', label: '素材广场', icon: 'category' },
   { id: 'library', label: '资产库', icon: 'folders' },
   { id: 'history', label: '历史', icon: 'history' },
+  { id: 'publish', label: '公开', icon: 'world' },
 ] as const
 
+const publicationFields = [
+  { slot: 'cover', label: '封面图（必填）', select: '上传封面图', replace: '更换封面图', accept: 'image/png,image/jpeg,image/webp' },
+  { slot: 'video', label: '项目视频（必填）', select: '上传项目视频', replace: '更换项目视频', accept: 'video/mp4,.mp4' },
+] as const
+const canPublish = computed(() => props.canEdit && props.nodes.length > 0 && !props.publicationBusy &&
+  !props.publicationUploads.cover && !props.publicationUploads.video && !!(props.publicationFiles.cover?.url && props.publicationFiles.video?.url))
+
+function pickPublicationFile(slot: CanvasPublicationSlot, event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) emit('publishUpload', slot, file)
+}
+
 const active = computed(() => navigation.find((entry) => entry.id === props.panel))
+const panelLabel = computed(() => {
+  if (props.panel === 'publish') return t('公开画布')
+  if (props.timelineMediaKind === 'video') return t('选择视频素材')
+  if (props.timelineMediaKind === 'audio') return t('选择音频素材')
+  return t(active.value?.label || '')
+})
 const query = ref('')
 const nodeTab = ref<'create' | 'current'>('create')
 const searchField = ref<HTMLInputElement>()
@@ -73,7 +101,8 @@ const currentNodes = computed(() => props.nodes.map((node) => {
 
 type MediaEntry = CanvasSidebarMedia & { id: string; caption: string; thumbnail?: string; canInsert?: boolean }
 const media = shallowRef<MediaEntry[]>([])
-const visibleMedia = computed(() => media.value.filter((item) => `${item.label} ${item.caption}`.toLowerCase().includes(keyword.value)))
+const visibleMedia = computed(() => media.value.filter((item) =>
+  (!props.timelineMediaKind || item.kind === props.timelineMediaKind) && `${item.label} ${item.caption}`.toLowerCase().includes(keyword.value)))
 const pageSize = 24
 const offset = ref(0)
 const hasMore = ref(false)
@@ -83,7 +112,7 @@ let request = 0
 
 async function loadMedia(reset = true) {
   const panel = props.panel
-  if (!panel || panel === 'nodes' || !props.projectId || (!reset && loading.value)) return
+  if (!panel || panel === 'nodes' || panel === 'publish' || !props.projectId || (!reset && loading.value)) return
   const currentRequest = ++request
   const cursor = reset ? 0 : offset.value
   loading.value = true
@@ -94,6 +123,7 @@ async function loadMedia(reset = true) {
     media.value = []
   }
   try {
+    const ownVideos = panel === 'library' && props.timelineMediaKind === 'video'
     let items: MediaEntry[]
     let count: number
     let more: boolean
@@ -108,8 +138,8 @@ async function loadMedia(reset = true) {
         url: item.mediaUrl,
         caption: formatDate(item.createdAt),
       }))
-    } else if (panel === 'gallery') {
-      const result = await listGallery({ page: cursor / pageSize + 1, limit: pageSize })
+    } else if (panel === 'gallery' || ownVideos) {
+      const result = await listGallery({ scope: ownVideos ? 'mine' : undefined, page: cursor / pageSize + 1, limit: pageSize })
       count = result.items.length
       more = cursor + count < result.total
       items = result.items.map((item) => ({
@@ -144,8 +174,8 @@ async function loadMedia(reset = true) {
   }
 }
 
-watch([() => props.panel, () => props.projectId], async ([panel, projectId], [previous, previousProject]) => {
-  if (panel === previous && projectId !== previousProject) {
+watch([() => props.panel, () => props.projectId, () => props.timelineMediaKind], async ([panel, projectId, kind], [previous, previousProject, previousKind]) => {
+  if (panel === previous && (projectId !== previousProject || kind !== previousKind)) {
     if (panel) void loadMedia()
     return
   }
@@ -156,7 +186,7 @@ watch([() => props.panel, () => props.projectId], async ([panel, projectId], [pr
     void loadMedia()
     await nextTick()
     content.value?.scrollTo({ top: 0 })
-    if (props.panel === panel) (panel === 'history' ? closeButton.value : searchField.value)?.focus({ preventScroll: true })
+    if (props.panel === panel) (panel === 'history' || panel === 'publish' ? closeButton.value : searchField.value)?.focus({ preventScroll: true })
   } else if (previous && content.value?.closest('.cn-sidebar')?.contains(document.activeElement)) {
     await nextTick()
     rail.value?.querySelector<HTMLButtonElement>(`#canvas-side-${previous}`)?.focus({ preventScroll: true })
@@ -180,6 +210,8 @@ function thumbnailError(event: Event) {
 const searchLabel = computed(() => props.panel === 'nodes' ? t('搜索节点名称或类型') : t('搜索素材'))
 const emptyLabel = computed(() => {
   if (keyword.value) return t('没有匹配的条目')
+  if (props.timelineMediaKind === 'video') return t('我的作品中暂无可用视频')
+  if (props.timelineMediaKind === 'audio') return t('资产库中暂无可用音频')
   if (props.panel === 'history') return t('暂无删除记录')
   if (props.panel === 'gallery') return t('暂无公开作品')
   return t('暂无可用资产')
@@ -207,9 +239,9 @@ const emptyLabel = computed(() => {
     </nav>
 
     <Transition name="cn-sidebar-reveal">
-      <section v-if="active" id="canvas-side-panel" class="cn-sidebar-panel cn-glass" :aria-label="t(active.label)">
+      <section v-if="active" id="canvas-side-panel" class="cn-sidebar-panel cn-glass" :aria-label="panelLabel">
         <header class="cn-sidebar-header">
-          <h2>{{ t(active.label) }}</h2>
+          <h2>{{ panelLabel }}</h2>
           <button ref="closeButton" type="button" class="cn-sidebar-icon" :aria-label="t('关闭')" @click="emit('close')">
             <CnIcon name="x" :size="16" />
           </button>
@@ -220,7 +252,7 @@ const emptyLabel = computed(() => {
           <button type="button" :aria-pressed="nodeTab === 'current'" @click="nodeTab = 'current'">{{ t('当前节点') }}</button>
         </div>
 
-        <label v-if="panel !== 'history'" class="cn-sidebar-search">
+        <label v-if="panel !== 'history' && panel !== 'publish'" class="cn-sidebar-search">
           <CnIcon name="search" :size="15" />
           <input ref="searchField" v-model="query" type="search" :placeholder="searchLabel" :aria-label="searchLabel" />
         </label>
@@ -258,6 +290,24 @@ const emptyLabel = computed(() => {
             </template>
           </template>
 
+          <div v-else-if="panel === 'publish'" class="cn-sidebar-message cn-sidebar-publication">
+            <strong role="status">{{ t(publicationBusy ? '处理中…' : published ? '已公开' : '未公开') }}</strong>
+            <p>{{ t('公开后，作品会出现在首页「热门作品」。其他用户可以复制当前版本的节点、连线、提示词和素材。') }}</p>
+            <p v-if="published">{{ t('之后的修改需手动更新公开版本。取消公开后，已复制的画布仍可使用。') }}</p>
+            <p v-else-if="!nodes.length">{{ t('请先添加节点再公开画布') }}</p>
+            <div v-for="field in publicationFields" :key="field.slot" class="cn-sidebar-publication-field">
+              <span>{{ t(field.label) }}</span>
+              <img v-if="field.slot === 'cover' && publicationFiles.cover" :src="mediaUrl(publicationFiles.cover.url)" :alt="t('作品封面')" />
+              <label class="cn-sidebar-action cn-sidebar-publication-pick" :aria-disabled="!canEdit || publicationBusy || publicationUploads[field.slot]">
+                {{ t(publicationFiles[field.slot] ? field.replace : field.select) }}
+                <input type="file" :accept="field.accept" :aria-label="t(field.label)"
+                  :disabled="!canEdit || publicationBusy || publicationUploads[field.slot]" @change="pickPublicationFile(field.slot, $event)" />
+              </label>
+              <small role="status" :title="publicationFiles[field.slot]?.name">{{ publicationUploads[field.slot] ? t('上传中…') : (publicationFiles[field.slot]?.name || t(publicationFiles[field.slot] ? '已上传' : '未上传')) }}</small>
+            </div>
+            <p>{{ t('封面支持 PNG、JPEG、WebP，视频须为 MP4。每个文件最大 16 MB。') }}</p>
+          </div>
+
           <template v-else>
             <p v-if="panel === 'history' && saveState !== 'saved'" class="cn-sidebar-message" role="status">
               {{ t(saveState === 'error' ? '请保存画布后刷新历史' : '删除记录将在保存后显示') }}
@@ -292,8 +342,8 @@ const emptyLabel = computed(() => {
                 type="button"
                 class="cn-sidebar-icon"
                 :disabled="!canEdit || running"
-                :title="t('添加到画布')"
-                :aria-label="t('添加 {0} 到画布', item.label)"
+                :title="timelineMediaKind ? t('添加到时间线') : t('添加到画布')"
+                :aria-label="timelineMediaKind ? t('添加 {0} 到时间线', item.label) : t('添加 {0} 到画布', item.label)"
                 @click="emit('insert', item)"
               ><CnIcon name="plus" :size="17" /></button>
             </article>
@@ -313,6 +363,14 @@ const emptyLabel = computed(() => {
           <RouterLink class="cn-sidebar-icon" :to="{ name: 'jobs' }" target="_blank" rel="noopener" :title="t('任务中心')" :aria-label="t('任务中心')"><CnIcon name="list-check" :size="17" /></RouterLink>
           <button type="button" class="cn-sidebar-action" :disabled="!canRunSelected" @click="emit('run', 'selected')">{{ t('运行选中') }}</button>
           <button type="button" class="cn-sidebar-action is-primary" :disabled="!canRunAll" @click="emit('run', 'all')">{{ t(running && canRunAll ? '运行其余节点' : '运行全部') }}</button>
+        </footer>
+        <footer v-else-if="panel === 'publish'" class="cn-sidebar-footer">
+          <button v-if="published" type="button" class="cn-sidebar-action" :disabled="publicationBusy" @click="emit('publish', 'private')">
+            {{ t('取消公开') }}
+          </button>
+          <button type="button" class="cn-sidebar-action is-primary" :disabled="!canPublish" @click="emit('publish', 'public')">
+            {{ t(published ? '更新公开版本' : '公开到首页') }}
+          </button>
         </footer>
         <footer v-else class="cn-sidebar-footer">
           <RouterLink v-if="panel !== 'history'" class="cn-sidebar-link" :to="{ name: panel === 'gallery' ? 'gallery' : 'assets' }" target="_blank" rel="noopener">

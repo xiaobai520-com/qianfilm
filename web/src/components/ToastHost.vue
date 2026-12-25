@@ -3,12 +3,13 @@
 // 位置与层级和原来一致（样式仍然全部来自 original/style.css 的 .toast 规则）。
 <script setup lang="ts">
 import { toasts } from '@/composables/toast'
-import { t } from '@/i18n'
+
+defineProps<{ withinDialog?: boolean }>()
 </script>
 
 <template>
-  <Teleport to="body">
-    <div id="toast" role="status" aria-live="polite">
+  <Teleport to="body" :disabled="withinDialog">
+    <div :id="withinDialog ? undefined : 'toast'" role="status" aria-live="polite">
       <div v-for="t in toasts" :key="t.id" class="toast" :class="{ error: t.error }">
         {{ t.message }}
       </div>

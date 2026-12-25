@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"qianfilm/internal/apperr"
+	"qianfilm/internal/billing"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/repo"
@@ -104,6 +105,8 @@ type sceneSpec struct {
 	TimeOfDay  string           `json:"timeOfDay"`
 	Weather    string           `json:"weather"`
 	Ground     sceneGround      `json:"ground"`
+	Lighting   *sceneLighting   `json:"lighting,omitempty"`
+	Lights     []sceneLight     `json:"lights,omitempty"`
 	Characters []sceneCharacter `json:"characters"`
 	Props      []sceneProp      `json:"props"`
 	Summary    string           `json:"summary"`
@@ -113,6 +116,30 @@ type sceneGround struct {
 	Color string  `json:"color"`
 	Width float64 `json:"width"`
 	Depth float64 `json:"depth"`
+}
+
+// sceneLighting 是整场基础光的强度，前端映射到环境光/主光/曝光。
+type sceneLighting struct {
+	Ambient  *float64 `json:"ambient,omitempty"`
+	Sun      *float64 `json:"sun,omitempty"`
+	Exposure *float64 `json:"exposure,omitempty"`
+}
+
+// sceneLight 是一盏场景灯。字段保持扁平，模型写 x/y/z 比嵌套对象稳。
+type sceneLight struct {
+	Type      string   `json:"type"`
+	Name      string   `json:"name,omitempty"`
+	Color     string   `json:"color"`
+	Intensity float64  `json:"intensity"`
+	X         float64  `json:"x"`
+	Y         float64  `json:"y"`
+	Z         float64  `json:"z"`
+	TargetX   *float64 `json:"targetX,omitempty"`
+	TargetY   *float64 `json:"targetY,omitempty"`
+	TargetZ   *float64 `json:"targetZ,omitempty"`
+	Distance  *float64 `json:"distance,omitempty"`
+	Angle     *float64 `json:"angle,omitempty"`
+	Penumbra  *float64 `json:"penumbra,omitempty"`
 }
 
 // characterBuilds 只让模型在这三档里选，避免「偏瘦高」这种自由描述没法落到几何体。
@@ -137,6 +164,12 @@ const sceneSpecSystemPrompt = `你是影视三维预演的搭景师。看给定�
   "timeOfDay": "day" | "sunset" | "night",
   "weather": "clear" | "cloudy" | "rain" | "snow" | "fog",
   "ground": { "color": "#rrggbb", "width": 20, "depth": 20 },
+  "lighting": { "ambient": 1.15, "sun": 1.2, "exposure": 1 },
+  "lights": [
+    { "type": "point|spot|directional|ambient", "name": "窗光", "color": "#ffd9a8", "intensity": 6,
+      "x": 1.5, "y": 2.4, "z": 1.2, "targetX": 0, "targetY": 1, "targetZ": -2,
+      "distance": 8, "angle": 45, "penumbra": 0.35 }
+  ],
   "characters": [
     { "name": "人物称呼", "species": "human|animal", "x": 0, "z": 0, "facingX": 0, "facingZ": 1,
       "height": 1.72, "build": "slim|normal|heavy",
@@ -172,6 +205,15 @@ const sceneSpecSystemPrompt = `你是影视三维预演的搭景师。看给定�
 颜色：
 - 所有颜色都是 #rrggbb 十六进制，取画面里该物体**实际观感色**（考虑光照），不要一律给灰色。
 - 皮肤用真实肤色（偏暖），衣服用画面主色，地面用真实材质色（水泥灰、木色、草地绿、地毯红）。
+
+灯光：
+- lighting 是整场基础光：ambient 默认 1.15，sun 默认 1.2，exposure 默认 1。
+  白天室内通常 ambient 0.3~0.6、sun 0.8~1.5；夜景把 ambient 降到 0.15~0.5、sun 降到 0~0.4。
+- lights 按参考图补 1~4 盏灯（最多 6 盏）：窗光用 directional 或 spot，吊灯/台灯/灯泡用 point，射灯用 spot。
+- 颜色取灯的实际色温：日光 #fff2dd、暖灯 #ffc98a、冷光 #dceaff、霓虹按画面颜色。
+- 强度：point 3~20，spot 2~20，directional 0.3~2，ambient 0~1；环境光已经由 lighting.ambient 承担，一般不要再加 ambient 灯。
+- spot 要填 targetX/targetY/targetZ（照向哪里）、angle（15~60 度）和 penumbra（0.2~0.6）；directional 也填 target。
+- 每盏灯都要有 x/y/z 位置，单位米，Y 向上：吊灯 2.2~3.0，台灯 0.8~1.1，窗光取窗中心高度。
 
 判断规则：
 - indoor：画面四周被墙/顶棚围合为 true，能看到天空/远景为 false。
@@ -229,7 +271,7 @@ func (h *AIGatewayHandler) SceneFromVideo(c *gin.Context) {
 	if frameCount <= 0 {
 		frameCount = 4
 	}
-	finish, err := h.beginTextCall(ctx, user, &quoteCfg, []map[string]any{
+	finish, err := h.beginTextCall(ctx, user, &quoteCfg, billing.DirectorVideoPricing, []map[string]any{
 		{"role": "system", "content": sceneSpecSystemPrompt}, {"role": "user", "content": req.Hint},
 	}, nil, min(frameCount, 8)*2048)
 	if err != nil {
@@ -252,14 +294,14 @@ func (h *AIGatewayHandler) SceneFromVideo(c *gin.Context) {
 	}
 
 	// 2) 让模型看帧
-	raw, usage, err := describeScene(ctx, cfg, images, req.Hint, true, "", "")
+	raw, usage, err := describeScene(ctx, cfg, images, req.Hint, true, "", "", false)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
 
 	// 3) 解析 + 规范化（模型给的东西一律当作不可信输入）
-	spec, err := normalizeSceneSpec(raw)
+	spec, err := normalizeSceneSpec(raw, false)
 	if err != nil {
 		apperr.Fail(c, apperr.WithStatus(http.StatusBadGateway, "模型返回的场景结构无法解析，请重试或更换模型"))
 		return
@@ -279,7 +321,7 @@ func (h *AIGatewayHandler) SceneFromVideo(c *gin.Context) {
 }
 
 // AnalyzeDirectorImage runs the same scene parser for a billed, single-image job.
-func AnalyzeDirectorImage(ctx context.Context, cfg *provider.Config, mediaDir, image, targetKind, targetName string) (map[string]any, error) {
+func AnalyzeDirectorImage(ctx context.Context, cfg *provider.Config, mediaDir, image, targetKind, targetName string, enhanced bool) (map[string]any, error) {
 	path, err := provider.MediaFile(image, mediaDir)
 	if err != nil {
 		return nil, err
@@ -298,11 +340,11 @@ func AnalyzeDirectorImage(ctx context.Context, cfg *provider.Config, mediaDir, i
 	if err != nil {
 		return nil, err
 	}
-	raw, usage, err := describeScene(ctx, cfg, []string{dataURL(mimeOfPath("image."+ext), content)}, "", false, targetKind, targetName)
+	raw, usage, err := describeScene(ctx, cfg, []string{dataURL(mimeOfPath("image."+ext), content)}, "", false, targetKind, targetName, enhanced)
 	if err != nil {
 		return nil, err
 	}
-	spec, err := normalizeSceneSpec(raw)
+	spec, err := normalizeSceneSpec(raw, enhanced)
 	if err != nil {
 		return nil, apperr.WithStatus(http.StatusBadGateway, "DeepSeek 返回的场景结构无法解析，请重试")
 	}
@@ -399,7 +441,7 @@ func (h *AIGatewayHandler) extractFrames(ctx context.Context, video string, want
 }
 
 // describeScene 把帧喂给多模态模型，返回原始 JSON 文本。
-func describeScene(ctx context.Context, cfg *provider.Config, images []string, hint string, isVideo bool, targetKind, targetName string) (string, map[string]any, error) {
+func describeScene(ctx context.Context, cfg *provider.Config, images []string, hint string, isVideo bool, targetKind, targetName string, enhanced bool) (string, map[string]any, error) {
 	ask := "把这些画面还原成三维场景规格，直接输出 JSON。"
 	system := sceneSpecSystemPrompt
 	maxTokens := 4096
@@ -408,7 +450,12 @@ func describeScene(ctx context.Context, cfg *provider.Config, images []string, h
 		maxTokens = max(maxTokens, cfg.TextMaxTokens)
 	} else {
 		system += directorImageShapePrompt
-		maxTokens = 12000
+		if enhanced {
+			system += directorImageEnhancedPrompt
+			maxTokens = 24000
+		} else {
+			maxTokens = 12000
+		}
 		if targetKind == "character" {
 			ask = fmt.Sprintf("仅塑造参考图里的一个人，目标名称为 %q。如图里有多人，找最符合名称的主体。只填一个 human 及其 look，props 留空。", targetName)
 		} else if targetKind == "model" {
@@ -458,7 +505,7 @@ func describeScene(ctx context.Context, cfg *provider.Config, images []string, h
 //   - 越界坐标 clamp（引擎坐标上限 ±10000，但搭景超过 ±60 米就没意义了）
 //   - 非法颜色换默认色，非法 shape 直接丢（否则 createModel 整条失败）
 //   - 人物数量/物件数量截断，避免一次灌几百个物体把引擎拖死
-func normalizeSceneSpec(raw string) (*sceneSpec, error) {
+func normalizeSceneSpec(raw string, enhanced bool) (*sceneSpec, error) {
 	text := extractJSONObject(raw)
 	if text == "" {
 		return nil, fmt.Errorf("no json object")
@@ -487,11 +534,66 @@ func normalizeSceneSpec(raw string) (*sceneSpec, error) {
 		Depth: clampFloat(parsed.Ground.Depth, 6, 60, 20),
 	}
 
-	// 人物：最多 6 个，同名合并（模型经常把一个人在两帧里写两遍）。
+	// 基础光：AI 不填就保持前端默认值，填了 0 表示真的不要这层光。
+	if parsed.Lighting != nil {
+		spec.Lighting = &sceneLighting{
+			Ambient:  clampOptionalFloat(parsed.Lighting.Ambient, 0, 3, 1.15),
+			Sun:      clampOptionalFloat(parsed.Lighting.Sun, 0, 5, 1.2),
+			Exposure: clampOptionalFloat(parsed.Lighting.Exposure, 0.2, 3, 1),
+		}
+	}
+
+	// 场景灯：最多 8 盏，类型/颜色/强度/位置全部收敛到引擎能渲染的范围。
+	lightNames := map[string]string{"ambient": "环境光", "directional": "主光", "point": "点光", "spot": "射光"}
+	for _, l := range parsed.Lights {
+		if len(spec.Lights) >= 8 {
+			break
+		}
+		kind := oneOf(strings.ToLower(strings.TrimSpace(l.Type)), []string{"ambient", "directional", "point", "spot"}, "")
+		if kind == "" {
+			continue
+		}
+		light := sceneLight{
+			Type:      kind,
+			Name:      clampText(l.Name, 24, lightNames[kind]),
+			Color:     colorOr(l.Color, "#ffffff"),
+			Intensity: clampFloat(l.Intensity, 0.001, 60, 1),
+			X:         clampFloat(l.X, -40, 40, 0),
+			Y:         clampFloat(l.Y, -5, 30, 2),
+			Z:         clampFloat(l.Z, -40, 40, 0),
+		}
+		if kind == "directional" || kind == "spot" {
+			tx, ty, tz := 0.0, 1.0, 0.0
+			if l.TargetX != nil {
+				tx = clampFloat(*l.TargetX, -40, 40, tx)
+			}
+			if l.TargetY != nil {
+				ty = clampFloat(*l.TargetY, -5, 30, ty)
+			}
+			if l.TargetZ != nil {
+				tz = clampFloat(*l.TargetZ, -40, 40, tz)
+			}
+			light.TargetX, light.TargetY, light.TargetZ = &tx, &ty, &tz
+		}
+		if kind == "point" || kind == "spot" {
+			light.Distance = clampOptionalFloat(l.Distance, 0, 60, 8)
+		}
+		if kind == "spot" {
+			light.Angle = clampOptionalFloat(l.Angle, 1, 90, 45)
+			light.Penumbra = clampOptionalFloat(l.Penumbra, 0, 1, 0.35)
+		}
+		spec.Lights = append(spec.Lights, light)
+	}
+
+	// 人物：普通模式最多 6 个，增强模式 8 个；同名合并（模型经常把一个人在两帧里写两遍）。
+	maxCharacters, maxProps, maxPartsPerModel, maxTotalParts := 6, 18, 16, 112
+	if enhanced {
+		maxCharacters, maxProps, maxPartsPerModel, maxTotalParts = 8, 40, 32, 320
+	}
 	seenNames := map[string]bool{}
-	remainingParts := 112
+	remainingParts := maxTotalParts
 	for _, ch := range parsed.Characters {
-		if len(spec.Characters) >= 6 {
+		if len(spec.Characters) >= maxCharacters {
 			break
 		}
 		name := clampText(ch.Name, 24, "人物")
@@ -543,18 +645,18 @@ func normalizeSceneSpec(raw string) (*sceneSpec, error) {
 			Bottom:  colorOr(ch.Bottom, "#2d3748"),
 			Note:    clampText(ch.Note, 40, ""),
 			Look:    normalizeCharacterLook(ch.Look),
-			Parts:   normalizeDirectorParts(ch.Parts, skin, &remainingParts),
+			Parts:   normalizeDirectorParts(ch.Parts, skin, &remainingParts, maxPartsPerModel),
 		})
 	}
 
-	// 物件：最多 18 件，非法 shape 直接丢。
+	// 物件：普通模式最多 18 件，增强模式 40 件；非法 shape 直接丢。
 	for _, p := range parsed.Props {
-		if len(spec.Props) >= 18 {
+		if len(spec.Props) >= maxProps {
 			break
 		}
 		shape := strings.ToLower(strings.TrimSpace(p.Shape))
 		color := colorOr(p.Color, "#8a8f98")
-		parts := normalizeDirectorParts(p.Parts, color, &remainingParts)
+		parts := normalizeDirectorParts(p.Parts, color, &remainingParts, maxPartsPerModel)
 		if !propShapes[shape] {
 			if len(parts) == 0 {
 				continue
@@ -667,6 +769,15 @@ func clampFloat(value, min, max, fallback float64) float64 {
 		return max
 	}
 	return math.Round(value*1000) / 1000
+}
+
+// clampOptionalFloat 保留「没填」和「填了 0」的区别。
+func clampOptionalFloat(value *float64, min, max, fallback float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	clamped := clampFloat(*value, min, max, fallback)
+	return &clamped
 }
 
 func colorOr(value, fallback string) string {

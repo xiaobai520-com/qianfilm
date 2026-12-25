@@ -16,8 +16,8 @@
 import { h, type VNode } from 'vue'
 import { openDialogAsync } from './dialog'
 import { fmt } from '@/utils/format'
-import { durationSummary, videoDurationBounds, videoModelName } from '@/utils/shot-core'
-import { videoModel } from '@/config/studio'
+import { durationSummary, videoDurationBounds } from '@/utils/shot-core'
+import { defaultVideoModel, modelLabel } from '@/config/studio'
 import type { Episode, Project, ShotTiming } from '@/types'
 import { t } from '@/i18n'
 
@@ -38,7 +38,10 @@ export interface ShotPlanInput {
   episode: Episode
   kind: ShotPlanKind
   segment?: ShotPlanSegment
+  videoModel?: string
 }
+
+type ShotPlanChoice = { shotTiming: ShotTiming; requestedModels?: { video: string } }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
@@ -91,9 +94,10 @@ function segmentPanel(segment: ShotPlanSegment): VNode {
 /**
  * 打开弹窗。确定返回 `{ shotTiming }`（直接作为任务输入），取消/ESC 返回 null。
  */
-export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: ShotTiming } | null> {
+export function openShotPlanDialog(input: ShotPlanInput): Promise<ShotPlanChoice | null> {
   const { project, episode, kind, segment } = input
-  const model = String((episode.generation?.model as string) || videoModel.value || '')
+  const first = segment && episode.shots.find((shot) => shot.id === segment.shotIds[0])
+  const model = String((first && first.generation?.model) || input.videoModel || episode.generation?.model || defaultVideoModel(project.creationMode || 'whole'))
   const bounds = videoDurationBounds(model)
   let minSeconds = clamp(episode.shotTiming?.minSeconds ?? bounds.min, bounds.min, bounds.max)
   let maxSeconds = clamp(episode.shotTiming?.maxSeconds ?? Math.min(15, bounds.max), minSeconds, bounds.max)
@@ -105,7 +109,7 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
     : kind === 'shot-layout'
       ? t('AI 重排整集分段')
       : t('自动时长与分镜编排')
-  return openDialogAsync<{ shotTiming: ShotTiming }>(title, (finish) => {
+  return openDialogAsync<ShotPlanChoice>(title, (finish) => {
     let formEl: HTMLFormElement | null = null
     let previewEl: HTMLElement | null = null
     let submitEl: HTMLButtonElement | null = null
@@ -113,8 +117,9 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
     // 按段重排时目标是「这一段的时长」，不是整集片长 —— 用 project.duration
     // 会让预览写「目标 300 秒」，用户以为要重排整集。
     const targetSeconds = segment ? segmentSeconds(segment) : project.duration
+    const currentPreview = () => previewText(segment ? clamp(targetSeconds, minSeconds, maxSeconds) : targetSeconds, minSeconds, maxSeconds)
     const refresh = () => {
-      if (previewEl) previewEl.textContent = previewText(targetSeconds, minSeconds, maxSeconds)
+      if (previewEl) previewEl.textContent = currentPreview()
       if (submitEl) submitEl.disabled = submitDisabled()
     }
 
@@ -166,7 +171,10 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
           // 夹进模型区间再提交：分段上限是模型能力，超了生成视频时会被上游拒绝。
           const lo = clamp(Math.round(minSeconds), bounds.min, bounds.max)
           const hi = clamp(Math.round(maxSeconds), lo, bounds.max)
-          finish({ shotTiming: { mode: 'auto', minSeconds: lo, maxSeconds: hi } })
+          finish({
+            shotTiming: { mode: 'auto', minSeconds: lo, maxSeconds: hi },
+            ...(model ? { requestedModels: { video: model } } : {}),
+          })
         },
         onVnodeMounted: (vnode) => {
           formEl = vnode.el as HTMLFormElement
@@ -177,7 +185,7 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
         // 按段重排时不能显示「整集片长进度」：那会让用户以为整集都会重排。
         segment ? segmentPanel(segment) : durationPanel(project, episode),
         h('p', {}, t('分析动作、对白、情绪停顿和场景变化，自动分配每个子镜头的时长，再组织成视频分段。')),
-        h('p', {}, fmt('当前模型：{0}，视频分段支持 {1}–{2} 秒。', videoModelName(model) || t('默认模型'), bounds.min, bounds.max)),
+        h('p', {}, fmt('当前模型：{0}，视频分段支持 {1}–{2} 秒。', modelLabel('video', model) || t('默认模型'), bounds.min, bounds.max)),
         h('div', { class: 'form-field two' }, [
           numberField('minSeconds', '分段最短时长（秒）', minSeconds),
           numberField('maxSeconds', '分段最长时长（秒）', maxSeconds),
@@ -191,9 +199,10 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
               previewEl = vnode.el as HTMLElement
             },
           },
-          previewText(targetSeconds, minSeconds, maxSeconds),
+          currentPreview(),
         ),
         h('small', {}, t('子镜头可以短于模型的最短视频时长，同一分段会作为一次视频生成请求。')),
+        segment ? h('small', {}, t('原段或对白放不下一段时，会拆为多个符合范围的分段。')) : null,
         h('small', {}, t('目标片长作为参考；各批统一分配时长，完整对白需要更多时间时自动延长分镜计划，不删减或加速台词。')),
         h('p', {}, t('生成分镜只调用文字模型。视频需要随后逐镜头或批量生成，按服务商用量计费。')),
         segment
@@ -201,7 +210,7 @@ export function openShotPlanDialog(input: ShotPlanInput): Promise<{ shotTiming: 
               'p',
               { class: 'duration-warning' },
               fmt(
-                '只重排分段 {0} 的 {1} 个镜头，其它分段一个镜头都不会动；本段原有镜头与视频会被替换，可从项目修订历史找回。',
+                '只重排分段 {0} 的 {1} 个镜头。本段原有视频会保留在「重识别前的视频」。',
                 segment.index + 1,
                 segment.shotIds.length,
               ),

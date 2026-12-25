@@ -15,6 +15,16 @@ export const modelPartSchema = z.object({
   size: z.tuple([finite.min(0.01).max(2), finite.min(0.01).max(2), finite.min(0.01).max(2)]),
   rotation: z.tuple([finite.min(-360).max(360), finite.min(-360).max(360), finite.min(-360).max(360)]),
   color,
+  /** 表面粗糙度 0（镜面）~1（完全漫反射），缺省按 0.72 渲染。 */
+  roughness: z.number().min(0).max(1).optional(),
+  /** 金属度 0（非金属）~1（纯金属），缺省按 0.05 渲染。 */
+  metalness: z.number().min(0).max(1).optional(),
+  /** 自发光颜色，灯罩、屏幕、霓虹用。 */
+  emissive: color.optional(),
+  /** 自发光强度 0~4。 */
+  emissiveIntensity: z.number().min(0).max(4).optional(),
+  /** 不透明度 0.05~1，玻璃、水面用。 */
+  opacity: z.number().min(0.05).max(1).optional(),
   profile: z.array(z.tuple([finite.min(0).max(0.5), finite.min(0).max(1)])).min(3).max(16).optional(),
 }).refine((part) => part.shape !== 'lathe' || (
   part.profile?.some(([radius]) => radius > 0) &&

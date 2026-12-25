@@ -219,8 +219,7 @@ defineExpose({ settle })
       <span class="cn3-group-count">{{ childCount }}</span>
       <div v-if="!readonly" class="cn3-group-actions" :class="{ 'is-storyboard': data.storyboardGroup }" @pointerdown.stop>
         <template v-if="data.storyboardGroup">
-          <button type="button" class="cn3-group-run" :title="t('生成缺少的镜头，再合成')" @click.stop="fire('runStoryboard', true)">{{ t('补齐并合成') }}</button>
-          <button type="button" class="cn3-group-run" :title="t('重新生成整个分镜组')" @click.stop="fire('runStoryboard', false)">{{ t('整组重跑') }}</button>
+          <button type="button" class="cn3-group-run" :title="t('生成尚未运行的镜头，再导出成片')" @click.stop="fire('runStoryboard')">{{ t('生成未运行镜头') }}</button>
           <button type="button" :title="t('复制分镜组')" @click.stop="fire('duplicate')">⧉</button>
         </template>
         <button type="button" :title="collapsed ? t('展开') : t('收起')" @click.stop="fire('toggleFold')">

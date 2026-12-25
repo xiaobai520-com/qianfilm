@@ -13,13 +13,14 @@ import type { NodeProps } from '@vue-flow/core'
 import type { FlowNodeData } from '@/canvas3/adapter'
 import { fireNode } from '@/canvas3/adapter'
 import NodeSkeleton from './NodeSkeleton.vue'
-import { emitOutput, mediaOf, mediaOutput } from './nodeShared'
+import { emitOutput, mediaOf, mediaOutput, useStr } from './nodeShared'
 import { useMediaUpload } from './useMediaUpload'
 import { t } from '@/i18n'
 
 const props = defineProps<NodeProps<FlowNodeData>>()
 
 const src = computed(() => mediaOf(props, 'audio'))
+const voiceCharacter = useStr(props, 'voiceCharacter')
 
 const { uploading, progress, pick, setInput, accept, onChange, onDrop } = useMediaUpload('audio', (url, mimeType, file) => {
   emitOutput(props, 'audio', mediaOutput('AUDIO', url, mimeType))
@@ -56,6 +57,8 @@ function onAudioPointerDown(event: PointerEvent) {
           <i v-for="(h, i) in bars" :key="i" :style="{ height: h + '%' }" />
         </div>
         <audio :src="src" controls preload="metadata" @pointerdown="onAudioPointerDown" />
+        <input v-model.trim="voiceCharacter" class="n3-audio-role nodrag" maxlength="80" :disabled="data.canvasReadonly"
+          :aria-label="t('角色音色参考')" :placeholder="t('填写角色名，作为音色参考')" />
       </template>
       <button v-else type="button" class="n3-drop" @click.stop="pick">
         <span class="n3-drop-icon">♫</span>
@@ -134,6 +137,16 @@ function onAudioPointerDown(event: PointerEvent) {
 .n3-audio > audio {
   width: 100%;
   height: 30px;
+}
+
+.n3-audio-role {
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 6px;
+  background: var(--cn-node-bg);
+  color: var(--cn-text);
+  font: inherit;
 }
 
 .n3-audio-bar {

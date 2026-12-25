@@ -1,6 +1,46 @@
 package provider
 
-import "strings"
+import (
+	_ "embed"
+	"strings"
+)
+
+// Official MiniMax system voice table. IDs and Voice Name are copied verbatim.
+// https://platform.minimax.cn/docs/faq/system-voice-id.md
+//
+//go:embed minimax_system_voices.tsv
+var miniMaxSystemVoiceTable string
+
+var miniMaxSystemVoiceIDs, miniMaxSystemVoiceNames = loadMiniMaxSystemVoices()
+
+func loadMiniMaxSystemVoices() ([]string, map[string]string) {
+	var ids []string
+	names := map[string]string{}
+	for _, row := range strings.Split(strings.TrimSpace(miniMaxSystemVoiceTable), "\n") {
+		id, name, ok := strings.Cut(row, "\t")
+		if ok {
+			ids = append(ids, id)
+			names[id] = name
+		}
+	}
+	return ids, names
+}
+
+func (c *Config) SpeechVoiceLabels() map[string]string {
+	labels := make(map[string]string, len(miniMaxSystemVoiceNames)+len(seedAudioPresets))
+	for id, name := range miniMaxSystemVoiceNames {
+		labels[id] = name
+	}
+	for _, voice := range seedAudioPresets {
+		labels[voice.ID] = voice.Name
+	}
+	for _, id := range c.SpeechVoices {
+		if name := c.SpeechVoiceNames[id]; labels[id] == "" && name != "" {
+			labels[id] = name
+		}
+	}
+	return labels
+}
 
 // VoiceSpec 一个音色的「选角档案」。
 //
@@ -87,6 +127,9 @@ func CatalogVoiceIDs() []string {
 
 // VoiceInCatalog 判断 id 是否在音色库里。
 func VoiceInCatalog(id string) bool {
+	if miniMaxSystemVoiceNames[id] != "" {
+		return true
+	}
 	_, ok := VoiceSpecOf(id)
 	return ok
 }
@@ -126,22 +169,24 @@ func VoiceSpecOf(id string) (VoiceSpec, bool) {
 // 也会在 GenerateSpeech 的校验里被拦成「请选择已配置的配音音色」。
 // 所以：环境变量里的排在前面（运营自定义的优先），内置库补在后面去重。
 func MergeCatalogVoices(list []string) []string {
-	seen := make(map[string]bool, len(list)+len(voiceCatalog))
-	out := make([]string, 0, len(list)+len(voiceCatalog))
-	for _, id := range list {
+	seen := make(map[string]bool, len(list)+len(miniMaxSystemVoiceIDs))
+	out := make([]string, 0, len(list)+len(miniMaxSystemVoiceIDs))
+	add := func(id string) {
 		id = strings.TrimSpace(id)
 		if id == "" || seen[id] {
-			continue
+			return
 		}
 		seen[id] = true
 		out = append(out, id)
 	}
+	for _, id := range list {
+		add(id)
+	}
+	for _, id := range miniMaxSystemVoiceIDs {
+		add(id)
+	}
 	for _, v := range voiceCatalog {
-		if seen[v.ID] {
-			continue
-		}
-		seen[v.ID] = true
-		out = append(out, v.ID)
+		add(v.ID)
 	}
 	return out
 }

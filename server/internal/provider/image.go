@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/storage"
@@ -188,6 +187,10 @@ func (options ImageQualityOptions) Resolve(quality, size string) (string, error)
 func (c *Config) ImageSupportsReference() bool {
 	if c == nil {
 		return false
+	}
+	c = c.ForModelPlatform("image", c.ImageModel)
+	if c.ImageProvider == BeatAPIProvider {
+		return beatAPIImages[c.ImageModel].maxImages > 0
 	}
 	return c.ImageProvider == "seedream" || IsGPTImageModel(c.ImageModel)
 }
@@ -545,25 +548,38 @@ func GenerateImage(ctx context.Context, httpc *http.Client, cfg *Config, kind, n
 }
 
 type CanvasImageSettings struct {
-	Aspect  string
-	Size    string
-	Quality string
+	Aspect           string
+	Size             string
+	Quality          string
+	RequireReference bool
 }
 
 // GenerateCanvasImage applies the node's output size and model-specific quality setting.
 func GenerateCanvasImage(ctx context.Context, httpc *http.Client, cfg *Config, kind, name, prompt string, refs []string, mediaDir string, settings CanvasImageSettings) (map[string]any, error) {
-	options := ImageQualityFor(cfg.ImageModel)
+	cfg = cfg.mediaRunConfig(ctx, "image", cfg.ImageModel, "image")
+	if settings.RequireReference && (cfg.Mode != "live" || !cfg.ImageSupportsReference()) {
+		return nil, apperr.Conflict("多角度生成需要支持参考图的图片模型")
+	}
+	options := cfg.ImageModelQuality(cfg.ImageModel)
 	quality, err := options.Resolve(settings.Quality, settings.Size)
 	if err != nil {
 		return nil, err
 	}
-	if settings.Aspect == "" && settings.Size == "" && quality == "" {
+	if cfg.ImageProvider == BeatAPIProvider {
+		output := imageOutput{size: settings.Size, quality: quality, requireReference: settings.RequireReference}
+		if options.Parameter == "size" && quality != "" {
+			output.size, output.quality = quality, ""
+		}
+		return generateImage(ctx, httpc, cfg, kind, name, prompt, refs, mediaDir, settings.Aspect, output)
+	}
+	if settings.Aspect == "" && settings.Size == "" && quality == "" && !settings.RequireReference {
 		return GenerateImage(ctx, httpc, cfg, kind, name, prompt, refs, mediaDir)
 	}
-	output := imageOutput{size: settings.Size, quality: quality}
+	output := imageOutput{size: settings.Size, quality: quality, requireReference: settings.RequireReference}
 	if options.Parameter == "size" && quality != "" {
 		// Seedream accepts either a resolution tier with the ratio in the prompt or exact pixels.
-		output = imageOutput{size: quality}
+		output.size = quality
+		output.quality = ""
 	} else if output.size == "" {
 		output.size = ImageSizeForRatio(settings.Aspect)
 	}
@@ -590,7 +606,18 @@ func GenerateImageFromReference(ctx context.Context, httpc *http.Client, cfg *Co
 	return generateImage(ctx, httpc, cfg, kind, name, prompt, []string{reference}, mediaDir, "16:9", imageOutput{requireReference: true})
 }
 
+type imageSubmissionKey struct{}
+
+// WithImageSubmission lets the job store guard the live request at dispatch time.
+func WithImageSubmission(ctx context.Context, beforeSubmit func(context.Context) error) context.Context {
+	return context.WithValue(ctx, imageSubmissionKey{}, beforeSubmit)
+}
+
 func generateImage(ctx context.Context, httpc *http.Client, cfg *Config, kind, name, prompt string, refs []string, mediaDir, ratio string, output imageOutput) (map[string]any, error) {
+	cfg = cfg.mediaRunConfig(ctx, "image", cfg.ImageModel, "image")
+	if err := cfg.CheckModelPlatform("image", cfg.ImageModel); err != nil {
+		return nil, err
+	}
 	id := NewID()
 	if cfg.Mode == "demo" {
 		path := filepath.Join(mediaDir, id+".svg")
@@ -604,16 +631,43 @@ func generateImage(ctx context.Context, httpc *http.Client, cfg *Config, kind, n
 	if err := cfg.AssertReady("image"); err != nil {
 		return nil, err
 	}
+	if cfg.ImageProvider == BeatAPIProvider {
+		body, err := beatAPIImageBody(cfg, prompt, refs, ratio, output)
+		if err != nil {
+			return nil, err
+		}
+		task, err := runBeatAPITask(ctx, httpc, cfg.BeatAPIKey, "image", mediaDir, body, cfg.ImageRequestTimeout(), beatAPIJobOptions(ctx, "image"))
+		if err != nil {
+			return nil, err
+		}
+		data, err := task.download(ctx, httpc, "image", 48<<20)
+		if err != nil {
+			return nil, err
+		}
+		result, err := storeGeneratedImage(ctx, id, mediaDir, cfg.ImageModel, data)
+		if err == nil {
+			result["remoteTaskId"] = task.ID
+		}
+		return result, err
+	}
 	body, endpoint, skippedRefs, err := imageRequestSized(cfg, prompt, refs, mediaDir, ratio, output)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := RequestJSON(ctx, httpc, cfg.ImageBase+endpoint, cfg.ImageKey, body, 240*time.Second, 32*1024*1024)
+	if beforeSubmit, _ := ctx.Value(imageSubmissionKey{}).(func(context.Context) error); beforeSubmit != nil {
+		if err := beforeSubmit(ctx); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := RequestJSON(ctx, httpc, cfg.ImageBase+endpoint, cfg.ImageKey, body, cfg.ImageRequestTimeout(), 32*1024*1024)
 	if err != nil {
 		return nil, err
 	}
 	data, _ := resp["data"].([]any)
 	if len(data) == 0 {
+		if err := generationResponseError(resp, cfg.ImageKey); err != nil {
+			return nil, err
+		}
 		return nil, apperrImage("图片服务未返回结果，请核查服务商调用记录")
 	}
 	first, _ := data[0].(map[string]any)
@@ -633,23 +687,35 @@ func generateImage(ctx context.Context, httpc *http.Client, cfg *Config, kind, n
 			return nil, err
 		}
 	} else {
+		if err := generationResponseError(first, cfg.ImageKey); err != nil {
+			return nil, err
+		}
+		if err := generationResponseError(resp, cfg.ImageKey); err != nil {
+			return nil, err
+		}
 		return nil, apperrImage("图片服务返回内容无法识别")
 	}
-	ext, err := DetectMedia(bytes, "image")
+	result, err := storeGeneratedImage(ctx, id, mediaDir, cfg.ImageModel, bytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(skippedRefs) > 0 {
+		// 让上层能把「这张图的参考图有 N 张不可用」记进任务结果。
+		result["skippedRefs"] = skippedRefs
+	}
+	return result, nil
+}
+
+func storeGeneratedImage(ctx context.Context, id, mediaDir, model string, data []byte) (map[string]any, error) {
+	ext, err := DetectMedia(data, "image")
 	if err != nil {
 		return nil, err
 	}
 	filename := id + "." + ext
 	path := filepath.Join(mediaDir, filename)
-	if err := os.WriteFile(path, bytes, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, err
 	}
 	storage.Upload(ctx, path, "/media/"+filename, storage.MimeByExt("."+ext))
-	result := map[string]any{"url": "/media/" + filename, "source": "live", "model": cfg.ImageModel}
-	if len(skippedRefs) > 0 {
-		// 让上层能把「这张图的参考图有 N 张不可用」记进任务结果，
-		// 否则用户只会看到画面不像，却不知道为什么。
-		result["skippedRefs"] = skippedRefs
-	}
-	return result, nil
+	return map[string]any{"url": "/media/" + filename, "source": "live", "model": model}, nil
 }

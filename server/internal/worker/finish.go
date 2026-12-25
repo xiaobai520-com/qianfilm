@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"qianfilm/internal/domain"
 	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
+	"qianfilm/internal/repo"
 	"qianfilm/internal/storage"
 )
 
@@ -42,7 +44,16 @@ func assetNameKey(v string) string {
 // finish 对应原 worker.mjs 的 finish()：按 kind 把结果写回项目。
 // batch 类任务 index+1 < total 时回 queued 并写进度。
 func (w *Worker) finish(job *model.Job, kind string, input, result map[string]any) error {
-	if provider.IsCanvasResultJob(job.Kind) {
+	if job.Kind == model.JobSegmentEnhance {
+		delete(input, "enhanceSegment")
+		input["segmentVideo"] = result["video"]
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		return w.store.SetJobTerminal(job.ID, "completed", 100, "", raw)
+	}
+	if provider.IsCanvasResultJob(job.Kind) || job.Kind == model.JobBonnieAudio {
 		return w.advanceJob(job, kind, input, result)
 	}
 	// library 类任务不经过项目。
@@ -131,6 +142,9 @@ func applyCanvasNodeResult(project map[string]any, input, result map[string]any)
 	}
 	if strOfNode(node, "kind") == "shot-breakdown" {
 		data["shots"] = result["shots"]
+	}
+	if subtitles, ok := result["timelineSubtitles"]; ok && strOfNode(node, "kind") == "timeline" {
+		data["timelineSubtitles"] = subtitles
 	}
 	if _, video := result["video"].(string); video {
 		if width := result["width"]; width != nil {
@@ -279,6 +293,31 @@ func assetsOfWorker(project map[string]any) []map[string]any {
 
 // applyProjectResult 按 kind 把结果写进项目；画布节点单独走一条分支。
 func (w *Worker) applyProjectResult(job *model.Job, kind string, input, result map[string]any) error {
+	if job.Kind == domain.EpisodeMergeJob {
+		return w.projects.UpdateCanvasJob(job, func(project, _ map[string]any) error {
+			merges, _ := project["episodeMerges"].(map[string]any)
+			draft, _ := merges[str(input["mergeId"])].(map[string]any)
+			if project["archived"] == true || draft == nil || input["mergeRevision"] != draft["revision"] {
+				return apperr.Conflict("合并草稿已更新，请重新导出")
+			}
+			if input["recognizeTimelineSubtitles"] == true {
+				board, _ := draft["board"].(map[string]any)
+				node, _ := findCanvasNodeMap(map[string]any{"canvas": board}, domain.EpisodeMergeTimelineID)
+				if node == nil {
+					return apperr.Conflict("合并草稿已更新，请重新打开")
+				}
+				data, _ := node["data"].(map[string]any)
+				data["timelineSubtitles"] = result["timelineSubtitles"]
+				draft["revision"] = draft["revision"].(float64) + 1
+				return nil
+			}
+			draft["export"] = map[string]any{"video": result["video"], "url": result["video"], "format": "mp4",
+				"duration": result["duration"], "width": result["width"], "height": result["height"], "createdAt": time.Now().UTC()}
+			draft["exportRevision"] = draft["revision"]
+			draft["exportRatio"] = result["ratio"]
+			return nil
+		})
+	}
 	// 画布节点结果写回节点自身，不进资产表也不进镜头。
 	//
 	// 这是 2 代画布最根本的一条：节点是独立产物。
@@ -402,14 +441,16 @@ func (w *Worker) applyProjectResult(job *model.Job, kind string, input, result m
 				return apperr.New("分集不存在")
 			}
 			shots, _ := result["shots"].([]any)
-			for _, raw := range shots {
-				if shot, ok := raw.(map[string]any); ok {
-					duration := floatOf(shot["duration"])
-					provider.ResizeStaging(shot, duration, duration)
+			if input["segmentShotIds"] == nil {
+				for _, raw := range shots {
+					if shot, ok := raw.(map[string]any); ok {
+						duration := floatOf(shot["duration"])
+						provider.ResizeStaging(shot, duration, duration)
+					}
 				}
 			}
-			// 重新识别是把旧镜头**整批换掉**：旧镜头连同它们的视频、分镜图、
-			// 各版本记录一起从项目里消失（只剩修订历史可翻）。替换前先存一份进回收站。
+			// 分段重新划分后，旧视频仍可从本集播放；不按段序号绑到新镜头。
+			preserveSegmentVideos(episode, shots)
 			pending = append(pending, captureReplacedShots(job, project, episode, shots)...)
 			episode["shots"] = shots
 			if segs, ok := result["videoSegments"]; ok {
@@ -417,10 +458,12 @@ func (w *Worker) applyProjectResult(job *model.Job, kind string, input, result m
 			} else {
 				episode["videoSegments"] = []any{}
 			}
-			if st, ok := result["shotTiming"]; ok {
-				episode["shotTiming"] = st
-			} else {
-				delete(episode, "shotTiming")
+			if input["segmentShotIds"] == nil {
+				if st, ok := result["shotTiming"]; ok {
+					episode["shotTiming"] = st
+				} else {
+					delete(episode, "shotTiming")
+				}
 			}
 			episode["export"] = nil
 		case "shot-image":
@@ -505,7 +548,7 @@ func (w *Worker) applyProjectResult(job *model.Job, kind string, input, result m
 				name, _ := asset["name"].(string)
 				model_, _ := result["model"].(string)
 				if preview, ok := input["preview"].(bool); ok && preview {
-					asset["speechPreview"] = speechPreviewRecord(input, result)
+					applyCharacterSpeechPreview(asset, input, result)
 				} else {
 					asset["audio"] = url
 					asset["audioName"] = name + " · " + model_
@@ -628,6 +671,18 @@ func (w *Worker) advanceJob(job *model.Job, kind string, input, result map[strin
 		results = append(results, record)
 	}
 	storedInput["results"] = results
+	if job.Kind == model.JobBonnieAudio {
+		key := repo.MediaKey(str(result["url"]))
+		if ext := path.Ext(key); ext != ".mp3" && ext != ".wav" {
+			return apperr.New("音频模型没有返回可用的音频文件")
+		}
+		storedInput["audioResult"] = model.BonnieAudioResult{URL: key, Model: str(result["model"])}
+		raw, err := json.Marshal(storedInput)
+		if err != nil {
+			return err
+		}
+		return w.store.SetJobTerminal(job.ID, "completed", 100, "", raw)
+	}
 	if provider.IsCanvasResultJob(job.Kind) {
 		storedInput["resultText"] = result["text"]
 		raw, err := json.Marshal(storedInput)
@@ -665,6 +720,14 @@ func speechPreviewRecord(input, result map[string]any) map[string]any {
 		rec["text"] = v
 	}
 	return rec
+}
+
+func applyCharacterSpeechPreview(asset, input, result map[string]any) {
+	key := "speechPreview"
+	if provider.IsSeedAudioModel(str(result["model"])) {
+		key = "seedAudioPreview"
+	}
+	asset[key] = speechPreviewRecord(input, result)
 }
 
 // applyNarrationResult 把旁白合成结果写回 shot.narration。
@@ -710,7 +773,7 @@ func (w *Worker) finishLibrary(job *model.Job, kind string, input, result map[st
 		if kind == "speech" {
 			url, _ := result["url"].(string)
 			if preview, ok := input["preview"].(bool); ok && preview {
-				asset["speechPreview"] = speechPreviewRecord(input, result)
+				applyCharacterSpeechPreview(asset, input, result)
 			} else {
 				name, _ := asset["name"].(string)
 				model_, _ := result["model"].(string)
@@ -733,9 +796,7 @@ func (w *Worker) finishLibrary(job *model.Job, kind string, input, result map[st
 //
 // 规则（两条路径共用，勿各自复制一份）：
 //   - 带 appearanceId 的角色任务 → 只写那一套造型；
-//   - 目标造型就是当前造型时镜像回顶层（原版 if(target.id===activeAppearance.id)）；
-//   - recognizeFromMainImage（AI 识别子图）→ 只补子形象，
-//     目标不能是主形象，且**绝不镜像回顶层**（顶层代表用户眼里的主图）；
+//   - 只有主形象可同步到顶层，生成子形象时保留主图；
 //   - 不带 appearanceId 的普通生图 → 写顶层并固化进当前造型（老行为不变）。
 func applyAssetImageResult(asset map[string]any, input, result map[string]any) error {
 	url, _ := result["url"].(string)
@@ -744,12 +805,10 @@ func applyAssetImageResult(asset map[string]any, input, result map[string]any) e
 		"createdAt": time.Now().UTC().Format(time.RFC3339),
 	}
 	lookID, _ := input["appearanceId"].(string)
-	recognize := recognizeFromMainImage(input)
 	referenceMode := str(input["imageReferenceMode"])
-	// 校验层已经拦过，这里是落库前的最后一道闸：
-	// 主图/主形象绝不能被识别任务改写（用户原话「主图不要动，第一张就是主图」）。
-	if recognize && isMainLookID(asset, lookID) {
-		return apperr.WithStatus(409, "AI 识别子图只作用于子形象，不能改写主图")
+	imageLayout := str(result["imageLayout"])
+	if imageLayout != "portrait" && imageLayout != "turnaround" {
+		imageLayout = ""
 	}
 	if lookID != "" && str(asset["kind"]) == "character" {
 		if have, _ := asset["appearances"].([]any); len(have) == 0 {
@@ -782,41 +841,35 @@ func applyAssetImageResult(asset map[string]any, input, result map[string]any) e
 		if s, ok := result["source"]; ok {
 			look["source"] = s
 		}
-		// 子形象的版式一律跟主图走，把实际出图版式写回造型。
-		//
-		// 不能只在 recognize 为真时写：服务端在 assetImagePlan 里也会让「没有图的
-		// 子形象」走主图参考（不管前端传不传开关），那条路径出来的同样是四格设定表。
-		// 只在 recognize 分支写，就会出现「图是三视图、数据里仍是 portrait」，
-		// 下次生成又按单人图拼提示词 —— 用户看到的是「主图是三面图，子图却不是」。
-		if referenceMode != "" {
+		// 子形象沿用主图版式；参考图生成固定写入横向设定表版式。
+		if imageLayout != "" {
+			look["imageLayout"] = imageLayout
+		} else if referenceMode != "" {
 			look["imageLayout"] = "turnaround"
 		} else if !isMainLookID(asset, lookID) {
 			if layout := mainLookLayout(asset); layout != "" {
 				look["imageLayout"] = layout
 			}
 		}
-		// 镜像回顶层只对「主形象」做，且识别子图永远不做。
-		//
-		// 旧实现的条件是 `lookID == activeAppearanceId` —— 那等于「用户当前在看
-		// 哪套造型，就把它变成主图」。用户在麻衣上点「生成当前造型图」，
-		// 主图就被换成麻衣的样子（2026-11-17 投诉「主图被换了」的写回侧根因）。
-		// 顶层 image 的语义只能是第一张主图，所以这里改成判断「是不是主形象」。
-		if !recognize && !isMainLookID(asset, lookID) {
+		if !isMainLookID(asset, lookID) {
 			return nil
 		}
-		if !recognize {
-			asset["image"] = url
-			asset["versions"] = versions
-			if referenceMode != "" {
-				asset["imageLayout"] = "turnaround"
-			}
-			if s, ok := result["source"]; ok {
-				asset["source"] = s
-			}
+		asset["image"] = url
+		asset["versions"] = versions
+		if imageLayout != "" {
+			asset["imageLayout"] = imageLayout
+		} else if referenceMode != "" {
+			asset["imageLayout"] = "turnaround"
+		}
+		if s, ok := result["source"]; ok {
+			asset["source"] = s
 		}
 		return nil
 	}
 	asset["image"] = url
+	if imageLayout != "" && str(asset["kind"]) == "character" {
+		asset["imageLayout"] = imageLayout
+	}
 	versions, _ := asset["versions"].([]any)
 	versions = append(versions, created)
 	if len(versions) > 20 {
@@ -904,20 +957,6 @@ func mainLookLayout(asset map[string]any) string {
 		return v
 	}
 	return "turnaround"
-}
-
-// recognizeFromMainImage 读任务输入里的「按主图识别子图」开关。
-// 与 handler 侧同名函数保持同一套兼容规则（bool / "true" / "1" / 非零数字）。
-func recognizeFromMainImage(input map[string]any) bool {
-	switch v := input["recognizeFromMainImage"].(type) {
-	case bool:
-		return v
-	case string:
-		return v == "true" || v == "1"
-	case float64:
-		return v != 0
-	}
-	return false
 }
 
 func (w *Worker) updateLibrary(job *model.Job, input map[string]any, fn func(asset map[string]any) error, result map[string]any) error {

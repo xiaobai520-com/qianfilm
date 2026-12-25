@@ -120,6 +120,7 @@ export async function runCanvasNodes(
     nodeIds?: string[]
     /** 显式要求把上游一起重跑（整图执行时用） */
     includeUpstream?: boolean
+    recognizeTimelineSubtitles?: boolean
     quoteHash?: string
     idempotencyKey?: string
   },
@@ -128,6 +129,7 @@ export async function runCanvasNodes(
   const input: Record<string, unknown> = { revision }
   if (nodeIds && nodeIds.length > 0) input.canvasNodeIds = nodeIds
   if (typeof includeUpstream === 'boolean') input.includeUpstream = includeUpstream
+  if (body.recognizeTimelineSubtitles) input.recognizeTimelineSubtitles = true
   return enqueueJob(projectId, {
     kind: 'canvas-node',
     input,

@@ -3,9 +3,11 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +35,7 @@ func bannerJSON(b model.MiniAppBanner) gin.H {
 		"badge":     b.Badge,
 		"title":     b.Title,
 		"subtitle":  b.Subtitle,
+		"link":      b.Link,
 		"sort":      b.Sort,
 		"enabled":   b.Enabled,
 		"createdAt": b.CreatedAt,
@@ -40,13 +43,16 @@ func bannerJSON(b model.MiniAppBanner) gin.H {
 	}
 }
 
-// MiniAppBanners GET /qianapi/admin/miniapp-banners
-func (h *AdminHandler) MiniAppBanners(c *gin.Context) {
+func (h *AdminHandler) Banners(platform string) gin.HandlerFunc {
+	return func(c *gin.Context) { h.listBanners(c, platform) }
+}
+
+func (h *AdminHandler) listBanners(c *gin.Context, platform string) {
 	if h.requireAdmin(c) == nil {
 		return
 	}
 	rows := []model.MiniAppBanner{}
-	if err := h.db.Order("sort_order ASC, created_at DESC").Find(&rows).Error; err != nil {
+	if err := h.db.Where("platform = ?", platform).Order("sort_order ASC, created_at DESC, id ASC").Find(&rows).Error; err != nil {
 		apperr.Fail(c, err)
 		return
 	}
@@ -57,26 +63,47 @@ func (h *AdminHandler) MiniAppBanners(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"banners": out})
 }
 
-// MiniAppBannersPublic GET /qianapi/miniapp/banners
-// 小程序首页匿名也要能拿到轮播图（Auth 只解析、不强制）。
-func (h *AdminHandler) MiniAppBannersPublic(c *gin.Context) {
+func (h *AdminHandler) BannersPublic(platform string) gin.HandlerFunc {
+	return func(c *gin.Context) { h.listPublicBanners(c, platform) }
+}
+
+func (h *AdminHandler) listPublicBanners(c *gin.Context, platform string) {
+	c.Header("Cache-Control", "no-store")
 	rows := []model.MiniAppBanner{}
-	if err := h.db.Where("enabled = ?", true).
-		Order("sort_order ASC, created_at DESC").Limit(20).Find(&rows).Error; err != nil {
+	if err := h.db.Where("platform = ? AND enabled = ?", platform, true).
+		Order("sort_order ASC, created_at DESC, id ASC").Limit(20).Find(&rows).Error; err != nil {
 		apperr.Fail(c, err)
 		return
 	}
 	out := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, gin.H{
+		item := gin.H{
 			"id":       row.ID,
 			"image":    storage.PublicURL(row.Image),
 			"badge":    row.Badge,
 			"title":    row.Title,
 			"subtitle": row.Subtitle,
-		})
+		}
+		if platform == model.BannerPC {
+			item["link"] = row.Link
+		}
+		out = append(out, item)
 	}
-	c.JSON(http.StatusOK, gin.H{"banners": out})
+	result := gin.H{"banners": out}
+	if platform == model.BannerPC {
+		configured := len(rows) > 0
+		if !configured {
+			var id string
+			res := h.db.Model(&model.MiniAppBanner{}).Where("platform = ?", platform).Select("id").Limit(1).Scan(&id)
+			if res.Error != nil {
+				apperr.Fail(c, res.Error)
+				return
+			}
+			configured = res.RowsAffected > 0
+		}
+		result["configured"] = configured
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 type miniAppBannerReq struct {
@@ -85,12 +112,16 @@ type miniAppBannerReq struct {
 	Badge    string `json:"badge"`
 	Title    string `json:"title"`
 	Subtitle string `json:"subtitle"`
+	Link     string `json:"link"`
 	Sort     int    `json:"sort"`
 	Enabled  bool   `json:"enabled"`
 }
 
-// MiniAppBannerSave POST /qianapi/admin/miniapp-banners
-func (h *AdminHandler) MiniAppBannerSave(c *gin.Context) {
+func (h *AdminHandler) BannerSave(platform string) gin.HandlerFunc {
+	return func(c *gin.Context) { h.saveBanner(c, platform) }
+}
+
+func (h *AdminHandler) saveBanner(c *gin.Context, platform string) {
 	actor := h.requireAdmin(c)
 	if actor == nil {
 		return
@@ -117,6 +148,14 @@ func (h *AdminHandler) MiniAppBannerSave(c *gin.Context) {
 	}
 	badge := strings.TrimSpace(in.Badge)
 	subtitle := strings.TrimSpace(in.Subtitle)
+	link := ""
+	if platform == model.BannerPC {
+		link = strings.TrimSpace(in.Link)
+		if link != "" && !validPCBannerLink(link) {
+			apperr.Fail(c, apperr.New("跳转地址请填写站内路径（如 /templates）或有效的 HTTPS 链接"))
+			return
+		}
+	}
 	if utf8.RuneCountInString(badge) > 32 ||
 		utf8.RuneCountInString(title) > 120 ||
 		utf8.RuneCountInString(subtitle) > 200 ||
@@ -132,9 +171,15 @@ func (h *AdminHandler) MiniAppBannerSave(c *gin.Context) {
 		sort = 9999
 	}
 
-	row := model.MiniAppBanner{}
+	row := model.MiniAppBanner{ID: in.ID, Platform: platform, Image: image, Badge: badge, Title: title, Subtitle: subtitle, Link: link, Sort: sort, Enabled: in.Enabled}
 	if in.ID != "" {
-		if err := h.db.Where("id = ?", in.ID).Take(&row).Error; err != nil {
+		row.UpdatedAt = time.Now()
+		if err := h.db.Model(&model.MiniAppBanner{}).Where("id = ? AND platform = ?", in.ID, platform).
+			Select("image", "badge", "title", "subtitle", "link", "sort_order", "enabled", "updated_at").Updates(&row).Error; err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		if err := h.db.Where("id = ? AND platform = ?", in.ID, platform).Take(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				apperr.Fail(c, apperr.NotFound("轮播图不存在"))
 				return
@@ -144,23 +189,34 @@ func (h *AdminHandler) MiniAppBannerSave(c *gin.Context) {
 		}
 	} else {
 		row.ID = newID()
+		if err := h.db.Create(&row).Error; err != nil {
+			apperr.Fail(c, err)
+			return
+		}
 	}
-	row.Image = image
-	row.Badge = badge
-	row.Title = title
-	row.Subtitle = subtitle
-	row.Sort = sort
-	row.Enabled = in.Enabled
-	if err := h.db.Save(&row).Error; err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	h.auth.AdminAudit(actor.ID, "save-miniapp-banner", row.ID)
+	h.auth.AdminAudit(actor.ID, "save-"+platform+"-banner", row.ID)
 	c.JSON(http.StatusOK, gin.H{"banner": bannerJSON(row)})
 }
 
-// MiniAppBannerAction POST /qianapi/admin/miniapp-banners/action  {id, action:"remove"}
-func (h *AdminHandler) MiniAppBannerAction(c *gin.Context) {
+func validPCBannerLink(link string) bool {
+	if len(link) > 1024 || strings.ContainsAny(link, "\\\r\n\t") {
+		return false
+	}
+	u, err := url.Parse(link)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if u.IsAbs() {
+		return u.Scheme == "https" && u.Hostname() != ""
+	}
+	return u.Host == "" && strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") && !strings.Contains(u.Path, "\\")
+}
+
+func (h *AdminHandler) BannerAction(platform string) gin.HandlerFunc {
+	return func(c *gin.Context) { h.removeBanner(c, platform) }
+}
+
+func (h *AdminHandler) removeBanner(c *gin.Context, platform string) {
 	actor := h.requireAdmin(c)
 	if actor == nil {
 		return
@@ -177,7 +233,7 @@ func (h *AdminHandler) MiniAppBannerAction(c *gin.Context) {
 		apperr.Fail(c, apperr.New("参数不正确"))
 		return
 	}
-	res := h.db.Where("id = ?", in.ID).Delete(&model.MiniAppBanner{})
+	res := h.db.Where("id = ? AND platform = ?", in.ID, platform).Delete(&model.MiniAppBanner{})
 	if res.Error != nil {
 		apperr.Fail(c, res.Error)
 		return
@@ -186,13 +242,12 @@ func (h *AdminHandler) MiniAppBannerAction(c *gin.Context) {
 		apperr.Fail(c, apperr.NotFound("轮播图不存在"))
 		return
 	}
-	h.auth.AdminAudit(actor.ID, "remove-miniapp-banner", in.ID)
+	h.auth.AdminAudit(actor.ID, "remove-"+platform+"-banner", in.ID)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// MiniAppBannerUpload POST /qianapi/admin/miniapp-banners/upload
-// multipart 字段名 file；图片落 media 根目录并同步到远端存储。
-func (h *AdminHandler) MiniAppBannerUpload(c *gin.Context) {
+// BannerUpload stores the multipart image in media and publishes it to remote storage.
+func (h *AdminHandler) BannerUpload(c *gin.Context) {
 	if h.requireAdmin(c) == nil {
 		return
 	}
@@ -200,7 +255,7 @@ func (h *AdminHandler) MiniAppBannerUpload(c *gin.Context) {
 		apperr.Fail(c, apperr.WithStatus(500, "服务端未配置媒体目录"))
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bannerImageLimit)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bannerImageLimit+(64<<10))
 	file, err := c.FormFile("file")
 	if err != nil {
 		apperr.Fail(c, apperr.New("没有收到图片文件（字段名应为 file）"))

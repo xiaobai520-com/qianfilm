@@ -184,6 +184,7 @@ export function waitJob(
   onTick?: (status: string, progress: number) => void,
   probe?: () => Promise<{ status: string; error?: string } | null>,
   idleProbeMs?: number,
+  maxWaitMs = 300_000,
 ): Promise<{ status: string; error?: string }> {
   if (!sessionUserId.value) return Promise.resolve({ status: 'unknown', error: t('请先登录') })
   return new Promise((resolve) => {
@@ -242,7 +243,7 @@ export function waitJob(
     })
 
     if (probe && idleProbeMs) {
-      timeout = setTimeout(() => finish({ status: 'unknown', error: t('等待任务超时，请到任务中心查看') }), 300_000)
+      timeout = setTimeout(() => finish({ status: 'unknown', error: t('任务可能仍在运行，请到任务中心查看') }), maxWaitMs)
     }
     // 先订阅再补查，避免遗漏两者之间的终态通知。
     void checkStatus()

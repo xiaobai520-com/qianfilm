@@ -18,17 +18,29 @@ import (
 	"qianfilm/internal/storage"
 )
 
-// Cover serves a still from the published video, using the same visibility check as work detail.
+// Cover serves the uploaded canvas cover or a still from an episode's video.
 func (h *GalleryHandler) Cover(c *gin.Context) {
 	work, ok := h.load(c, c.Param("id"))
 	if !ok {
 		return
 	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	if work.CanvasNodeCount > 0 {
+		key := repo.MediaKey(work.Cover)
+		file, err := storage.LocalizeFile(ctx, h.mediaDir, key)
+		if err != nil {
+			apperr.Fail(c, apperr.NotFound("作品封面暂时无法读取"))
+			return
+		}
+		c.Header("Content-Type", storage.MimeByExt(filepath.Ext(key)))
+		c.Header("Cache-Control", "private, no-store")
+		c.File(file)
+		return
+	}
 	if !h.canReadVideo(c, work.OwnerID, work.Video) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
-	defer cancel()
 	path, err := h.videoCover(ctx, work.Video)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

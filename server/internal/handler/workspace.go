@@ -20,6 +20,7 @@ import (
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/billing"
 	"qianfilm/internal/cache"
+	"qianfilm/internal/domain"
 	"qianfilm/internal/features"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
@@ -38,7 +39,8 @@ type WorkspaceHandler struct {
 	ffprobe string
 	// billing 用于 /config 下发 videoCatalog（清晰度单价 / 分段预计积分）。
 	// 可能为 nil（未启用账务的裁剪部署），取用时判空。
-	billing *BillingHandler
+	billing    *BillingHandler
+	miniSafety *MiniContentSafety
 	// dramaReady 短剧模块是否随路由一起启用；前端据此决定导航要不要显示「短剧」。
 	dramaReady  bool
 	siteUsageMu sync.Mutex
@@ -51,8 +53,26 @@ func NewWorkspaceHandler(rt *provider.Runtime, db *gorm.DB, ffprobe string) *Wor
 // cfg 取当前配置快照（/config 下发的模型名要跟后台设置一致）。
 func (h *WorkspaceHandler) cfg() *provider.Config { return h.rt.Get() }
 
+// modelAliases 后台配置的「模型 ID -> 显示名」。
+//
+// 只用于前端/小程序展示；模型 ID、套餐权限、计价和实际调用仍用原名。
+// 配置读不到时返回空表，前端自动回退显示原模型名。
+func (h *WorkspaceHandler) modelAliases(ctx context.Context) map[string]string {
+	if h.db == nil {
+		return map[string]string{}
+	}
+	db, err := h.db.DB()
+	if err != nil {
+		return map[string]string{}
+	}
+	data, _, _ := provider.LoadSettings(ctx, db)
+	return provider.AliasMap(data)
+}
+
 // SetBilling 注入账务处理器，对齐原 index.mjs:206 往 /config 里塞 videoCatalog。
 func (h *WorkspaceHandler) SetBilling(b *BillingHandler) { h.billing = b }
+
+func (h *WorkspaceHandler) SetMiniContentSafety(checker *MiniContentSafety) { h.miniSafety = checker }
 
 // SetDramaReady 告诉 /config 短剧模块是否可用。
 // 不能用「请求打一下上游」来判断 —— 那会把 /config 变成依赖第三方网络状态的接口，
@@ -70,14 +90,15 @@ var (
 
 func (h *WorkspaceHandler) Config(c *gin.Context) {
 	userID := middleware.UserID(c)
+	c.Header("Cache-Control", "private, no-store")
 	// 每次进页面都会拉 /config，而它要做 6 次聚合查询；
 	// 用量类数字容忍几秒延迟，因此整体做短缓存（写操作后由中间件失效）。
 	cachedJSON(c, "config:"+userID, cache.Short(), func() (any, error) {
-		return h.buildConfig(c.Request.Context(), userID), nil
+		return h.buildConfig(c.Request.Context(), userID)
 	})
 }
 
-func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H {
+func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) (gin.H, error) {
 	// usage 字段名必须与原版 access.mjs 的 usage() 完全一致：
 	// 设置页直接读 usedBytes/maxBytes/projects/maxProjects/unlimited/ai*。
 	var isAdmin bool
@@ -105,9 +126,18 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 	}
 	eff := generationConfig(base, ent, requiredPricing, "story")
 	canvas := generationConfig(base, ent, requiredPricing, "canvas")
-	displayOptions := videoDisplayOptions(base, ent)
-	storyOptions := mergeVideoOptions(billing.VideoOptions(requiredPricing, ent, base, "story"), displayOptions)
-	canvasOptions := mergeVideoOptions(billing.VideoOptions(requiredPricing, ent, base, "canvas"), displayOptions)
+	videoOptionsByWorkspace := make(map[string]map[string][]string, 4)
+	videoDefaultsByWorkspace := make(map[string]any, 2)
+	for _, workspace := range []string{"story", "whole", "episodic", "canvas"} {
+		videoOptionsByWorkspace[workspace] = videoOptionsForWorkspace(requiredPricing, base, ent, workspace)
+		if workspace == "whole" || workspace == "episodic" {
+			selected := generationConfig(base, ent, requiredPricing, workspace)
+			model, resolution := provider.ResolveVideoSelection(nil, selected)
+			videoDefaultsByWorkspace[workspace] = gin.H{
+				"model": model, "resolution": resolution, "resolutions": selected.VideoDefaultResolutions,
+			}
+		}
+	}
 	videoModels := []string{}
 	videoQualityOptions := map[string]map[string]any{}
 	availableModels := append([]string{}, base.VideoModels...)
@@ -118,14 +148,17 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		availableModels = []string{base.VideoModel}
 	}
 	for _, model := range availableModels {
-		resolutions := slices.Concat(storyOptions[model], canvasOptions[model])
+		resolutions := slices.Concat(
+			videoOptionsByWorkspace["story"][model], videoOptionsByWorkspace["whole"][model],
+			videoOptionsByWorkspace["episodic"][model], videoOptionsByWorkspace["canvas"][model],
+		)
 		if len(resolutions) > 0 {
 			slices.Sort(resolutions)
 			resolutions = slices.Compact(resolutions)
 			videoModels = append(videoModels, model)
 			// 分段时长由模型决定：一个分段就是一次视频请求，客户端要在提交前
 			// 用同一份区间做校验，不能各自写死模型名单。
-			bounds := provider.CatalogVideoDuration(model)
+			bounds := provider.CatalogVideoDurationFor(base, model)
 			videoQualityOptions[model] = map[string]any{
 				"resolutions": resolutions,
 				"duration":    []int{bounds[0], bounds[1]},
@@ -134,15 +167,11 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 	}
 	videoModel, videoResolution := provider.ResolveVideoSelection(nil, eff)
 	canvasVideoModel, canvasVideoResolution := provider.ResolveVideoSelection(nil, canvas)
-	if len(videoModels) > 0 {
-		if !slices.Contains(videoModels, videoModel) {
-			videoModel = videoModels[0]
-			videoResolution = firstVideoResolution(videoModel)
-		}
-		if !slices.Contains(videoModels, canvasVideoModel) {
-			canvasVideoModel = videoModels[0]
-			canvasVideoResolution = firstVideoResolution(canvasVideoModel)
-		}
+	if videoModel != "" && !slices.Contains(videoModels, videoModel) {
+		videoModel, videoResolution = firstWorkspaceVideoOption(videoModels, videoOptionsByWorkspace["story"])
+	}
+	if canvasVideoModel != "" && !slices.Contains(videoModels, canvasVideoModel) {
+		canvasVideoModel, canvasVideoResolution = firstWorkspaceVideoOption(videoModels, videoOptionsByWorkspace["canvas"])
 	}
 
 	dayStart := time.Now().UTC().Truncate(24 * time.Hour)
@@ -155,89 +184,138 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		"projects":        counts.Projects,
 		"maxProjects":     nil,
 		"aiUsed":          counts.AIUsed,
-		"aiLimitsEnabled": !isAdmin && base.AIUsageLimitsEnabled,
+		"aiLimitsEnabled": false,
 		"aiLimit":         nil,
 		"aiRemaining":     nil,
 	}
+	var quotas features.Quotas
 	if !isAdmin {
-		maxBytesMB := base.UserStorageMB
-		if ent.Limits.StorageMB > 0 {
-			maxBytesMB = ent.Limits.StorageMB
+		sqlDB, err := h.db.DB()
+		if err != nil {
+			return nil, err
 		}
-		maxProjects := base.UserProjectLimit
-		if ent.Limits.Projects > 0 {
-			maxProjects = ent.Limits.Projects
+		quotas, err = features.ReadQuotas(ctx, sqlDB)
+		if err != nil {
+			return nil, err
 		}
-		usage["maxBytes"] = int64(maxBytesMB) * 1024 * 1024
-		usage["maxProjects"] = maxProjects
+		if maxBytesMB := billing.ResolveQuota(ent.Limits.StorageMB, quotas.UserStorageMB); maxBytesMB > 0 {
+			usage["maxBytes"] = int64(maxBytesMB) * 1024 * 1024
+		}
+		if maxProjects := billing.ResolveQuota(ent.Limits.Projects, quotas.UserProjectLimit); maxProjects > 0 {
+			usage["maxProjects"] = maxProjects
+		}
 	}
-	// 套餐里配了「每日 AI 次数」就算作已启用限额，不必再依赖全局开关
-	aiLimitsEnabled := base.AIUsageLimitsEnabled || ent.Limits.DailyAI > 0
-	usage["aiLimitsEnabled"] = !isAdmin && aiLimitsEnabled
-	if !isAdmin && aiLimitsEnabled {
-		usedAll := h.siteAIUsage(ctx, dayStart)
-		limit := base.UserDailyAILimit
-		if ent.Limits.DailyAI > 0 {
-			limit = ent.Limits.DailyAI
+	personalAI, siteAI := dailyAILimits(quotas, ent.Limits)
+	if !isAdmin && (personalAI > 0 || siteAI > 0) {
+		usage["aiLimitsEnabled"] = true
+		personalRemaining := max(0, personalAI-counts.AIUsed)
+		if personalAI > 0 {
+			usage["aiLimit"] = personalAI
+			usage["aiRemaining"] = personalRemaining
 		}
-		usage["aiLimit"] = limit
-		remain := limit - counts.AIUsed
-		if allRemain := base.TotalDailyAILimit - usedAll; allRemain < remain {
-			remain = allRemain
+		if siteAI > 0 {
+			siteRemaining := max(0, siteAI-h.siteAIUsage(ctx, dayStart))
+			usage["siteAiLimit"] = siteAI
+			usage["siteAiRemaining"] = siteRemaining
+			if personalAI > 0 {
+				usage["aiRemaining"] = min(personalRemaining, siteRemaining)
+			}
 		}
-		if remain < 0 {
-			remain = 0
-		}
-		usage["aiRemaining"] = remain
 	}
 
 	mode := base.Mode
+	siteFeatures := features.Current()
 	// 设置页要显示「文本：{提供商} · {模型}」，字段名与原版 /config 保持一致
+	textProvider := eff.ForModelPlatform("text", eff.TextModel).TextProvider
 	providerLabel := "兼容文本接口"
-	if base.TextProvider == "deepseek" {
+	if textProvider == "deepseek" {
 		providerLabel = "DeepSeek"
+	}
+	if textProvider == provider.BeatAPIProvider {
+		providerLabel = "BeatAPI"
 	}
 	speechVoices := base.SpeechVoices
 	if speechVoices == nil {
 		speechVoices = []string{}
 	}
 	textModels := canvas.TextModels
-	if len(ent.Models.Text) == 0 {
-		if ids := configuredModelIDs(canvas, "text"); len(ids) > 0 {
-			textModels = ids
+	if !canvas.WorkspaceModelPolicy("canvas", "text").Configured() {
+		if base.TextProvider == provider.BeatAPIProvider {
+			textModels = textModelOptions(base, ent, requiredPricing, "canvas")
+		} else if len(ent.Models.Text) == 0 {
+			if ids := configuredModelIDs(canvas, "text"); len(ids) > 0 {
+				textModels = ids
+			}
 		}
 	}
+	textModels = availablePlatformModels(base, "text", textModels)
 	storyTextModels := textModelOptions(base, ent, requiredPricing, "story")
 	// 下拉候选以套餐为准；套餐没配某一类（空 = 不限）时展示站点全部可用模型。
 	// 定价只影响报价，不再决定某个模型「能不能出现」。
 	imageModels := append([]string{}, ent.Models.Image...)
 	if len(imageModels) == 0 {
-		imageModels = configuredModelIDs(canvas, "image")
+		imageModels = configuredModelIDs(base, "image")
 		if len(imageModels) == 0 {
-			imageModels = append([]string{}, canvas.ImageModels...)
+			imageModels = append([]string{}, base.ImageModels...)
 		}
 	}
+	storyImages, canvasImages := imageModels, imageModels
+	if base.WorkspaceModelPolicy("story", "image").Configured() {
+		storyImages = eff.ImageModels
+	}
+	if base.WorkspaceModelPolicy("canvas", "image").Configured() {
+		canvasImages = canvas.ImageModels
+	}
+	storyImages = availablePlatformModels(base, "image", storyImages)
+	canvasImages = availablePlatformModels(base, "image", canvasImages)
 	speechModels := append([]string{}, ent.Models.Speech...)
 	if len(speechModels) == 0 {
-		speechModels = configuredModelIDs(canvas, "speech")
+		speechModels = configuredModelIDs(base, "speech")
 		if len(speechModels) == 0 {
-			speechModels = append([]string{}, canvas.SpeechModels...)
+			speechModels = append([]string{}, base.SpeechModels...)
 		}
 	}
+	speechModels = slices.DeleteFunc(speechModels, func(model string) bool {
+		return provider.IsSeedAudioModel(model) && model != base.SpeechModel && !slices.Contains(base.SpeechModels, model)
+	})
+	storySpeech, canvasSpeech := speechModels, speechModels
+	if base.WorkspaceModelPolicy("story", "speech").Configured() {
+		storySpeech = eff.SpeechModels
+	}
+	if base.WorkspaceModelPolicy("canvas", "speech").Configured() {
+		canvasSpeech = canvas.SpeechModels
+	}
+	storySpeech = availablePlatformModels(base, "speech", storySpeech)
+	canvasSpeech = availablePlatformModels(base, "speech", canvasSpeech)
+	speechModelReady := map[string]bool{}
+	voicesByModel := map[string][]string{}
+	for _, model := range slices.Concat(storySpeech, canvasSpeech) {
+		selected := *eff
+		selected.SelectSpeechModel(model)
+		speechModelReady[model] = selected.SpeechReady()
+		voicesByModel[model] = append([]string{}, selected.SpeechVoicesForModel(model)...)
+	}
+	if voices, ok := voicesByModel[eff.SpeechModel]; ok && !provider.IsSeedAudioModel(eff.SpeechModel) {
+		speechVoices = voices
+	}
 	imageQualityOptions := map[string]provider.ImageQualityOptions{}
-	for _, name := range append([]string{canvas.ImageModel}, imageModels...) {
-		if options := provider.ImageQualityFor(name); len(options.Values) > 0 {
+	for _, name := range slices.Concat([]string{eff.ImageModel, canvas.ImageModel}, storyImages, canvasImages) {
+		if options := canvas.ImageModelQuality(name); len(options.Values) > 0 {
 			imageQualityOptions[name] = options
 		}
 	}
 	return gin.H{
-		"version":                       "0.32.7",
-		"mode":                          mode,
-		"styles":                        configStyles,
-		"ratios":                        configRatios,
-		"videoModels":                   videoModels,
-		"videoQualityOptions":           videoQualityOptions,
-		"videoOptionsByWorkspace":       gin.H{"story": storyOptions, "canvas": canvasOptions},
+		"version":             "0.32.7",
+		"mode":                mode,
+		"styles":              configStyles,
+		"ratios":              configRatios,
+		"videoModels":         videoModels,
+		"videoQualityOptions": videoQualityOptions,
+		// 每个视频模型最终生效的能力：分辨率、时长区间、参考图/视频/音频开关和素材上限。
+		// 网页端和小程序共用这一份，避免各自再写一套模型判断。
+		"videoCapabilities":             videoCapabilitiesFor(base, videoModels),
+		"videoOptionsByWorkspace":       videoOptionsByWorkspace,
+		"videoDefaultsByWorkspace":      videoDefaultsByWorkspace,
 		"videoModel":                    videoModel,
 		"videoApiStyle":                 base.VideoAPIStyle,
 		"videoResolution":               videoResolution,
@@ -247,7 +325,7 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		"canvasVideoDefaultResolutions": canvas.VideoDefaultResolutions,
 		"videoPricingRequired":          requiredPricing != nil,
 		"generationPricingRequired":     requiredPricing != nil,
-		"textProvider":                  base.TextProvider,
+		"textProvider":                  textProvider,
 		"textProviderLabel":             providerLabel,
 		"promptOptimizationModel":       deepseekOptimizationModel(base),
 		"textModel":                     eff.TextModel,
@@ -256,15 +334,19 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		"canvasTextModels":              append([]string{}, textModels...),
 
 		// 文本节点积分预估要用它算输出 token（后端 QuoteJob 就是按 TextMaxTokens 估输出）
-		"textMaxTokens":       base.TextMaxTokens,
-		"imageModel":          eff.ImageModel,
-		"canvasImageModel":    canvas.ImageModel,
-		"canvasImageModels":   append([]string{}, imageModels...),
-		"speechModel":         eff.SpeechModel,
-		"canvasSpeechModel":   canvas.SpeechModel,
-		"canvasSpeechModels":  append([]string{}, speechModels...),
-		"textModels":          textModels,
-		"imageModels":         imageModels,
+		"textMaxTokens":      base.TextMaxTokens,
+		"imageModel":         eff.ImageModel,
+		"canvasImageModel":   canvas.ImageModel,
+		"canvasImageModels":  append([]string{}, canvasImages...),
+		"speechModel":        eff.SpeechModel,
+		"canvasSpeechModel":  canvas.SpeechModel,
+		"canvasSpeechModels": append([]string{}, canvasSpeech...),
+		"storySpeechModels":  append([]string{}, storySpeech...),
+		"canvasAgentModels":  canvasAgentModelOptions(canvas, ent, videoModels, videoOptionsByWorkspace["canvas"]),
+		"textModels":         textModels,
+		"imageModels":        append([]string{}, storyImages...),
+		// 后台「模型与密钥」里配置的显示别名，key 形如 "video:wan2.7-t2v"。
+		"modelAliases":        h.modelAliases(ctx),
 		"imageQualityOptions": imageQualityOptions,
 		// 前端据此决定「画布入口 / 清晰度上限 / 额度提示」，
 		// 但真正的拦截在后端（改前端只是体验层）
@@ -276,7 +358,7 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 			"models":        ent.Models,
 			"limitations":   ent.Active(),
 		},
-		"textReady":   eff.TextReady(),
+		"textReady":   eff.TextReady() && (base.TextProvider != provider.BeatAPIProvider || len(storyTextModels) > 0),
 		"imageReady":  eff.ImageReady(),
 		"videoReady":  eff.VideoReady(),
 		"speechReady": eff.SpeechReady(),
@@ -285,6 +367,10 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		"imageReferenceReady": eff.ImageSupportsReference(),
 		"voiceReady":          eff.SpeechReady(),
 		"speechVoices":        speechVoices,
+		"speechVoicesByModel": voicesByModel,
+		"speechVoiceLabels":   base.SpeechVoiceLabels(),
+		"seedAudioVoices":     base.SeedAudioVoiceIDs(),
+		"speechModelReady":    speechModelReady,
 		"videoCatalog":        videoCatalogFor(catalogPricing, base, ent),
 		// 文本 / 图片 / 配音的计价行，画布节点卡片算预估用（与 videoCatalog 同源）。
 		"generationCatalog": generationCatalogFor(catalogPricing),
@@ -292,14 +378,45 @@ func (h *WorkspaceHandler) buildConfig(ctx context.Context, userID string) gin.H
 		"dramaReady": h.dramaReady,
 		// 小说库「选题书目」开关（后台「功能开关」可关）。
 		// 关掉时前端连页签都不渲染；后端 /novels/catalog/* 同时 404（第二道门）。
-		"novelCatalogReady": features.Current().NovelCatalog,
-		"cloud":             true,
-		"usage":             usage,
+		"novelCatalogReady":    siteFeatures.NovelCatalog,
+		"canvasPromptLimits":   siteFeatures.CanvasPromptLimits,
+		"canvasPromptMaxChars": domain.CanvasPromptMaxChars,
+		"canvasTextMaxChars":   domain.CanvasTextMaxChars,
+		"cloud":                true,
+		"usage":                usage,
+	}, nil
+}
+
+func firstWorkspaceVideoOption(models []string, options map[string][]string) (string, string) {
+	for _, model := range models {
+		if resolutions := options[model]; len(resolutions) > 0 {
+			return model, resolutions[0]
+		}
 	}
+	return "", ""
+}
+
+func canvasAgentModelOptions(cfg *provider.Config, ent billing.Entitlements, videoModels []string, videoOptions map[string][]string) map[string][]string {
+	models := map[string][]string{"text": {}, "image": {}, "video": {}, "speech": {}}
+	if !ent.Features.Canvas {
+		return models
+	}
+	for kind, candidates := range map[string][]string{
+		"text": cfg.TextModels, "image": cfg.ImageModels, "video": videoModels, "speech": cfg.SpeechModels,
+	} {
+		for _, id := range candidates {
+			if id == "" || !ent.AllowsModel(kind, id) || kind == "video" && len(videoOptions[id]) == 0 || slices.Contains(models[kind], id) {
+				continue
+			}
+			models[kind] = append(models[kind], id)
+		}
+	}
+	return models
 }
 
 func deepseekOptimizationModel(cfg *provider.Config) string {
-	return selectDeepseekOptimizationModel(append([]string{cfg.TextModel}, gatewayModels(cfg)...))
+	models := slices.Concat([]string{cfg.TextModel}, cfg.TextModels, gatewayModels(cfg))
+	return selectDeepseekOptimizationModel(availablePlatformModels(cfg, "text", models))
 }
 
 func selectDeepseekOptimizationModel(models []string) string {
@@ -318,11 +435,11 @@ func selectDeepseekOptimizationModel(models []string) string {
 }
 
 // countAIUnits 与原版 aiUsage() 同口径地统计消耗次数：
-// render 不计费；batch 按 input.targets 的条数计，其余每个任务记 1。
+// 本地渲染和高清化不占 AI 次数；batch 按 input.targets 的条数计，其余每个任务记 1。
 func countAIUnits(jobs []model.Job) int {
 	total := 0
 	for _, j := range jobs {
-		if j.Kind == "render" {
+		if j.Kind == "render" || j.Kind == model.JobSegmentEnhance {
 			continue
 		}
 		if j.Kind != "batch" {
@@ -598,31 +715,6 @@ func (h *WorkspaceHandler) Upload(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
-	// 存储配额：对齐原项目 access.mjs reserve()——个人额度 + 全站额度双重校验，
-	// 管理员不占额度。这里在落盘前拦，避免先写文件再回滚。
-	if userID := middleware.UserID(c); !h.isAdminUser(userID) {
-		var usedBytes, totalBytes int64
-		h.db.Model(&model.MediaOwnership{}).Where("user_id = ?", userID).
-			Select("COALESCE(SUM(bytes),0)").Scan(&usedBytes)
-		h.db.Model(&model.MediaOwnership{}).
-			Select("COALESCE(SUM(bytes),0)").Scan(&totalBytes)
-		incoming := int64(len(bytesData))
-		storageMB := h.cfg().UserStorageMB
-		if h.billing != nil {
-			// 套餐里配了存储额度就以套餐为准（0 = 沿用全局）
-			if ent := h.billing.EntitlementsOf(&model.User{ID: userID}); ent.Limits.StorageMB > 0 {
-				storageMB = ent.Limits.StorageMB
-			}
-		}
-		maxBytes := int64(storageMB) * 1024 * 1024
-		maxGlobal := int64(h.cfg().TotalStorageMB) * 1024 * 1024
-		if (maxBytes > 0 && usedBytes+incoming > maxBytes) ||
-			(maxGlobal > 0 && totalBytes+incoming > maxGlobal) {
-			apperr.Fail(c, apperr.WithStatus(413, "素材存储额度不足，请联系管理员"))
-			return
-		}
-	}
-
 	name := mediaUID() + "." + extension
 	url := "/media/" + name
 	dst := filepath.Join(mediaDir, name)
@@ -630,21 +722,39 @@ func (h *WorkspaceHandler) Upload(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
+	result := gin.H{"url": url, "kind": kind}
 	if kind == "audio" {
-		ok, perr := h.probeAudio(dst)
-		if perr != nil || !ok {
+		duration, err := h.probeAudio(dst)
+		if err != nil {
 			_ = os.Remove(dst)
-			apperr.Fail(c, or2(perr, apperr.New("音频须为可播放的 MP3 / WAV / M4A / AAC，且时长不超过 10 分钟")))
+			apperr.Fail(c, err)
+			return
+		}
+		result["duration"] = duration
+		subject, err := h.miniSafety.subject(c)
+		if err == nil {
+			err = h.miniSafety.media(c.Request.Context(), subject, miniUploadScene, miniAudioReview, extension, bytesData)
+			err = h.miniSafety.waitForAudioReview(c.Request.Context(), err)
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+			apperr.Fail(c, err)
 			return
 		}
 	}
-	if err := h.db.Create(&model.MediaOwnership{Name: name, UserID: middleware.UserID(c), Bytes: int64(len(bytesData))}).Error; err != nil {
+	userID := middleware.UserID(c)
+	ent := billing.DefaultEntitlements()
+	if h.billing != nil {
+		ent = h.billing.EntitlementsOf(&model.User{ID: userID})
+	}
+	media := model.MediaOwnership{Name: name, UserID: userID, Bytes: int64(len(bytesData))}
+	if err := registerMediaUpload(c.Request.Context(), h.db, ent, h.isAdminUser(userID), media); err != nil {
 		_ = os.Remove(dst)
 		apperr.Fail(c, err)
 		return
 	}
 	storage.Upload(c.Request.Context(), dst, url, storage.MimeByExt("."+extension))
-	c.JSON(http.StatusCreated, gin.H{"url": url, "kind": kind})
+	c.JSON(http.StatusCreated, result)
 }
 
 // isAdminUser 与 auth.Service.IsAdmin 同口径：system_admins 登记过的用户不占存储额度。
@@ -657,21 +767,14 @@ func (h *WorkspaceHandler) isAdminUser(userID string) bool {
 	return count > 0
 }
 
-func or2(err error, def error) error {
-	if err != nil {
-		return err
-	}
-	return def
-}
-
-// probeAudio 用 ffprobe 校验：必须是纯音频流，时长 0–600 秒。
-func (h *WorkspaceHandler) probeAudio(path string) (bool, error) {
+// probeAudio returns the duration of a playable audio-only file, up to 600 seconds.
+func (h *WorkspaceHandler) probeAudio(path string) (float64, error) {
 	ctx, cancel := contextWithTimeout(10 * time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, h.ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path)
 	out, err := cmd.Output()
 	if err != nil {
-		return false, apperr.New("音频校验失败，请确认文件可播放")
+		return 0, apperr.New("音频校验失败，请确认文件可播放")
 	}
 	var probe struct {
 		Streams []struct {
@@ -681,8 +784,9 @@ func (h *WorkspaceHandler) probeAudio(path string) (bool, error) {
 			Duration string `json:"duration"`
 		} `json:"format"`
 	}
+	invalidAudio := apperr.New("音频须为可播放的 MP3 / WAV / M4A / AAC，且时长不超过 10 分钟")
 	if json.Unmarshal(out, &probe) != nil {
-		return false, nil
+		return 0, invalidAudio
 	}
 	hasAudio, hasVideo := false, false
 	for _, s := range probe.Streams {
@@ -694,8 +798,10 @@ func (h *WorkspaceHandler) probeAudio(path string) (bool, error) {
 		}
 	}
 	duration := 0.0
-	json.Unmarshal([]byte(probe.Format.Duration), &duration)
-	return hasAudio && !hasVideo && duration > 0 && duration <= 600, nil
+	if json.Unmarshal([]byte(probe.Format.Duration), &duration) != nil || !hasAudio || hasVideo || duration <= 0 || duration > 600 {
+		return 0, invalidAudio
+	}
+	return duration, nil
 }
 
 // mediaUID 生成 36 位 uuid 形态的文件名（对齐原 uid()，白名单正则 [a-f0-9-]{36}）。

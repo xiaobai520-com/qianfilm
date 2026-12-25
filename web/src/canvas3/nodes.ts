@@ -3,7 +3,7 @@
  *
  * 关键差别：**不再有「节点种类 → 端口」的硬编码表**。
  * 每个节点自己声明 handles（左右口 + 数据类型），连线合法性只看 dataType。
- * 旧画布那套 text/image/video/merge 的 kind 白名单连同它的业务字段一起废弃。
+ * 旧画布那套 text/image/video 的 kind 白名单连同它的业务字段一起废弃。
  *
  * 唯一的例外是 group：它是个框，不参与连线也不产出数据，所以没有 handles。
  */
@@ -25,7 +25,7 @@ export type NodeType =
   | 'remote-styleNode'
   | 'remote-videoSwitchNode'
   | 'remote-videoClipNode'
-  | 'remote-videoMergeNode'
+  | 'remote-videoTimelineNode'
   /**
    * 老类型，已从添加菜单下线（能力全部并入 `remote-director3dNode`）。
    * 保留在联合类型里只为兼容**存量画布**：老项目里存着的这个节点还能正常渲染，
@@ -67,7 +67,6 @@ const ICONS = {
   group: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   scissors: 'M9 7l11 11M9 17L20 6M9 7a3 3 0 1 0-6 0 3 3 0 0 0 6 0m0 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0',
   switchVideo: 'M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4',
-  merge: 'M4 5h6l4 7h6M4 19h6l4-7m3-3 3 3-3 3',
   upload: 'M12 16V4m0 0 4 4m-4-4L8 8M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2',
 }
 
@@ -85,7 +84,7 @@ export const CANVAS_MENU: CanvasMenuItem[] = [
   { key: 'image', label: '图片', icon: ICONS.image, type: 'remote-imageNode' },
   { key: 'audio', label: '音频', icon: ICONS.audio, type: 'remote-audioNode' },
   { key: 'text', label: '文本', icon: ICONS.text, type: 'remote-textNode' },
-  { key: 'merge', label: '视频合成', icon: ICONS.merge, type: 'remote-videoMergeNode' },
+  { key: 'timeline', label: '多轨剪辑', icon: ICONS.film, type: 'remote-videoTimelineNode' },
   { key: 'upload', label: '上传素材', icon: ICONS.upload, action: 'upload' },
 ]
 
@@ -179,7 +178,7 @@ export const NODE_DEFS: Record<NodeType, NodeDef> = {
     group: '生成',
     hint: '文本 → 配音',
     handles: [
-      { id: 'in', type: 'target', dataType: ['IMAGE', 'AUDIO', 'STRING'], label: '图片或音频限 1 个，文本不限' },
+      { id: 'in', type: 'target', dataType: ['IMAGE', 'VIDEO', 'AUDIO', 'STRING'], label: '文本、图片、视频或参考音频' },
       { id: 'audio', type: 'source', dataType: 'AUDIO', label: '音频输出' },
     ],
   },
@@ -200,18 +199,13 @@ export const NODE_DEFS: Record<NodeType, NodeDef> = {
     width: 622,
     height: 350,
     group: '预演',
-    // 这个节点就是**唯一**的三维工作台：白模预演的全部能力都并进来了
-    // （81,326 素材 / 13 层天气 / 13 种地形笔刷 / 机位分镜 / 全景导出）。
-    // 原来的「白模预演 TrumanMap」节点已下线，不再出现在添加菜单里。
-    hint: '白模 · 素材 · 地形天气 · 分镜 · 全量导出',
+    hint: '场景 · 素材 · 地形天气 · 分镜 · 全量导出',
     handles: [
       { id: 'in', type: 'target', dataType: ['STRING', 'IMAGE', 'VIDEO'], label: '剧本、参考图、参考视频' },
     ],
   },
   /**
-   * 老类型：已从添加菜单下线，能力并入 `remote-director3dNode`。
-   * 定义保留在这里，只为让**存量画布**里的这个节点还能正常渲染。
-   * （NODE_ORDER 里已经没有它，新建菜单看不到。）
+   * 旧画布序列化格式。保留类型和端口供原有画布读取，不允许创建或打开旧编辑器。
    */
   'remote-trumanMap': {
     type: 'remote-trumanMap',
@@ -264,11 +258,11 @@ export const NODE_DEFS: Record<NodeType, NodeDef> = {
       { id: 'video', type: 'source', dataType: 'VIDEO', label: '剪辑结果' },
     ],
   },
-  'remote-videoMergeNode': {
-    type: 'remote-videoMergeNode', label: '视频合成', icon: ICONS.merge, width: 622, height: 350, group: '剪辑与合成',
-    hint: '时间线合成：裁剪、变速、音量与转场',
+  'remote-videoTimelineNode': {
+    type: 'remote-videoTimelineNode', label: '多轨剪辑', icon: ICONS.film, width: 1200, height: 232, group: '剪辑与合成',
+    hint: '在画布上剪辑视频、编辑独立音轨并导出成片',
     handles: [
-      { id: 'in', type: 'target', dataType: 'VIDEO', label: '按顺序拼接的视频' },
+      { id: 'in', type: 'target', dataType: ['VIDEO', 'AUDIO'], label: '视频和音频素材' },
       { id: 'video', type: 'source', dataType: 'VIDEO', label: '成片' },
     ],
   },
@@ -294,7 +288,7 @@ export const NODE_ORDER: NodeType[] = [
   'remote-frameAnalysisNode',
   'remote-imageGenerationNode',
   'remote-videoGenerationNode',
-  'remote-videoMergeNode',
+  'remote-videoTimelineNode',
 ]
 
 export function defOf(type: string | undefined): NodeDef | null {
@@ -322,7 +316,7 @@ export function isGenerative(type: string | undefined): boolean {
     type === 'remote-textNode' ||
     type === 'remote-shotBreakdownNode' ||
     type === 'remote-videoClipNode' ||
-    type === 'remote-videoMergeNode' ||
+    type === 'remote-videoTimelineNode' ||
     type === 'remote-imageGenerationNode' ||
     type === 'remote-videoGenerationNode' ||
     type === 'remote-audioGenerationNode'

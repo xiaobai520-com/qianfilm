@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { t } from '@/i18n'
+import { loadManagedTemplates } from '@/canvas3/managedTemplates'
+import { mediaFallback } from '@/utils/media'
 import {
-  CAMERA_MOVEMENTS,
   readCustomMovements,
   readMovementFavorites,
   writeMovementFavorites,
@@ -24,9 +25,13 @@ const tab = ref<TabKey>('plaza')
 const query = ref('')
 const favorites = ref<string[]>([])
 const custom = ref<CameraMovementPreset[]>([])
+const managed = ref<CameraMovementPreset[]>([])
+const loading = ref(false)
+const loadError = ref('')
+let loadVersion = 0
 
 const allMovements = computed<CameraMovementPreset[]>(() => [
-  ...CAMERA_MOVEMENTS,
+  ...managed.value,
   ...custom.value,
 ])
 
@@ -37,7 +42,7 @@ const sourceMovements = computed<CameraMovementPreset[]>(() => {
       .filter((item): item is CameraMovementPreset => Boolean(item))
   }
   if (tab.value === 'mine') return custom.value
-  return CAMERA_MOVEMENTS
+  return managed.value
 })
 
 const filteredMovements = computed<CameraMovementPreset[]>(() => {
@@ -49,8 +54,8 @@ const filteredMovements = computed<CameraMovementPreset[]>(() => {
 })
 
 const counts = computed(() => ({
-  plaza: CAMERA_MOVEMENTS.length,
-  favorites: favorites.value.length,
+  plaza: managed.value.length,
+  favorites: allMovements.value.filter((item) => favorites.value.includes(item.id)).length,
   mine: custom.value.length,
 }))
 
@@ -59,15 +64,32 @@ function refresh() {
   custom.value = readCustomMovements()
 }
 
+async function loadMovements() {
+  const version = ++loadVersion
+  loading.value = true
+  loadError.value = ''
+  managed.value = []
+  try {
+    const items = await loadManagedTemplates('movement')
+    if (version === loadVersion) managed.value = items.map((item) => ({ ...item, official: true }))
+  } catch (error) {
+    if (version === loadVersion) loadError.value = error instanceof Error ? error.message : t('加载失败')
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
     if (!open) {
+      loadVersion++
       document.body.style.overflow = ''
       window.removeEventListener('keydown', onKeydown)
       return
     }
     refresh()
+    void loadMovements()
     query.value = ''
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', onKeydown)
@@ -103,6 +125,11 @@ function choose(movement: CameraMovementPreset) {
 
 function markBroken(event: Event) {
   const img = event.target as HTMLImageElement
+  const fallback = mediaFallback(img.currentSrc)
+  if (fallback && fallback !== img.currentSrc && fallback !== img.getAttribute('src')) {
+    img.src = fallback
+    return
+  }
   img.classList.add('is-broken')
 }
 
@@ -157,9 +184,14 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="cnm-body">
-          <div v-if="!filteredMovements.length" class="cnm-empty">
+          <div v-if="tab !== 'mine' && loading" class="cnm-empty" role="status">{{ t('正在读取后台运镜模板…') }}</div>
+          <div v-else-if="tab !== 'mine' && loadError" class="cnm-empty" role="alert">
+            {{ t('后台运镜模板加载失败') }}：{{ loadError }}
+            <button class="btn small" type="button" @click="loadMovements">{{ t('重试') }}</button>
+          </div>
+          <div v-else-if="!filteredMovements.length" class="cnm-empty">
             <strong>
-              {{ query ? t('没有匹配的运镜') : tab === 'favorites' ? t('还没有收藏运镜') : t('还没有自己的运镜') }}
+              {{ query ? t('没有匹配的运镜') : tab === 'favorites' ? t('还没有收藏运镜') : tab === 'plaza' ? t('后台还没有启用的运镜模板') : t('还没有自己的运镜') }}
             </strong>
             <span v-if="tab === 'favorites'">{{ t('把鼠标移到运镜卡片上，点右上角星标即可收藏。') }}</span>
             <span v-else-if="tab === 'mine'">{{ t('当前版本先使用运镜广场和收藏，后续可在这里保存自定义运镜。') }}</span>

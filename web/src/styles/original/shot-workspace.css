@@ -292,3 +292,4 @@
     left: -10px;
   }
 }
+.sv-more > .sv-video-archive { max-height: min(45vh, 340px); overflow-y: auto; }

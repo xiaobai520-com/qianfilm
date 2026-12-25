@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/model"
@@ -29,9 +27,6 @@ const (
 	//	IMAGE_PARALLELISM=6 / VIDEO_PARALLELISM=4
 	// 填 0 或不填 = 不限。
 	//
-	// 上游能否承受由网关决定：实测 api.yuanjet.com + doubao-seedream-5.0-pro
-	// 并发 8 张零 429。真撞上限流也不用怕 —— runParallelBatch 里对 429/5xx
-	// 有退避重试，重试期间占着槽位，等于自动把并发降下来。
 	unlimitedParallelism = 0
 )
 
@@ -120,31 +115,6 @@ func batchUnit(kind string) string {
 	return "张"
 }
 
-// reHTTPStatus 从 provider 的错误文案里取回上游 HTTP 状态码。
-//
-// provider 把所有非 2xx 都统一包成 502（providerStatusError），真实状态码
-// 只留在文案里「（HTTP 429，服务商：…）」这段。不发请求就没法区分
-// 「限流可重试」和「参数错了重试也没用」，所以这里把状态码抠出来。
-var reHTTPStatus = regexp.MustCompile(`HTTP (\d{3})`)
-
-// retryableBatchErr 这个错误值得退避重试吗。
-//
-// 只认限流和上游 5xx：参数错误（400/422）、内容审核、余额不足重试多少次都一样，
-// 反而把失败拖成几分钟、用户以为卡死。
-func retryableBatchErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	if m := reHTTPStatus.FindStringSubmatch(msg); m != nil {
-		code, _ := strconv.Atoi(m[1])
-		return code == 429 || code >= 500
-	}
-	return strings.Contains(msg, "请求过于频繁") ||
-		strings.Contains(msg, "模型服务繁忙") ||
-		strings.Contains(msg, "服务商网关超时")
-}
-
 // setTargetRemote 把服务商任务快照写进本项 target。
 func setTargetRemote(input map[string]any, index int, remote map[string]any) {
 	targets, _ := input["targets"].([]any)
@@ -160,7 +130,7 @@ func setTargetRemote(input map[string]any, index int, remote map[string]any) {
 	input["targets"] = targets
 }
 
-// setTargetDone 标记本项已经出好并写回项目：重试整个批次时跳过它，不重复烧钱。
+// setTargetDone 标记本项已经生成并写回项目。
 func setTargetDone(input map[string]any, index int, done bool) {
 	targets, _ := input["targets"].([]any)
 	if index < 0 || index >= len(targets) {
@@ -238,7 +208,7 @@ func (w *Worker) runParallelBatch(ctx context.Context, job *model.Job, input map
 	errs := make([]error, total)
 	baseDone := 0
 	for i := 0; i < total; i++ {
-		// 重试场景：上次已经出好并写回的段别再花钱重跑一遍。
+		// 已写回的项只计入进度，不再次提交。
 		if t, ok := targets[i].(map[string]any); ok {
 			if d, _ := t["done"].(bool); d {
 				baseDone++
@@ -301,24 +271,6 @@ func (w *Worker) runParallelBatch(ctx context.Context, job *model.Job, input map
 			// 每项一份独立快照：provider 侧可能改写项目（画布连线参考等），
 			// 并发共用一个 map 会直接 data race。
 			res, err := w.executeWithTrace(execCtx, job, cloneMap(project), subs[i], i)
-			// 限流 / 上游 5xx 自动退避重试。
-			//
-			// 图片是同步请求，几张一起发很容易撞 429；视频提交阶段同样会被限流。
-			// 一张 429 就让整批复用不了太亏 —— 等几秒再发通常就过了。
-			// 重试期间仍占着并发槽位，等于临时把并发降下来，正合适。
-			for attempt := 1; attempt <= 2 && err != nil && retryableBatchErr(err) && ctx.Err() == nil; attempt++ {
-				wait := time.Duration(attempt) * 3 * time.Second
-				log.Printf("worker: job %s 第 %d %s遇限流/网关错误，%s 后重试：%v",
-					job.ID, i+1, unit, wait, err)
-				select {
-				case <-time.After(wait):
-				case <-ctx.Done():
-				}
-				if ctx.Err() != nil {
-					break
-				}
-				res, err = w.executeWithTrace(execCtx, job, cloneMap(project), subs[i], i)
-			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -402,6 +354,20 @@ func (w *Worker) runParallelBatch(ctx context.Context, job *model.Job, input map
 		}
 		msg = fmt.Sprintf("%s，%d %s失败：%s", msg, total-applied, unit, m)
 	}
-	_ = w.store.SetJobTerminal(job.ID, "failed", applied*100/total, msg)
+	_ = w.store.setJobTerminal(job.ID, "failed", applied*100/total, msg, batchGenerationFailureCode(errs))
 	log.Printf("worker: job %s 批次并发部分失败: %s", job.ID, msg)
+}
+
+// The first failed target can lack a classified reason. Keep confirmed causes
+// from later targets, without presenting one as the cause of a mixed batch.
+func batchGenerationFailureCode(errs []error) string {
+	var codes []string
+	seen := map[string]bool{}
+	for _, err := range errs {
+		if code := provider.GenerationFailureCode(err); code != "" && !seen[code] {
+			codes = append(codes, code)
+			seen[code] = true
+		}
+	}
+	return strings.Join(codes, ",")
 }

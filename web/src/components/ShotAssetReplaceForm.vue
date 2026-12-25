@@ -1,13 +1,77 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, Image as ImageIcon } from 'lucide-vue-next'
 import type { Asset } from '@/types'
-import type { ShotAssetReplacement, ShotAssetUsage } from '@/api/workspace'
+import { fetchShotPrompts, type PromptTextReplacement, type ShotAssetReplacement, type ShotAssetUsage } from '@/api/workspace'
+import { previewPromptMatches, type SearchablePrompt } from '@/utils/promptMatchPreview'
 import { mediaUrl } from '@/utils/media'
 import { t } from '@/i18n'
 
-const props = defineProps<{ assets: Asset[]; usage: ShotAssetUsage }>()
-const emit = defineEmits<{ submit: [replacement: ShotAssetReplacement]; cancel: [] }>()
+const props = defineProps<{
+  assets: Asset[]
+  usage: ShotAssetUsage
+  projectId: string
+  episodeId: string
+  episodes: { id: string; title: string; hasShots: boolean }[]
+}>()
+const emit = defineEmits<{ submit: [replacement: ShotAssetReplacement | PromptTextReplacement]; cancel: [] }>()
+const mode = ref<'asset' | 'prompt'>('asset')
+const find = ref('')
+const replace = ref('')
+const promptScope = ref<PromptTextReplacement['scope']>('episode')
+const needsPreview = computed(() => mode.value === 'prompt' && !!find.value.trim())
+const previewPrompts = shallowRef<SearchablePrompt[]>([])
+const previewLoading = ref(false)
+const previewError = ref('')
+const previewRetry = ref(0)
+const previewLimit = ref(50)
+const cachedPrompts = new Map<string, SearchablePrompt[]>()
+const matchPreview = computed(() => previewPromptMatches(previewPrompts.value, find.value, previewLimit.value))
+const canReplacePrompt = computed(() => matchPreview.value.matches > 0 && !previewLoading.value && !previewError.value && find.value !== replace.value)
+
+watch([find, promptScope], () => { previewLimit.value = 50 })
+watch([needsPreview, promptScope, previewRetry], async ([enabled, scope], _, onCleanup) => {
+  previewPrompts.value = []
+  previewError.value = ''
+  previewLoading.value = enabled
+  if (!enabled) return
+
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  const prompts: SearchablePrompt[] = []
+  try {
+    for (const [index, item] of props.episodes.entries()) {
+      if (!item.hasShots || (scope === 'episode' && item.id !== props.episodeId)) continue
+      let saved = cachedPrompts.get(item.id)
+      if (!saved) {
+        const result = await fetchShotPrompts(props.projectId, item.id, request.signal)
+        if (request.signal.aborted) return
+        const episodeIndex = t('第 {0} 集', index + 1)
+        const episode = item.title && item.title !== episodeIndex ? `${episodeIndex} · ${item.title}` : episodeIndex
+        saved = [
+          ...result.segments.map((segment, segmentIndex) => ({
+            key: `${item.id}:segment:${segment.id}`, episode,
+            location: segment.label || t('分段 {0}', segmentIndex + 1), text: segment.prompt,
+          })),
+          ...result.shots.filter((shot) => shot.scope === 'shot').map((shot) => ({
+            key: `${item.id}:shot:${shot.id}`, episode, location: t('镜头 {0}', shot.index), text: shot.prompt,
+          })),
+        ]
+        cachedPrompts.set(item.id, saved)
+      }
+      prompts.push(...saved)
+    }
+    previewPrompts.value = prompts
+  } catch (error) {
+    if (!request.signal.aborted) previewError.value = error instanceof Error ? error.message : t('完整提示词读取失败')
+  } finally {
+    if (!request.signal.aborted) previewLoading.value = false
+  }
+})
+
+function submitPrompt() {
+  if (canReplacePrompt.value) emit('submit', { find: find.value, replace: replace.value, scope: promptScope.value })
+}
 
 const kinds = [
   { id: 'character', label: '角色' },
@@ -60,7 +124,49 @@ function submit() {
 </script>
 
 <template>
-  <form v-if="availableKinds.length" class="sar-form" @submit.prevent="submit">
+  <div class="sar-kinds sar-mode" role="group" :aria-label="t('替换类型')">
+    <button class="btn small" type="button" :aria-pressed="mode === 'asset'" @click="mode = 'asset'">{{ t('资产替换') }}</button>
+    <button class="btn small" type="button" :aria-pressed="mode === 'prompt'" @click="mode = 'prompt'">{{ t('提示词替换') }}</button>
+  </div>
+  <form v-if="mode === 'prompt'" class="sar-form" @submit.prevent="submitPrompt">
+    <label class="sar-asset">{{ t('查找原文') }}<textarea v-model="find" rows="3" maxlength="5000" /></label>
+    <label class="sar-asset">{{ t('替换为') }}<textarea v-model="replace" rows="3" maxlength="5000" :placeholder="t('留空可删除匹配文字')" /></label>
+    <label v-if="episodes.length > 1" class="sar-asset">
+      {{ t('替换范围') }}
+      <select v-model="promptScope">
+        <option value="episode">{{ t('当前分集') }}</option>
+        <option value="project">{{ t('整部剧（所有分集）') }}</option>
+      </select>
+    </label>
+    <section v-if="needsPreview" class="sar-preview" :aria-label="t('原文匹配位置')">
+      <p v-if="previewLoading" class="sar-note" role="status">{{ t('正在读取所选范围的提示词…') }}</p>
+      <div v-else-if="previewError" class="sar-scope-header" role="alert">
+        <span>{{ previewError }}</span>
+        <button class="btn small" type="button" @click="previewRetry++">{{ t('重试') }}</button>
+      </div>
+      <template v-else>
+        <p class="sar-match-count" role="status">{{ matchPreview.matches
+          ? t('找到 {0} 处匹配，涉及 {1} 条提示词', matchPreview.matches, matchPreview.matchedPrompts)
+          : t('在所选范围内没有匹配的原文') }}</p>
+        <ol v-if="matchPreview.rows.length" class="sar-match-list">
+          <li v-for="row in matchPreview.rows" :key="`${row.key}:${row.offset}`">
+            <strong>{{ row.episode }} · {{ row.location }}</strong>
+            <span>{{ t('第 {0} 行，第 {1} 列', row.line, row.column) }}</span>
+            <p>{{ row.before }}<mark>{{ row.match }}</mark>{{ row.after }}</p>
+          </li>
+        </ol>
+        <button v-if="matchPreview.rows.length < matchPreview.matches" class="btn small" type="button" @click="previewLimit += 50">
+          {{ t('显示更多（已显示 {0} / {1}）', matchPreview.rows.length, matchPreview.matches) }}
+        </button>
+      </template>
+    </section>
+    <p class="sar-note">{{ t('按原文逐字匹配，替换范围内每处相同文字。已生成的视频可继续播放。') }}</p>
+    <div class="dialog-footer sar-footer">
+      <button class="btn" type="button" @click="emit('cancel')">{{ t('取消') }}</button>
+      <button class="btn primary" type="submit" :disabled="!canReplacePrompt">{{ t('全部替换') }}</button>
+    </div>
+  </form>
+  <form v-else-if="availableKinds.length" class="sar-form" @submit.prevent="submit">
     <div class="sar-kinds" role="group" :aria-label="t('资产类型')">
       <button v-for="item in availableKinds" :key="item.id" class="btn small" type="button"
         :aria-pressed="kind === item.id" @click="changeKind(item.id)">
@@ -126,11 +232,20 @@ function submit() {
 
 <style scoped>
 .sar-form { display: grid; gap: 14px; }
+.sar-preview { min-width: 0; }
+.sar-match-count { margin: 0; color: #e0e7f1; font-size: 13px; }
+.sar-match-list { display: grid; gap: 6px; max-height: min(26dvh, 200px); overflow: auto; margin: 8px 0; padding: 0; list-style: none; }
+.sar-match-list li { padding: 6px 8px; border: 1px solid #3b465a; border-radius: 7px; font-size: 12px; color: #c7d5e8; overflow-wrap: anywhere; }
+.sar-match-list strong { margin-right: 8px; color: #e0e7f1; }
+.sar-match-list p { margin: 3px 0 0; white-space: pre-wrap; }
+.sar-match-list mark { border-radius: 2px; background: #f6cf63; color: #201405; }
 .sar-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.sar-mode { margin-bottom: 14px; }
 .sar-kinds [aria-pressed='true'] { border-color: #597aa7; background: #23364e; color: #e5efff; }
 .sar-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; }
 .sar-asset { display: grid; min-width: 0; gap: 7px; color: #e0e7f1; font-size: 13px; }
-.sar-asset select { width: 100%; min-width: 0; min-height: 38px; padding: 6px 8px; border: 1px solid #465369; border-radius: 7px; background: #171d27; color: inherit; font: inherit; }
+.sar-asset select, .sar-asset textarea { width: 100%; min-width: 0; min-height: 38px; padding: 6px 8px; border: 1px solid #465369; border-radius: 7px; background: #171d27; color: inherit; font: inherit; }
+.sar-asset textarea { resize: vertical; }
 .sar-image { display: grid; place-items: center; height: 66px; overflow: hidden; border: 1px solid #333c4c; border-radius: 7px; color: #8495ae; background: #141a23; }
 .sar-image img { width: 100%; height: 66px; object-fit: contain; }
 .sar-arrow { color: #8395ac; }

@@ -1,13 +1,27 @@
 import type { PosePresetId } from "../schema/poseSchema";
+import type { DirectorObject } from "../schema/directorProject";
 
 export interface PosePresetDefinition {
   id: PosePresetId;
   label: string;
   controls: Record<string, number>;
+  motionOnly?: boolean;
+}
+
+export function posesForCharacter(character: Pick<DirectorObject, 'characterRig' | 'characterLook'> | undefined) {
+  return character?.characterRig?.rigType === 'ue4-mannequin' && !character.characterLook
+    ? MANNEQUIN_POSE_PRESETS
+    : MANNEQUIN_POSE_PRESETS.filter((preset) => !preset.motionOnly);
 }
 
 export const MANNEQUIN_POSE_PRESETS: PosePresetDefinition[] = [
   { id: "stand", label: "站立", controls: {} },
+  { id: "talk", label: "说话", controls: {}, motionOnly: true },
+  { id: "eat", label: "进食", controls: {}, motionOnly: true },
+  { id: "lie", label: "躺卧", controls: {}, motionOnly: true },
+  { id: "hold", label: "持物", controls: {}, motionOnly: true },
+  { id: "point", label: "指向", controls: {}, motionOnly: true },
+  { id: "sword", label: "持剑待机", controls: {}, motionOnly: true },
   {
     id: "t-pose",
     label: "T型",

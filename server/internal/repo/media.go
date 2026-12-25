@@ -61,15 +61,32 @@ func OwnsMedia(db *gorm.DB, ownerID, ref string) (bool, error) {
 	if result.Error != nil {
 		return false, result.Error
 	}
-	if result.RowsAffected > 0 {
-		return owner.UserID == ownerID, nil
+	if result.RowsAffected > 0 && owner.UserID == ownerID {
+		return true, nil
+	}
+	var grants int64
+	if err := db.Model(&model.CanvasMediaGrant{}).Where("user_id = ? AND name = ?", ownerID, filepath.Base(key)).Count(&grants).Error; err != nil {
+		return false, err
+	}
+	if grants > 0 || result.RowsAffected > 0 {
+		return grants > 0, nil
 	}
 	var found bool
-	err := db.Raw(`SELECT EXISTS (SELECT 1 FROM jobs JOIN job_traces ON job_traces.job_id=jobs.id
+	err := db.Raw(`SELECT EXISTS (SELECT 1 FROM jobs JOIN job_traces ON CAST(job_traces.job_id AS BINARY)=CAST(jobs.id AS BINARY)
 		WHERE jobs.owner_id=? AND job_traces.type='execution' AND job_traces.error=''
 		AND JSON_SEARCH(IF(JSON_VALID(job_traces.response),job_traces.response,'{}'), 'one', ?, NULL,
 		'$.url', '$.image', '$.video', '$.audio', '$.lastFrame', '$.subtitle', '$.shots[*].image', '$.shots[*].video',
 		'$.shots[*].lastFrame', '$.shots[*].url', '$.previewUrl', '$.sample.url') IS NOT NULL)`, ownerID, "%"+key).Scan(&found).Error
+	if err != nil || found || !strings.HasSuffix(key, ".mp4") {
+		return found, err
+	}
+	// Old delivery exports may have neither a ledger row nor execution traces.
+	// Only consult saved episode exports, never arbitrary project references.
+	// A ledger row for another owner above is authoritative, and an ambiguous
+	// legacy export shared between owners cannot establish ownership.
+	err = db.Raw(`SELECT COALESCE(MIN(owner_id) = ? AND MAX(owner_id) = ?, FALSE)
+		FROM projects WHERE JSON_SEARCH(IF(JSON_VALID(data),data,'{}'), 'one', ?, NULL,
+		'$.episodes[*].export.video', '$.episodes[*].export.url') IS NOT NULL`, ownerID, ownerID, "%"+key).Scan(&found).Error
 	return found, err
 }
 
@@ -93,10 +110,10 @@ func RequireMedia(db *gorm.DB, ownerID, ref string) error {
 	return nil
 }
 
-// Published gallery media, displayed project asset images and user avatars are
-// explicit read grants. A publication record is itself the access decision:
-// old works may predate media_ownership, so requiring an extra ownership row
-// would make their covers and videos disappear from the gallery.
+// Published gallery media, the publish-time asset snapshot of a work, banners
+// and user avatars are explicit read grants. A publication record is itself
+// the access decision: old works may predate media_ownership, so requiring an
+// extra ownership row would make their covers and videos disappear.
 func PublicMedia(db *gorm.DB, ref string) (bool, error) {
 	key := MediaKey(ref)
 	if key == "" {
@@ -119,15 +136,25 @@ func PublicMedia(db *gorm.DB, ref string) (bool, error) {
 	if count > 0 {
 		return true, nil
 	}
+	if err := db.Model(&model.CanvasTemplate{}).Where("enabled = ? AND (image IN ? OR cover IN ?)", true, refs, refs).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
 	if err := db.Model(&model.User{}).Where("avatar IN ?", refs).Count(&count).Error; err != nil {
 		return false, err
 	}
 	if count > 0 {
 		return true, nil
 	}
-	if err := db.Table("projects p").
-		Where("EXISTS (SELECT 1 FROM gallery_works w WHERE w.project_id=p.id AND w.owner_id=p.owner_id AND w.visibility='public')").
-		Where("JSON_SEARCH(IF(JSON_VALID(p.data),p.data,'{}'), 'one', ?, NULL, '$.assets[*].image') IS NOT NULL", "%"+key).
+	// Asset images are public only when they belong to a work's publish-time
+	// asset snapshot. Deriving this from the whole project would expose every
+	// asset image as soon as any one episode is published.
+	if err := db.Model(&model.GalleryWork{}).
+		Where("visibility = ?", "public").
+		Where("JSON_VALID(assets) AND JSON_SEARCH(assets, 'one', ?, NULL, '$.image') IS NOT NULL", "%"+key).
 		Count(&count).Error; err != nil {
 		return false, err
 	}

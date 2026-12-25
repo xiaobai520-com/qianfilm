@@ -16,7 +16,7 @@
  * 参数是结果下方的一行小字，点开才编辑。
  */
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { GraphNode, NodeProps } from '@vue-flow/core'
 import NodeShell from './NodeShell.vue'
 import type { FlowNodeData } from '@/canvas2/adapter'
@@ -27,15 +27,17 @@ import { t } from '@/i18n'
 import {
   capResolutions,
   generationCatalog,
-  imageModel,
+  canvasImageModel as imageModel,
   textMaxTokens,
-  textModel,
+  canvasTextModel as textModel,
   videoCatalog,
   canvasVideoModel as videoModel,
   videoModels,
   canvasVideoResolution as videoResolution,
-  imageModels,
+  canvasImageModels as imageModels,
   textModels,
+  modelLabel,
+  type ModelKind,
 } from '@/config/studio'
 import {
   videoRate,
@@ -43,6 +45,7 @@ import {
   estimateTextCredits,
   estimateCallCredits,
   resolveVideoResolution,
+  videoDurationBounds,
   videoResolutions,
 } from '@/utils/shot-core'
 
@@ -143,6 +146,11 @@ const modelOptions = computed<string[]>(() => {
   return out
 })
 
+/** 下拉文案：有别名显示别名，value 仍是原模型 ID。 */
+function optionLabel(id: string) {
+  return modelKind.value ? modelLabel(modelKind.value as ModelKind, id) : id
+}
+
 /**
  * 视频这一格实际会用的模型。
  *
@@ -154,6 +162,24 @@ const effectiveVideoModel = computed(() => String(biz.value.model || videoModel.
 
 const resolutionOptions = computed<string[]>(() =>
   props.data.kind === 'video' ? capResolutions(videoResolutions(effectiveVideoModel.value)) : [],
+)
+
+/** 时长区间按模型能力算：HappyWan 后台配置 45 秒时这里不能再写死 30。 */
+const durationBounds = computed(() => {
+  const bounds = videoDurationBounds(effectiveVideoModel.value)
+  return { min: Math.max(1, bounds.min), max: Math.max(1, bounds.max) }
+})
+
+watch(
+  () => [effectiveVideoModel.value, durationBounds.value.min, durationBounds.value.max].join('|'),
+  () => {
+    if (props.data.kind !== 'video') return
+    const current = Number(biz.value.duration || 0)
+    if (!Number.isFinite(current) || current <= 0) return
+    const next = Math.min(durationBounds.value.max, Math.max(durationBounds.value.min, current))
+    if (next !== current) biz.value.duration = next
+  },
+  { immediate: true },
 )
 
 /** 换模型后把已存清晰度收敛回合法档，否则 select 会留一个空选项。 */
@@ -204,10 +230,7 @@ const callCost = computed(() => {
   if (kind !== 'image' && kind !== 'imageEdit' && kind !== 'cover' && kind !== 'storyboard') return null
   const m = String(biz.value.model || '') || imageModel.value
   if (!m) return null
-  const rate =
-    generationRate(generationCatalog.value, 'image', m, 'canvas') ||
-    generationCatalog.value.find((r) => r.kind === 'image') ||
-    null
+  const rate = generationRate(generationCatalog.value, 'image', m, 'canvas')
   const total = estimateCallCredits(rate, 0)
   if (!total) return null
   return { total }
@@ -272,11 +295,11 @@ const editing = ref(false)
         </div>
       </template>
 
-      <!-- 合成 -->
-      <template v-else-if="data.kind === 'merge'">
+	  <!-- 多轨时间线 -->
+	  <template v-else-if="data.kind === 'timeline'">
         <div class="cn-media" :class="{ 'is-empty': !videoSrc }">
           <video v-if="videoSrc" :src="videoSrc" controls playsinline preload="metadata" @pointerdown.stop />
-          <span v-else class="cn-placeholder">{{ t('把视频节点接到左边，点「运行」按连线顺序拼成一条成片') }}</span>
+          <span v-else class="cn-placeholder">{{ t('把视频节点接到左边，点「运行」打开多轨时间线') }}</span>
         </div>
       </template>
 
@@ -288,7 +311,7 @@ const editing = ref(false)
       </template>
 
       <!-- 参数区：默认收起，点「参数」展开 -->
-      <div v-if="!readonly && data.kind !== 'merge'" class="cn-params">
+      <div v-if="!readonly && data.kind !== 'timeline'" class="cn-params">
         <button type="button" class="cn-params-toggle nodrag" @pointerdown.stop @click.stop="editing = !editing">
           {{ editing ? t('收起参数') : t('参数') }}
         </button>
@@ -305,7 +328,13 @@ const editing = ref(false)
 
         <div v-if="data.kind === 'video'" class="cn-row">
           <label>{{ t('时长') }}</label>
-          <input v-model.number="duration" class="cn-input" type="number" min="1" max="30" />
+          <input
+            v-model.number="duration"
+            class="cn-input"
+            type="number"
+            :min="durationBounds.min"
+            :max="durationBounds.max"
+          />
           <span class="cn-unit">{{ t('秒') }}</span>
         </div>
 
@@ -320,7 +349,7 @@ const editing = ref(false)
           <label>{{ t('模型') }}</label>
           <select v-model="model" class="cn-input" :title="t('留空用站点默认模型')" @change="convergeResolution">
             <option value="">{{ t('默认模型') }}</option>
-            <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
+            <option v-for="m in modelOptions" :key="m" :value="m">{{ optionLabel(m) }}</option>
           </select>
         </div>
 

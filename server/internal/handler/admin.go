@@ -94,10 +94,15 @@ func gatewayModels(cfg *provider.Config) []string {
 		return nil
 	}
 	var ids []string
-	for _, model := range gatewayUpstreamModels(cfg.TextBase, cfg.TextKey) {
+	base, key := cfg.TextEndpoint()
+	for _, model := range gatewayUpstreamModels(base, key) {
 		ids = append(ids, model.ID)
 	}
 	return ids
+}
+
+func isBeatAPITextGateway(base string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimRight(base, "/"), "/models"), provider.BeatAPITextBase)
 }
 
 // clearGatewayModelsCache 在后台保存/拉取模型后清空网关清单缓存。
@@ -131,7 +136,13 @@ func gatewayUpstreamModels(base, key string) []provider.UpstreamModel {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	models, err := provider.FetchUpstreamModels(ctx, provider.HTTPClient, base, key)
+	var models []provider.UpstreamModel
+	var err error
+	if isBeatAPITextGateway(base) {
+		models, err = provider.FetchBeatAPICatalog(ctx, provider.HTTPClient, key, "text")
+	} else {
+		models, err = provider.FetchUpstreamModels(ctx, provider.HTTPClient, base, key)
+	}
 	ttlStart := time.Now()
 	if err != nil {
 		models = entry.models
@@ -158,7 +169,10 @@ var imageModelPrefixes = []string{
 }
 
 var videoModelPrefixes = []string{
-	"cdance", "seedance", "kling", "hailuo", "minimax-h3", "veo", "runway", "sora", "wan-", "vidu",
+	"cdance", "seedance", "kling", "hailuo", "minimax-h3", "veo", "runway", "sora", "wan", "vidu",
+	// Yuanjet 网关上的 HappyWan / Muse Video：上游 /models 只给 openai
+	// endpoint，不给 type/capabilities，必须在这里明确归到视频。
+	"happywan", "muse-video", "magi-2",
 	// 方舟原生 ID 是 doubao-seedance-* 开头，**不以 seedance 开头**，
 	// 上面那条前缀匹配对它无效。漏了这一项，这三个模型会被归进「文本」
 	// 下拉（走到 default 分支 addText），用户在画布视频节点根本选不到。
@@ -166,7 +180,9 @@ var videoModelPrefixes = []string{
 }
 
 var speechModelPrefixes = []string{
-	"minimax-speech", "speech", "tts", "cosyvoice", "fish-speech",
+	"doubao-seed-audio-1-5",
+	"minimax-speech", "speech", "tts", "cosyvoice", "fish-speech", "fish-audio",
+	"qwen-tts", "qwen2.5-tts", "qwen3-tts", "qwen3.5-tts", "gpt-4o-mini-tts", "doubao-tts", "doubao-seed-tts", "seed-tts",
 }
 
 func hasAnyPrefix(id string, prefixes []string) bool {
@@ -188,6 +204,15 @@ func ModelCandidates(cfg *provider.Config) (text, image []string) {
 }
 
 func configuredModelIDs(cfg *provider.Config, kind string) []string {
+	if kind == "text" && cfg.TextProvider == provider.BeatAPIProvider {
+		models := slices.Clone(gatewayModels(cfg))
+		for _, id := range append([]string{cfg.TextModel}, cfg.TextModels...) {
+			if id != "" && cfg.ModelPlatformFor(kind, id) != provider.BeatAPIProvider && !slices.Contains(models, id) {
+				models = append(models, id)
+			}
+		}
+		return models
+	}
 	if kind == "video" {
 		if len(cfg.VideoModels) > 0 {
 			return cfg.VideoModels
@@ -690,6 +715,7 @@ func (h *AdminHandler) JobsList(c *gin.Context) {
 		UserID       string `json:"userId"`
 		Username     string `json:"username"`
 		ProjectTitle string `json:"projectTitle"`
+		AudioTask    bool   `json:"audioTask"`
 	}
 	rows := []adminJobRow{}
 	// 注意两点：
@@ -698,17 +724,45 @@ func (h *AdminHandler) JobsList(c *gin.Context) {
 	//     projectTitle 全是 null。这里统一用 COALESCE 兜成字符串。
 	//  2) 不要绕 ownership 表：本项目的归属直接落在 jobs.owner_id /
 	//     projects.owner_id 上，ownership 表实际是空的，联它必然全 null。
-	h.db.Raw(`SELECT j.id, j.run_id, j.kind, j.status, j.progress, COALESCE(j.error,'') error,
+	const audioTask = `(j.kind IN ('speech', 'voice-design') OR (j.kind IN ('batch', 'canvas-node') AND
+		JSON_SEARCH(IF(JSON_VALID(j.input), j.input, '{}'), 'one', 'speech', NULL, '$.targets[*].kind') IS NOT NULL))`
+	const projectTitle = `COALESCE(NULLIF(p.title,''), NULLIF(a.name,''),
+		SUBSTRING(JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(p.data), p.data, '{}'), '$.title')),1,80), '')`
+	from := h.db.WithContext(c.Request.Context()).Table("jobs j").
+		Joins("LEFT JOIN users u ON u.id=j.owner_id").
+		Joins("LEFT JOIN projects p ON p.id=j.project_id").
+		Joins("LEFT JOIN library a ON a.id=j.project_id AND a.owner_id=j.owner_id")
+	if c.Query("category") == "audio" {
+		from = from.Where(audioTask)
+	}
+	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword) + "%"
+		from = from.Where(`(j.id LIKE ? ESCAPE '!' OR u.username LIKE ? ESCAPE '!' OR `+projectTitle+` LIKE ? ESCAPE '!' OR j.kind LIKE ? ESCAPE '!')`, pattern, pattern, pattern, pattern)
+	}
+	page := 0
+	limit, offset := 100, 0
+	var total int64
+	if c.Query("page") != "" {
+		var err error
+		page, err = strconv.Atoi(c.Query("page"))
+		if err != nil || page < 1 || page > 1000000 {
+			apperr.Fail(c, apperr.New("无效的任务页码"))
+			return
+		}
+		if err := from.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+			apperr.Fail(c, apperr.WithStatus(500, "读取生成任务数量失败"))
+			return
+		}
+		limit = 20
+		offset = (page - 1) * limit
+	}
+	if err := from.Select(`j.id, COALESCE(j.run_id,'') run_id, j.kind, j.status, j.progress, COALESCE(j.error,'') error,
 		j.created_at, j.updated_at,
 		COALESCE(j.owner_id,'') user_id, COALESCE(u.username,'') username,
-		COALESCE(NULLIF(p.title,''),
-			SUBSTRING(JSON_UNQUOTE(JSON_EXTRACT(p.data,'$.title')),1,80), '') project_title
-		FROM jobs j
-		LEFT JOIN users u ON u.id=j.owner_id
-		LEFT JOIN projects p ON p.id=j.project_id
-		ORDER BY j.created_at DESC LIMIT 100`).Scan(&rows)
-	if rows == nil {
-		rows = []adminJobRow{}
+		` + projectTitle + ` project_title, ` + audioTask + ` audio_task`).
+		Order("j.created_at DESC, j.id DESC").Limit(limit).Offset(offset).Scan(&rows).Error; err != nil {
+		apperr.Fail(c, apperr.WithStatus(500, "读取生成任务失败"))
+		return
 	}
 	if h.jobs != nil {
 		for i := range rows {
@@ -720,6 +774,10 @@ func (h *AdminHandler) JobsList(c *gin.Context) {
 				row.UpdatedAt = job.UpdatedAt.Format(time.RFC3339Nano)
 			}
 		}
+	}
+	if page != 0 {
+		c.JSON(http.StatusOK, gin.H{"items": rows, "total": total})
+		return
 	}
 	c.JSON(http.StatusOK, rows)
 }

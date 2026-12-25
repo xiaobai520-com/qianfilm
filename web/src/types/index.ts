@@ -137,6 +137,7 @@ export interface SpeechPreview {
   model: string
   voiceId?: string
   speed?: number
+  pitch?: number
 }
 
 /**
@@ -240,7 +241,17 @@ export interface ShotTiming {
   model?: string
 }
 
+export interface ImageAnnotations {
+  source: string
+  points: Array<{
+    id: string; x: number; y: number; name: string
+    tail?: { x: number; y: number }
+    marker?: 'dot' | 'up' | 'right' | 'down' | 'left'
+  }>
+}
+
 export interface Asset {
+  imageAnnotations?: ImageAnnotations
   id: string
   kind: AssetKind
   name: string
@@ -304,6 +315,8 @@ export interface Asset {
   voiceHistory?: VoiceHistoryEntry[]
   /** 「生成角色试听」的产物，profiles 弹窗里直接给 audio 播放 */
   speechPreview?: SpeechPreview | null
+  seedAudioVoice?: string
+  seedAudioPreview?: (SpeechPreview & { design?: string }) | null
 }
 
 /** 单条音色历史快照，对应后端 domain.VoiceHistoryEntry。 */
@@ -414,6 +427,7 @@ export interface Episode {
   shots: Shot[]
   /** 分段起点划分，每个元素是一段里连续镜头的 id 列表；缺省则一镜一段 */
   videoSegments?: string[][]
+  previousSegmentVideos?: Array<{ url: string; segment: number; archivedAt: string }>
   lastAssetReplacement?: {
     revision: number
     fromAssetId: string
@@ -447,8 +461,8 @@ export type CanvasNodeKind =
   | 'storyboard'
   /** 整集封面图（2026-11-18 起替代原「分镜图」的用途） */
   | 'cover'
-  /** 合成节点：把多个上游视频按顺序拼成一条成片 */
-  | 'merge'
+  /** 多轨时间线节点：把多个上游视频按轨道顺序剪辑并导出成片 */
+  | 'timeline'
   | 'script'
   | 'shot-breakdown'
   | 'clip'
@@ -539,10 +553,15 @@ export interface Project {
   inputMode: InputMode
   style: string
   /** 阶段 2 场景设定图的机位宫格数；旧项目缺省按 9 处理 */
-  sceneGridCount?: 6 | 9 | 12
+  sceneGridCount?: 1 | 6 | 9 | 12
+  characterTemplateId?: string
+  characterTemplateName?: string
+  sceneImageTemplateId?: string
+  sceneImageTemplateName?: string
   creationMode: CreationMode
   textModel?: string
   imageModel?: string
+  videoModel?: string
   language: string
   ratio: string
   duration: number

@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"math"
 	"net/http"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -48,6 +48,28 @@ func (h *ShotHandler) cfg() *provider.Config {
 		return nil
 	}
 	return h.rt.Get()
+}
+
+// shotDurationLimit 返回镜头计划时长的上限。
+//
+// 镜头时长是分镜计划值，不等于一次视频请求的时长；但 HappyWan 单次可生成
+// 45 秒，旧版写死 30 会把合法的 31–45 秒镜头拦在编辑/新建阶段。这里按当前
+// 模型能力取上限，并至少保留 30 秒，避免比旧版更严。
+func (h *ShotHandler) shotDurationLimit(shot *domain.Shot) int {
+	limit := 30
+	cfg := h.cfg()
+	if cfg == nil {
+		return limit
+	}
+	generation := map[string]any(nil)
+	if shot != nil {
+		generation = shot.Generation
+	}
+	model, _ := provider.ResolveVideoSelection(generation, cfg)
+	if _, maxSeconds := cfg.VideoModelDurationBounds(model); maxSeconds > limit {
+		limit = maxSeconds
+	}
+	return limit
 }
 
 // ---------- POST /projects/:id/episodes/:eid/shots ----------
@@ -115,7 +137,7 @@ func (h *ShotHandler) Add(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		duration, err := apperr.Integer(orDefaultInt(body.Duration, 5), "镜头时长", 1, 30)
+		duration, err := apperr.Integer(orDefaultInt(body.Duration, 5), "镜头时长", 1, h.shotDurationLimit(nil))
 		if err != nil {
 			return err
 		}
@@ -594,29 +616,11 @@ func (h *ShotHandler) Patch(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		if body.Description != nil {
-			v, err := apperr.Text(*body.Description, "description", 4000, true)
-			if err != nil {
-				return err
-			}
-			s.Description = v
-		}
-		if body.Dialogue != nil {
-			v, err := apperr.Text(*body.Dialogue, "dialogue", 1000, false)
-			if err != nil {
-				return err
-			}
-			s.Dialogue = v
-		}
-		if body.Camera != nil {
-			v, err := apperr.Text(*body.Camera, "camera", 100, true)
-			if err != nil {
-				return err
-			}
-			s.Camera = v
+		if err := applyShotTextFields(s, body.Description, body.Dialogue, body.Camera); err != nil {
+			return err
 		}
 		if body.Duration != nil {
-			v, err := boundedNumber(*body.Duration, "镜头时长", 0.1, 30)
+			v, err := boundedNumber(*body.Duration, "镜头时长", 0.1, float64(h.shotDurationLimit(s)))
 			if err != nil {
 				return err
 			}
@@ -801,6 +805,29 @@ func (h *ShotHandler) Patch(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, p)
+}
+
+func applyShotTextFields(s *domain.Shot, description, dialogue, camera *string) error {
+	for _, field := range []struct {
+		value, target *string
+		name          string
+		max           int
+		required      bool
+	}{
+		{description, &s.Description, "description", 4000, true},
+		{dialogue, &s.Dialogue, "dialogue", 1000, false},
+		{camera, &s.Camera, "camera", 100, true},
+	} {
+		if field.value == nil {
+			continue
+		}
+		text, err := apperr.Text(*field.value, field.name, field.max, field.required)
+		if err != nil {
+			return err
+		}
+		*field.target = text
+	}
+	return nil
 }
 
 func mustMarshal(v any) []byte {
@@ -1018,7 +1045,10 @@ func (h *ShotHandler) Prompts(c *gin.Context) {
 		return
 	}
 
-	cfg := h.cfg()
+	c.JSON(http.StatusOK, buildShotPrompts(project, episode, h.cfg()))
+}
+
+func buildShotPrompts(project, episode map[string]any, cfg *provider.Config) shotPromptsResp {
 	resp := shotPromptsResp{Shots: []shotPromptItem{}, Segments: []segmentPromptItem{}}
 
 	// 段提示词只算一次：同一段里所有镜头共用一条视频、一份提示词。
@@ -1091,101 +1121,7 @@ func (h *ShotHandler) Prompts(c *gin.Context) {
 	for _, id := range orderedSegmentIDs(resp.Shots) {
 		resp.Segments = append(resp.Segments, segPrompt[id])
 	}
-	c.JSON(http.StatusOK, resp)
-}
-
-// StagingPreview 只在内存中替换这一镜的站位，用与分段视频相同的路径预览。
-func (h *ShotHandler) StagingPreview(c *gin.Context) {
-	var raw map[string]json.RawMessage
-	var draft struct {
-		Entries    []domain.StagingEntry `json:"entries"`
-		SceneViews []string              `json:"sceneViews"`
-		SceneCell  *domain.ShotSceneCell `json:"sceneCell"`
-	}
-	if c.ShouldBindJSON(&raw) != nil || json.Unmarshal(mustMarshal(raw), &draft) != nil {
-		apperr.Fail(c, apperr.New("请求格式不正确"))
-		return
-	}
-	p, err := h.repo.GetOwned(c.Param("id"), middleware.UserID(c))
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	episodeID, shotID := c.Param("eid"), c.Param("sid")
-	e, err := episodeOf(p, episodeID)
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	shot, err := shotOf(e, shotID)
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	if draft.Entries != nil {
-		provider.ResizeStagingDomain(shot.Staging, shot.Duration, shot.Duration)
-		stage := &domain.Staging{Entries: draft.Entries}
-		if err := applyStagingPatch(shot, stage, map[string]bool{"entries": true}); err != nil {
-			apperr.Fail(c, err)
-			return
-		}
-		if err := validateStagingAssets(p, shot.Staging); err != nil {
-			apperr.Fail(c, err)
-			return
-		}
-	}
-	if draft.SceneViews != nil {
-		shot.SceneViews = canonicalSceneViews(draft.SceneViews)
-	}
-	var draftCell *domain.ShotSceneCell
-	if _, ok := raw["sceneCell"]; ok {
-		saved := shot.SceneCell
-		shot.SceneCell, err = resolveShotSceneCell(p, shot.SceneCell, draft.SceneCell)
-		if err != nil {
-			apperr.Fail(c, err)
-			return
-		}
-		if shot.SceneCell != saved {
-			draftCell = shot.SceneCell
-		}
-	}
-	var project map[string]any
-	if err := json.Unmarshal(mustMarshal(p), &project); err != nil {
-		apperr.Fail(c, apperr.New("项目数据读取失败"))
-		return
-	}
-	episode := worker.FindEpisodeForPrompt(project, episodeID)
-	segmentID := worker.SegmentIDForShot(episode, shotID)
-	ids := worker.SegmentShotIDs(episode, segmentID)
-	firstID, number := shotID, 1
-	if len(ids) > 0 {
-		firstID = segmentID
-		for i, id := range ids {
-			if id == shotID {
-				number = i + 1
-				break
-			}
-		}
-	}
-	cfg := h.cfg()
-	target, _ := worker.SegmentTargetForPrompt(project, episode, firstID, segmentID, cfg)
-	if target == nil {
-		apperr.Fail(c, apperr.NotFound("镜头不存在"))
-		return
-	}
-	preview, err := provider.VideoPromptForShot(project, target, cfg)
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	if err := provider.PrepareStagingBlockingMaps(c.Request.Context(), h.mediaDir, project, target); err != nil {
-		log.Printf("[staging] 俯视调度图预览生成失败: %v", err)
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"prompt":    provider.VideoPromptSection(preview.Text, number, len(ids)),
-		"reference": preview.References, "draftSceneCell": draftCell,
-		"fusionActive": provider.ShotStagingFusionActive(target),
-	})
+	return resp
 }
 
 // ---------- PATCH /projects/:id/episodes/:eid/segment-prompts ----------
@@ -1200,15 +1136,17 @@ func (h *ShotHandler) StagingPreview(c *gin.Context) {
 //     cloneMap(段首镜)），只写首镜也能生效；但用户随时可能调整分段划分，
 //     把改动留在段内所有镜头上，重新切段时不至于只剩第一镜有。
 //   - 空字符串 = 清除覆盖，恢复自动拼接（前端「还原为自动」用它）。
+type segmentPromptChange struct {
+	ID     string `json:"id"`
+	Prompt string `json:"prompt"`
+}
+
 type segmentPromptsReq struct {
 	Revision int64 `json:"revision"`
 	// PositionsOnly 由站位草图使用：提示词只改了「位置：…」，
 	// 不要再用 syncShotFromPrompt 把整段镜头字段/资产引用重新解析一遍。
-	PositionsOnly bool `json:"positionsOnly"`
-	Segments      []struct {
-		ID     string `json:"id"`
-		Prompt string `json:"prompt"`
-	} `json:"segments"`
+	PositionsOnly bool                  `json:"positionsOnly"`
+	Segments      []segmentPromptChange `json:"segments"`
 }
 
 // promptOverrideMax 与 provider 的 5000 字上限对齐：提示词超过 5000 字，
@@ -1584,54 +1522,133 @@ func (h *ShotHandler) PatchSegmentPrompts(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		// 切段算法必须与生成/预览共用同一条实现（worker.workerSegmentLayout）。
-		// 这里先按落库的 JSON 转成 map 再取段内镜头，而不是自己遍历 VideoSegments ——
-		// 用户没手动切过段时 VideoSegments 是空的、分段由时长自动算出，
-		// 自己遍历会「找不到这个分段」，界面上的保存就永远失败。
-		var em map[string]any
-		if err := json.Unmarshal(mustMarshal(e), &em); err != nil {
-			return apperr.New("分集数据读取失败")
+		return applySegmentPrompts(p, e, body)
+	})
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, p)
+}
+
+func applySegmentPrompts(p *domain.Project, e *domain.Episode, body segmentPromptsReq) error {
+	// 切段算法必须与生成/预览共用同一条实现（worker.workerSegmentLayout）。
+	// 这里先按落库的 JSON 转成 map 再取段内镜头，而不是自己遍历 VideoSegments ——
+	// 用户没手动切过段时 VideoSegments 是空的、分段由时长自动算出，
+	// 自己遍历会「找不到这个分段」，界面上的保存就永远失败。
+	var em map[string]any
+	if err := json.Unmarshal(mustMarshal(e), &em); err != nil {
+		return apperr.New("分集数据读取失败")
+	}
+	for _, seg := range body.Segments {
+		id := strings.TrimSpace(seg.ID)
+		if id == "" {
+			continue
 		}
-		for _, seg := range body.Segments {
-			id := strings.TrimSpace(seg.ID)
-			if id == "" {
+		text, terr := apperr.Text(seg.Prompt, "提示词", promptOverrideMax, false)
+		if terr != nil {
+			return terr
+		}
+		ids := worker.SegmentShotIDs(em, id)
+		if len(ids) == 0 {
+			// 不在任何分段里：这个 id 是镜头 id（单镜生成 scope=shot）。
+			if _, serr := shotOf(e, id); serr != nil {
+				return apperr.New("分段不存在或已变更，请刷新后重试")
+			}
+			ids = []string{id}
+		}
+		for i, sid := range ids {
+			s, serr := shotOf(e, sid)
+			if serr != nil {
 				continue
 			}
-			text, terr := apperr.Text(seg.Prompt, "提示词", promptOverrideMax, false)
-			if terr != nil {
-				return terr
+			if s.Direction == nil {
+				s.Direction = map[string]any{}
 			}
-			ids := worker.SegmentShotIDs(em, id)
-			if len(ids) == 0 {
-				// 不在任何分段里：这个 id 是镜头 id（单镜生成 scope=shot）。
-				if _, serr := shotOf(e, id); serr != nil {
-					return apperr.New("分段不存在或已变更，请刷新后重试")
-				}
-				ids = []string{id}
+			if text == "" {
+				delete(s.Direction, provider.PromptOverrideKey)
+				continue
 			}
-			for i, sid := range ids {
-				s, serr := shotOf(e, sid)
-				if serr != nil {
-					continue
-				}
-				if s.Direction == nil {
-					s.Direction = map[string]any{}
-				}
-				if text == "" {
-					delete(s.Direction, provider.PromptOverrideKey)
-					continue
-				}
-				s.Direction[provider.PromptOverrideKey] = text
-				// 站位草图只改位置行，不重解析镜头字段：否则会把 staging 里的
-				// x/y 坐标冲掉，还可能因为场景资产补进 assetIds 而重排参考图编号。
-				if body.PositionsOnly {
-					continue
-				}
-				// 用户改的是整段提示词，但镜头卡片读的是 shot 字段：时段/灯光、
-				// 景别、画面、台词、出场行都要按子镜头序号回写，否则会出现
-				// 「提示词里台词加了数字，卡片的声音行还是旧稿」。
-				syncShotFromPrompt(p, s, text, i)
+			s.Direction[provider.PromptOverrideKey] = text
+			// 站位草图只改位置行，不重解析镜头字段：否则会把 staging 里的
+			// x/y 坐标冲掉，还可能因为场景资产补进 assetIds 而重排参考图编号。
+			if body.PositionsOnly {
+				continue
 			}
+			// 用户改的是整段提示词，但镜头卡片读的是 shot 字段：时段/灯光、
+			// 景别、画面、台词、出场行都要按子镜头序号回写，否则会出现
+			// 「提示词里台词加了数字，卡片的声音行还是旧稿」。
+			syncShotFromPrompt(p, s, text, i)
+		}
+	}
+	return nil
+}
+
+func (h *ShotHandler) ReplacePromptText(c *gin.Context) {
+	var body struct {
+		Revision  int64  `json:"revision"`
+		EpisodeID string `json:"episodeId"`
+		Find      string `json:"find"`
+		Replace   string `json:"replace"`
+	}
+	if c.ShouldBindJSON(&body) != nil || body.Revision <= 0 || strings.TrimSpace(body.Find) == "" || body.Find == body.Replace ||
+		utf8.RuneCountInString(body.Find) > promptOverrideMax || utf8.RuneCountInString(body.Replace) > promptOverrideMax {
+		apperr.Fail(c, apperr.New("请填写有效的查找文字和替换内容"))
+		return
+	}
+	count, prompts := 0, 0
+	p, err := h.repo.UpdateOwned(c.Param("id"), middleware.UserID(c), body.Revision, func(p *domain.Project) error {
+		if body.EpisodeID != "" {
+			if _, err := episodeOf(p, body.EpisodeID); err != nil {
+				return err
+			}
+		}
+		var project map[string]any
+		if err := json.Unmarshal(mustMarshal(p), &project); err != nil {
+			return err
+		}
+		cfg := h.cfg()
+		for i := range p.Episodes {
+			e := &p.Episodes[i]
+			if len(e.Shots) == 0 || (body.EpisodeID != "" && e.ID != body.EpisodeID) {
+				continue
+			}
+			preview := buildShotPrompts(project, worker.FindEpisodeForPrompt(project, e.ID), cfg)
+			var changes []segmentPromptChange
+			add := func(id, text string) error {
+				n := strings.Count(text, body.Find)
+				if n == 0 {
+					return nil
+				}
+				next := strings.ReplaceAll(text, body.Find, body.Replace)
+				if strings.TrimSpace(next) == "" {
+					return apperr.New("替换后不能将整段提示词清空；如需恢复自动稿，请使用「还原为自动」")
+				}
+				changes = append(changes, segmentPromptChange{ID: id, Prompt: next})
+				count += n
+				return nil
+			}
+			for _, seg := range preview.Segments {
+				if err := add(seg.ID, seg.Prompt); err != nil {
+					return err
+				}
+			}
+			for _, shot := range preview.Shots {
+				if shot.Scope == "shot" {
+					if err := add(shot.ID, shot.Prompt); err != nil {
+						return err
+					}
+				}
+			}
+			if len(changes) > 0 {
+				if err := applySegmentPrompts(p, e, segmentPromptsReq{Segments: changes}); err != nil {
+					return err
+				}
+				prompts += len(changes)
+			}
+		}
+		if count == 0 {
+			return apperr.New("在所选范围的可用提示词中没有找到完全相同的文字")
 		}
 		return nil
 	})
@@ -1639,7 +1656,7 @@ func (h *ShotHandler) PatchSegmentPrompts(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, p)
+	c.JSON(http.StatusOK, gin.H{"project": p, "matches": count, "prompts": prompts})
 }
 
 // orderedSegmentIDs 按镜头顺序去重取分段 id，保证 segments 数组顺序与画面一致。
@@ -1713,40 +1730,37 @@ func (h *ShotHandler) Reorder(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		if len(body.IDs) != len(e.Shots) || len(unique(body.IDs)) != len(body.IDs) {
-			return apperr.New("镜头顺序无效")
-		}
-		byID := map[string]domain.Shot{}
-		for _, s := range e.Shots {
-			byID[s.ID] = s
-		}
-		out := make([]domain.Shot, 0, len(body.IDs))
-		for _, id := range body.IDs {
-			s, ok := byID[id]
-			if !ok {
-				return apperr.New("镜头顺序无效")
-			}
-			out = append(out, s)
-		}
-		// 【必须同步 videoSegments】分段存的是「分组内的镜头 id 序列」，
-		// 且要求这些 id 在 shots 里**连续**。只改 shots 不改分段的话，
-		// 段内拖动排序会让分组顺序与数组顺序对不上，前端 segmentGroups 判为非法，
-		// 整段静默散成「一镜一段」——用户看到的就是「拖了一下，分段没了、时长也乱了」。
-		//
-		// 这里保留每个镜头原来的分段归属，再按新顺序把**连续同属一段**的镜头收成一组：
-		// 段内排序 → 归属不变、仍然相邻 → 分段原样保留（只是顺序变了）；
-		// 真有镜头被挪出本段 → 它自己成为一段，其余同段镜头仍保持成组。
-		oldGroups := groupShotIDs(e.Shots, e.VideoSegments)
-		e.Shots = out
-		e.VideoSegments = regroupAfterReorder(oldGroups, body.IDs)
-		invalidateEpisode(e)
-		return nil
+		return reorderEpisodeShots(e, body.IDs)
 	})
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, p)
+}
+
+func reorderEpisodeShots(e *domain.Episode, ids []string) error {
+	if len(ids) != len(e.Shots) || len(unique(ids)) != len(ids) {
+		return apperr.New("镜头顺序无效")
+	}
+	byID := make(map[string]domain.Shot, len(e.Shots))
+	for _, shot := range e.Shots {
+		byID[shot.ID] = shot
+	}
+	ordered := make([]domain.Shot, 0, len(ids))
+	for _, id := range ids {
+		shot, ok := byID[id]
+		if !ok {
+			return apperr.New("镜头顺序无效")
+		}
+		ordered = append(ordered, shot)
+	}
+	// Preserve each shot's segment membership when the new order is still contiguous.
+	oldGroups := groupShotIDs(e.Shots, e.VideoSegments)
+	e.Shots = ordered
+	e.VideoSegments = regroupAfterReorder(oldGroups, ids)
+	invalidateEpisode(e)
+	return nil
 }
 
 // ---------- POST /projects/:id/episodes/:eid/shots/:sid/capture ----------

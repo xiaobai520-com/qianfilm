@@ -31,6 +31,7 @@ import (
 	"qianfilm/internal/bonnie"
 	"qianfilm/internal/canvas"
 	"qianfilm/internal/domain"
+	"qianfilm/internal/features"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
@@ -54,6 +55,7 @@ type BillingHandler struct {
 	pricing atomic.Pointer[pricingSettings]
 
 	projects *repo.ProjectRepo
+	skillDB  *gorm.DB
 	rt       *provider.Runtime
 	env      billing.Env
 	basePath string
@@ -78,7 +80,7 @@ func NewBillingHandler(gdb *gorm.DB, projects *repo.ProjectRepo, rt *provider.Ru
 	}
 	store := &billing.Store{DB: sqlDB, Events: &billing.Events{}}
 	h := &BillingHandler{
-		db: sqlDB, store: store, projects: projects, rt: rt, env: env, basePath: basePath,
+		db: sqlDB, store: store, projects: projects, skillDB: gdb, rt: rt, env: env, basePath: basePath,
 	}
 	h.enabled = env("BILLING_ENABLED") == "true"
 	h.requirePurchase = env("BILLING_REQUIRE_PURCHASE") == "true"
@@ -232,15 +234,18 @@ func generationConfig(base *provider.Config, ent billing.Entitlements, pricing m
 			cfg.VideoModels = video
 		}
 	}
+	applyWorkspaceModels(cfg, base, ent, workspace)
+	applyAvailablePlatformDefaults(cfg)
 	billing.UsePricedVideoDefaults(pricing, ent, cfg, workspace)
 	// If none of the package's video models has a price row yet, still keep a
 	// package model as the default so the UI reflects the configured package.
-	if len(cfg.VideoModels) > 0 && !slices.Contains(cfg.VideoModels, cfg.VideoModel) {
-		cfg.VideoModel = cfg.VideoModels[0]
-		if resolution := cfg.VideoDefaultResolutions[cfg.VideoModel]; resolution != "" {
-			cfg.VideoResolution = resolution
-		} else if resolutions := provider.VideoResolutions(cfg.VideoModel); len(resolutions) > 0 {
-			cfg.VideoResolution = resolutions[0]
+	if !cfg.VideoModelEnabled(cfg.VideoModel) {
+		idx := slices.IndexFunc(cfg.VideoModels, cfg.VideoModelEnabled)
+		if idx < 0 {
+			cfg.VideoModel = ""
+		} else {
+			cfg.VideoModel = cfg.VideoModels[idx]
+			_, cfg.VideoResolution = provider.ResolveVideoSelection(nil, cfg)
 		}
 	}
 	return cfg
@@ -309,7 +314,7 @@ func videoDisplayOptions(base *provider.Config, ent billing.Entitlements) map[st
 			continue
 		}
 		resolutions := []string{}
-		for _, resolution := range provider.VideoResolutions(model) {
+		for _, resolution := range base.VideoModelResolutions(model) {
 			if ent.AllowsResolution(resolution) {
 				resolutions = append(resolutions, resolution)
 			}
@@ -321,11 +326,34 @@ func videoDisplayOptions(base *provider.Config, ent billing.Entitlements) map[st
 	return out
 }
 
-func firstVideoResolution(model string) string {
-	if resolutions := provider.VideoResolutions(model); len(resolutions) > 0 {
+func videoOptionsForWorkspace(pricing map[string]any, base *provider.Config, ent billing.Entitlements, workspace string) map[string][]string {
+	options := mergeVideoOptions(billing.VideoOptions(pricing, ent, base, workspace), videoDisplayOptions(base, ent))
+	if allowed := base.WorkspaceModelPolicy(workspace, "video").Models; len(allowed) > 0 {
+		for model := range options {
+			if !slices.Contains(allowed, model) {
+				delete(options, model)
+			}
+		}
+	}
+	return options
+}
+
+func firstVideoResolution(cfg *provider.Config, model string) string {
+	if resolutions := cfg.VideoModelResolutions(model); len(resolutions) > 0 {
 		return resolutions[0]
 	}
 	return ""
+}
+
+// videoCapabilitiesFor 把模型能力表压缩成 /config 需要的形状。
+func videoCapabilitiesFor(cfg *provider.Config, models []string) map[string]provider.VideoCapability {
+	out := map[string]provider.VideoCapability{}
+	for _, model := range models {
+		if strings.TrimSpace(model) != "" {
+			out[model] = cfg.VideoModelCapability(model)
+		}
+	}
+	return out
 }
 
 func mergeVideoOptions(priced, display map[string][]string) map[string][]string {
@@ -404,6 +432,12 @@ func (h *BillingHandler) quoteProject(user *model.User, p *domain.Project, input
 	if !allowedKinds[kind] {
 		return nil, apperr.New("任务类型无效")
 	}
+	if err := guardProjectSceneImages(h.skillDB, p, kind, input); err != nil {
+		return nil, err
+	}
+	if kind == model.JobSegmentEnhance {
+		return h.quoteSegmentEnhance(user, p, input)
+	}
 	if kind == provider.DirectorImageJob {
 		if h.isGuest(user.ID) {
 			return nil, apperr.Forbidden("请登录后使用 AI 识图")
@@ -427,7 +461,9 @@ func (h *BillingHandler) quoteProject(user *model.User, p *domain.Project, input
 	}
 	base := h.cfg()
 	isAdmin := h.isAdmin(user)
-	qcfg := base
+	workspace := billing.PricingWorkspace(p.CreationMode, kind)
+	quoteConfig := *base
+	qcfg := &quoteConfig
 	ent := billing.DefaultEntitlements()
 	var pricing map[string]any
 	if !isAdmin {
@@ -435,23 +471,30 @@ func (h *BillingHandler) quoteProject(user *model.User, p *domain.Project, input
 		if h.enabled && base.Mode == "live" {
 			pricing = h.generationPricing(h.pricing.Load(), base)
 		}
-		qcfg = generationConfig(base, ent, pricing, billing.PricingWorkspace(p.CreationMode, kind))
-	} else if kind == "canvas-node" {
-		qcfg = generationConfig(base, ent, nil, "canvas")
+		qcfg = generationConfig(base, ent, pricing, workspace)
+	} else if kind == "canvas-node" || kind == provider.CanvasStructureJob || hasWorkspaceModelPolicy(base, workspace) || base.HasModelPlatformRouting() {
+		qcfg = generationConfig(base, ent, nil, workspace)
+	}
+	if (kind == "canvas-node" || kind == provider.CanvasStructureJob) && !ent.Features.Canvas {
+		return nil, apperr.Forbidden("当前套餐未开放画布生成")
 	}
 	if err := applyChosenImageModel(base, ent, kind, input, qcfg); err != nil {
 		return nil, err
 	}
 	models, _ := input["models"].(map[string]any)
-	if len(models) > 0 && (!isAdmin || canvasResult) {
+	if len(models) > 0 && (!isAdmin || canvasResult || kind == provider.VoiceDesignJob || kind == "shots" || kind == "shot-layout") {
 		selected := *qcfg
 		selected.ApplyJobModels(models)
 		qcfg = &selected
+	} else if kind == provider.CanvasStructureJob {
+		if err := applyCanvasAgentModel(qcfg, input); err != nil {
+			return nil, err
+		}
 	} else if kind == provider.DirectorImageJob {
 		selected := *qcfg
 		selected.TextModel = directorImageModel
 		qcfg = &selected
-	} else if kind == provider.CanvasPromptOptimizeJob {
+	} else if provider.UsesPromptOptimizationModel(kind) {
 		selected := *qcfg
 		if err := usePromptOptimizationModel(base, &selected); err != nil {
 			return nil, err
@@ -517,10 +560,16 @@ func (h *BillingHandler) quoteProject(user *model.User, p *domain.Project, input
 			qcfg.SelectSpeechModel(m)
 		}
 	}
+	if kind == "canvas-node" && len(models) == 0 {
+		selectCanvasImageModels(input, qcfg)
+	}
+	if err := checkWorkspaceJobModels(qcfg, workspace, pm, kind, input); err != nil {
+		return nil, err
+	}
 	if err := validateJob(p, qcfg, kind, input); err != nil {
 		return nil, err
 	}
-	if !isAdmin {
+	if !isAdmin || hasWorkspaceModelPolicy(base, workspace) {
 		if err := billing.CheckJobModels(ent, qcfg, pm, kind, input); err != nil {
 			return nil, err
 		}
@@ -528,7 +577,7 @@ func (h *BillingHandler) quoteProject(user *model.User, p *domain.Project, input
 	free := func() map[string]any {
 		return map[string]any{"required": false, "total": 0, "items": []any{}, "hash": "free", "currency": "CNY"}
 	}
-	if kind == "subtitle-align" || h.isGuest(user.ID) {
+	if kind == "subtitle-align" || kind == domain.EpisodeMergeJob || h.isGuest(user.ID) {
 		return free(), nil
 	}
 	// 对齐原版：live 模式下只有「要求已购」但收款尚未配置时，普通用户被拦下。
@@ -577,23 +626,44 @@ func (h *BillingHandler) ProjectCreatePolicy(ownerID, mode string) (int, error) 
 	if mode == "canvas" && !ent.Features.Canvas {
 		return 0, apperr.Forbidden("当前套餐不支持画布模式，升级套餐后可用")
 	}
-	if ent.Limits.Projects > 0 {
-		return ent.Limits.Projects, nil
+	quotas, err := features.ReadQuotas(context.Background(), h.db)
+	if err != nil {
+		return 0, err
 	}
-	return h.rt.Get().UserProjectLimit, nil
+	return billing.ResolveQuota(ent.Limits.Projects, quotas.UserProjectLimit), nil
 }
 
 func lockJobTarget(tx *sql.Tx, job *model.Job, library bool, canvasLimits ...int) error {
+	if job.Kind == model.JobBonnieAudio && job.ProjectID == "" {
+		// Standalone audio has no project or library row to reserve. Wallet,
+		// daily quota and idempotency checks still run in the normal transaction.
+		return nil
+	}
 	query := "SELECT data FROM projects WHERE id=? AND owner_id=? FOR UPDATE"
+	var target string
+	var expectedRevision, currentRevision int64
+	destination := []any{&target}
 	if library {
 		query = "SELECT data FROM library WHERE id=? AND owner_id=? FOR UPDATE"
+	} else if job.Kind == "video" {
+		var input struct {
+			MCPQuote string `json:"mcpWorkspaceQuote"`
+			Revision int64  `json:"revision"`
+		}
+		if json.Unmarshal([]byte(job.Input), &input) == nil && input.MCPQuote != "" {
+			expectedRevision = input.Revision
+			query = "SELECT data, version FROM projects WHERE id=? AND owner_id=? FOR UPDATE"
+			destination = append(destination, &currentRevision)
+		}
 	}
-	var target string
-	if err := tx.QueryRow(query, job.ProjectID, job.OwnerID).Scan(&target); err != nil {
+	if err := tx.QueryRow(query, job.ProjectID, job.OwnerID).Scan(destination...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return apperr.NotFound("项目或素材已不存在")
 		}
 		return err
+	}
+	if expectedRevision > 0 && currentRevision != expectedRevision {
+		return apperr.Conflict("项目已更新，请重新读取项目并报价")
 	}
 	rows, err := tx.Query("SELECT kind,input FROM jobs WHERE project_id=? AND owner_id=? AND status IN ('queued','running',?)",
 		job.ProjectID, job.OwnerID, model.JobAwaitingBonnie)
@@ -1149,7 +1219,8 @@ func (h *BillingHandler) CreateBilledJob(store *worker.Store, user *model.User, 
 	}
 	// 对齐原版：`job.input.quoteHash !== q.hash` → 409「生成费用已变化，请重新确认」。
 	// 报价以服务端重算结果为准，前端传上来的只是「用户确认过的那份」的指纹。
-	if q["required"] == true && strOfMap(input["quoteHash"]) != strOfMap(q["hash"]) {
+	confirmed := strOfMap(input["quoteHash"])
+	if (q["required"] == true || job.Kind == model.JobSegmentEnhance || job.Kind == "canvas-node" && confirmed != "") && confirmed != strOfMap(q["hash"]) {
 		return apperr.WithStatus(409, "生成费用已变化，请重新确认")
 	}
 	encoded, err := json.Marshal(input)
@@ -1298,10 +1369,7 @@ func (h *BillingHandler) Overview(c *gin.Context) {
 	state := h.pricing.Load()
 	configured := pricingConfiguredFor(h.generationPricing(state, h.cfg()))
 	if client == "web" {
-		// 网页只卖能同步进 Bonnie 共享钱包的充值套餐。
-		// 小程序不能沿用这段过滤：它的 productsFor("mini") 已经是
-		// showOnMini 过滤后的结果，再按 web 条件筛一次会变成空列表，
-		// 充值页就永远显示“没有可购买的套餐”。
+		// 网页店面只展示能同步进 Bonnie 共享钱包的个人套餐和积分包。
 		eligible := []map[string]any{}
 		for _, product := range products {
 			pd, _ := product["data"].(map[string]any)
@@ -1347,30 +1415,35 @@ func (h *BillingHandler) wechatBound(userID string) bool {
 // 用户看不到未授权的模型；后端 CheckJobModels 再兜一次。
 func videoCatalogFor(pricing map[string]any, cfg *provider.Config, ent billing.Entitlements) []map[string]any {
 	out := []map[string]any{}
-	for _, r := range billing.RulesOf(pricing) {
-		rm, ok := r.(map[string]any)
-		if !ok || strOfMap(rm["kind"]) != "video" {
-			continue
+	options := videoDisplayOptions(cfg, ent)
+	models := make([]string, 0, len(options))
+	for model := range options {
+		models = append(models, model)
+	}
+	slices.Sort(models)
+	for _, model := range models {
+		for _, resolution := range options[model] {
+			for _, workspace := range []string{"story", "whole", "episodic", "canvas"} {
+				if checkWorkspaceModel(cfg, workspace, "video", model) != nil {
+					continue
+				}
+				rule := billing.VideoPriceRule(pricing, model, resolution, workspace)
+				if rule == nil {
+					continue
+				}
+				row := map[string]any{
+					"model": model, "resolution": resolution, "workspace": workspace,
+					"creditsPerCall":   intValMap(rule["creditsPerCall"]),
+					"creditsPerSecond": intValMap(rule["creditsPerSecond"]),
+				}
+				for _, key := range []string{"creditsPerInputSecond", "freeUntil", "flatRate"} {
+					if value := rule[key]; value != nil {
+						row[key] = value
+					}
+				}
+				out = append(out, row)
+			}
 		}
-		model := strOfMap(rm["model"])
-		if !cfg.VideoModelEnabled(model) || !ent.AllowsVideoModel(model) {
-			continue
-		}
-		row := map[string]any{
-			"model":            model,
-			"creditsPerCall":   intValMap(rm["creditsPerCall"]),
-			"creditsPerSecond": intValMap(rm["creditsPerSecond"]),
-		}
-		if res := strOfMap(rm["resolution"]); res != "" {
-			row["resolution"] = res
-		}
-		if ws := strOfMap(rm["workspace"]); ws != "" {
-			row["workspace"] = ws
-		}
-		if until := strOfMap(rm["freeUntil"]); until != "" {
-			row["freeUntil"] = until
-		}
-		out = append(out, row)
 	}
 	return out
 }
@@ -1393,9 +1466,7 @@ func generationCatalogFor(pricing map[string]any) []map[string]any {
 			continue
 		}
 		kind := strOfMap(rm["kind"])
-		switch kind {
-		case "rewrite", "outline", "assets", "shots", "image", "shot-image", "speech":
-		default:
+		if kind == "video" {
 			continue
 		}
 		model := strOfMap(rm["model"])
@@ -1424,6 +1495,15 @@ func generationCatalogFor(pricing map[string]any) []map[string]any {
 		}
 		if until := strOfMap(rm["freeUntil"]); until != "" {
 			row["freeUntil"] = until
+		}
+		if rm["exactModel"] == true {
+			row["exactModel"] = true
+		}
+		if rm["flatRate"] == true {
+			row["flatRate"] = true
+		}
+		if rm["basePrice"] == true {
+			row["basePrice"] = true
 		}
 		out = append(out, row)
 	}
@@ -1463,6 +1543,10 @@ func (h *BillingHandler) QuoteRoute(c *gin.Context) {
 	}
 	project, err := h.projects.GetOwned(strOfMap(body["projectId"]), user.ID)
 	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	if err := pinCanvasSkill(c.Request.Context(), h.skillDB, user.ID, strOfMap(body["kind"]), body); err != nil {
 		apperr.Fail(c, err)
 		return
 	}
@@ -2035,29 +2119,31 @@ func (h *BillingHandler) XpayNotify(c *gin.Context) {
 		c.Data(http.StatusRequestEntityTooLarge, contentType, []byte(body))
 		return
 	}
-	xmlRequest := bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<"))
+	status, code, message := h.handleVerifiedXpayPush(c, raw)
+	contentType, body := billing.XpayAck(bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")), code, message)
+	c.Data(status, contentType, []byte(body))
+}
+
+// This entry point is also used after the shared mini-program callback has
+// authenticated and decrypted a payment notification.
+func (h *BillingHandler) handleVerifiedXpayPush(c *gin.Context, raw []byte) (int, int, string) {
+	if h.xpay == nil || !h.xpay.PushReady() {
+		return http.StatusServiceUnavailable, 1, "push token not configured"
+	}
 	push, err := h.xpay.ParsePush(raw)
 	if err != nil {
-		contentType, body := billing.XpayAck(xmlRequest, 1, err.Error())
-		c.Data(http.StatusBadRequest, contentType, []byte(body))
-		return
+		return http.StatusBadRequest, 1, err.Error()
 	}
 	if push.Event != "xpay_goods_deliver_notify" {
 		// 代币支付、退款、投诉等事件暂不入账，但要回成功避免无限重推。
-		contentType, body := billing.XpayAck(xmlRequest, 0, "success")
-		c.Data(http.StatusOK, contentType, []byte(body))
-		return
+		return http.StatusOK, 0, "success"
 	}
 	if push.OutTradeNo == "" || !wechatOpenidRe.MatchString(push.OpenID) || push.Env != h.xpay.Env() {
-		contentType, body := billing.XpayAck(xmlRequest, 1, "invalid order details")
-		c.Data(http.StatusBadRequest, contentType, []byte(body))
-		return
+		return http.StatusBadRequest, 1, "invalid order details"
 	}
 	key := "order:" + push.OutTradeNo
 	if _, loaded := h.locks.LoadOrStore(key, true); loaded {
-		contentType, body := billing.XpayAck(xmlRequest, 1, "duplicate delivery in progress")
-		c.Data(http.StatusConflict, contentType, []byte(body))
-		return
+		return http.StatusConflict, 1, "duplicate delivery in progress"
 	}
 	defer h.locks.Delete(key)
 	if err := h.Transaction(func(tx *sql.Tx) error {
@@ -2082,12 +2168,9 @@ func (h *BillingHandler) XpayNotify(c *gin.Context) {
 		return e
 	}); err != nil {
 		log.Printf("[billing] 虚拟支付发货通知入账失败 order=%s: %v", push.OutTradeNo, err)
-		contentType, body := billing.XpayAck(xmlRequest, 1, "failed")
-		c.Data(http.StatusInternalServerError, contentType, []byte(body))
-		return
+		return http.StatusInternalServerError, 1, "failed"
 	}
-	contentType, body := billing.XpayAck(xmlRequest, 0, "success")
-	c.Data(http.StatusOK, contentType, []byte(body))
+	return http.StatusOK, 0, "success"
 }
 
 // wechatMiniSession 把小程序 wx.login 的临时 code 换成 openid + session_key。
@@ -3100,6 +3183,37 @@ func (h *BillingHandler) AdminCreditPolicy(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+func (h *BillingHandler) AdminPricing(c *gin.Context) {
+	if err := h.admin(middleware.CurrentUser(c)); err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	cfg := h.cfg()
+	state := h.pricing.Load()
+	models := map[string][]string{
+		"text":   configuredModelIDs(cfg, "text"),
+		"image":  configuredModelIDs(cfg, "image"),
+		"speech": configuredModelIDs(cfg, "speech"),
+		"video":  configuredModelIDs(cfg, "video"),
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"pricing": h.generationPricing(state, cfg), "pricingRevision": state.revision,
+		"features": billing.PricingFeatures(), "models": models,
+		"featureModels": pricingFeatureModels(cfg),
+	})
+}
+
+func pricingFeatureModels(cfg *provider.Config) map[string][]string {
+	return map[string][]string{
+		"canvas-prompt-reverse":             {provider.CanvasPromptReverseModel},
+		provider.DirectorImageJob:           {directorImageModel},
+		provider.CanvasPromptOptimizeJob:    {deepseekOptimizationModel(cfg)},
+		provider.CanvasSubtitleTranslateJob: {deepseekOptimizationModel(cfg)},
+		"image-upscale":                     {provider.RealESRGANModel},
+	}
+}
+
 // AdminPricingSave 对应原版 POST /billing/admin/pricing：带修订号冲突检查的计价规则保存。
 func (h *BillingHandler) AdminPricingSave(c *gin.Context) {
 	user := middleware.CurrentUser(c)
@@ -3108,6 +3222,7 @@ func (h *BillingHandler) AdminPricingSave(c *gin.Context) {
 		return
 	}
 	var input map[string]any
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 	if err := c.ShouldBindJSON(&input); err != nil {
 		apperr.Fail(c, apperr.New("请求体无效"))
 		return
@@ -3118,7 +3233,35 @@ func (h *BillingHandler) AdminPricingSave(c *gin.Context) {
 		apperr.Fail(c, apperr.WithStatus(409, "计价规则已更新，请刷新后再保存"))
 		return
 	}
-	next, err := billing.NormalizePricing(input)
+	rules, ok := input["rules"].([]any)
+	if !ok {
+		apperr.Fail(c, apperr.New("请选择有效的积分计价规则"))
+		return
+	}
+	if requested, exists := input["workspace"]; exists {
+		workspace, ok := requested.(string)
+		if !ok || !slices.Contains([]string{"story", "whole", "episodic", "canvas"}, workspace) {
+			apperr.Fail(c, apperr.New("计价工作区无效"))
+			return
+		}
+		for _, raw := range rules {
+			rule, _ := raw.(map[string]any)
+			if strOfMap(rule["workspace"]) != workspace {
+				apperr.Fail(c, apperr.New("只能修改当前创作模式的价目"))
+				return
+			}
+		}
+		current := billing.RulesOf(h.generationPricing(state, h.cfg()))
+		otherRules := make([]any, 0, len(current))
+		for _, raw := range current {
+			rule, _ := raw.(map[string]any)
+			if strOfMap(rule["workspace"]) != workspace {
+				otherRules = append(otherRules, raw)
+			}
+		}
+		rules = append(otherRules, rules...)
+	}
+	next, err := billing.NormalizeScopedPricing(map[string]any{"rules": rules})
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -3151,8 +3294,13 @@ func (h *BillingHandler) AdminPricingHistory(c *gin.Context) {
 			continue
 		}
 		var parsed map[string]any
-		_ = json.Unmarshal([]byte(data), &parsed)
-		out = append(out, map[string]any{"id": id, "actor": actor, "data": parsed, "created_at": createdAt})
+		if json.Unmarshal([]byte(data), &parsed) != nil {
+			continue
+		}
+		scoped, err := billing.NormalizePricing(parsed)
+		if err == nil {
+			out = append(out, map[string]any{"id": id, "actor": actor, "data": scoped, "created_at": createdAt})
+		}
 	}
 	c.JSON(http.StatusOK, out)
 }
@@ -3177,8 +3325,29 @@ func (h *BillingHandler) AdminReferencePricing(c *gin.Context) {
 		apperr.Fail(c, err)
 		return
 	}
+	workspace := c.Query("workspace")
+	if workspace != "" {
+		if workspace != "story" && workspace != "canvas" {
+			apperr.Fail(c, apperr.New("请选择一键默认价或画布价目"))
+			return
+		}
+		ref["rules"] = slices.DeleteFunc(slices.Clone(billing.RulesOf(ref)), func(raw any) bool {
+			rule, _ := raw.(map[string]any)
+			return strOfMap(rule["workspace"]) != workspace
+		})
+	}
 	state := h.pricing.Load()
-	merged, added := billing.MergeMissingRules(state.data, ref)
+	current := state.data
+	if current == nil && workspace != "" {
+		// A first scoped import must retain the already-effective reference
+		// rates for the other workbench before replacing the implicit snapshot.
+		other := slices.DeleteFunc(slices.Clone(billing.RulesOf(h.generationPricing(state, cfg))), func(raw any) bool {
+			rule, _ := raw.(map[string]any)
+			return strOfMap(rule["workspace"]) == workspace
+		})
+		current = map[string]any{"rules": other}
+	}
+	merged, added := billing.MergeMissingRules(current, ref)
 	if added == 0 {
 		c.JSON(http.StatusOK, map[string]any{
 			"pricing":         h.generationPricing(state, cfg),
@@ -3189,7 +3358,7 @@ func (h *BillingHandler) AdminReferencePricing(c *gin.Context) {
 		return
 	}
 	// 合并后重新规范化：既能算出新 version，也能再兜一次字段合法性。
-	next, err := billing.NormalizePricing(merged)
+	next, err := billing.NormalizeScopedPricing(merged)
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -3601,11 +3770,13 @@ func (h *BillingHandler) ApplyJobModels(user *model.User, project map[string]any
 	projectTextModel := projectModelForTextJob(strOfMap(project["creationMode"]), strOfMap(project["textModel"]), kind)
 	projectImageModel := projectImageModelForJob(kind, input, strOfMap(project["imageModel"]))
 	chosenModel := strings.TrimSpace(strOf(input["model"]))
-	if isAdmin && !canvasResult && projectTextModel == "" && projectImageModel == "" && kind != "canvas-node" && chosenModel == "" {
+	requestedModels, _ := input["requestedModels"].(map[string]any)
+	base := h.cfg()
+	workspace := billing.PricingWorkspace(strOfMap(project["creationMode"]), kind)
+	if isAdmin && !canvasResult && projectTextModel == "" && projectImageModel == "" && kind != "canvas-node" && chosenModel == "" && len(requestedModels) == 0 && !hasWorkspaceModelPolicy(base, workspace) && !base.HasModelPlatformRouting() {
 		return nil
 	}
 	ent := billing.DefaultEntitlements()
-	base := h.cfg()
 	var pricing map[string]any
 	if !isAdmin {
 		ent = h.EntitlementsOf(user)
@@ -3613,7 +3784,10 @@ func (h *BillingHandler) ApplyJobModels(user *model.User, project map[string]any
 			pricing = h.generationPricing(h.pricing.Load(), base)
 		}
 	}
-	cfg := generationConfig(base, ent, pricing, billing.PricingWorkspace(strOfMap(project["creationMode"]), kind))
+	if (kind == "canvas-node" || kind == provider.CanvasStructureJob) && !ent.Features.Canvas {
+		return apperr.Forbidden("当前套餐未开放画布生成")
+	}
+	cfg := generationConfig(base, ent, pricing, workspace)
 	if err := applyChosenImageModel(base, ent, kind, input, cfg); err != nil {
 		return err
 	}
@@ -3650,13 +3824,21 @@ func (h *BillingHandler) ApplyJobModels(user *model.User, project map[string]any
 		cfg.TextModel = projectTextModel
 	}
 	if canvasResult {
+		if kind == provider.CanvasStructureJob {
+			if err := applyCanvasAgentModel(cfg, input); err != nil {
+				return err
+			}
+		}
 		if kind == provider.DirectorImageJob {
 			cfg.TextModel = directorImageModel
 		}
-		if kind == provider.CanvasPromptOptimizeJob {
+		if provider.UsesPromptOptimizationModel(kind) {
 			if err := usePromptOptimizationModel(base, cfg); err != nil {
 				return err
 			}
+		}
+		if err := checkWorkspaceJobModels(cfg, workspace, project, kind, input); err != nil {
+			return err
 		}
 		input["models"] = map[string]any{"text": cfg.TextModel, "textMaxTokens": cfg.TextMaxTokens}
 		return nil
@@ -3680,7 +3862,7 @@ func (h *BillingHandler) ApplyJobModels(user *model.User, project map[string]any
 		}
 	}
 	// 调用方显式选择的模型（MCP / 短剧 runs）：校验后覆盖套餐默认模型。
-	if requested, ok := input["requestedModels"].(map[string]any); ok {
+	if requested := requestedModels; len(requested) > 0 {
 		if m := strings.TrimSpace(strOfMap(requested["text"])); m != "" {
 			allowed := cfg.TextModels
 			if len(allowed) == 0 {
@@ -3719,8 +3901,15 @@ func (h *BillingHandler) ApplyJobModels(user *model.User, project map[string]any
 			}
 			cfg.SelectSpeechModel(m)
 			models["speech"] = cfg.SpeechModel
+			models["speechGatewayModel"] = cfg.SpeechGatewayModel
 		}
 		delete(input, "requestedModels")
+	}
+	if kind == "canvas-node" {
+		selectCanvasImageModels(input, cfg)
+	}
+	if err := checkWorkspaceJobModels(cfg, workspace, project, kind, input); err != nil {
+		return err
 	}
 	if err := billing.CheckJobModels(ent, cfg, project, kind, input); err != nil {
 		return err
@@ -3826,7 +4015,7 @@ func (h *BillingHandler) AdminEntitlements(c *gin.Context) {
 	speechModels := configuredModelIDs(cfg, "speech")
 	resolutions := []string{}
 	for _, model := range configuredModelIDs(cfg, "video") {
-		for _, resolution := range provider.VideoResolutions(model) {
+		for _, resolution := range cfg.VideoModelResolutions(model) {
 			if !slices.Contains(resolutions, resolution) {
 				resolutions = append(resolutions, resolution)
 			}

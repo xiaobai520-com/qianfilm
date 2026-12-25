@@ -756,26 +756,27 @@ func AssetPrompt(asset map[string]any, project map[string]any) string {
 // appearanceAsset(asset,"") 永远投影到 activeAppearance —— 批量生成子形象会全部
 // 覆盖到同一张图，用户看到的还是主形象。
 func AssetAppearancePrompt(asset map[string]any, project map[string]any, lookID string) string {
-	return assetAppearancePrompt(asset, project, lookID, false, false)
+	return assetAppearancePrompt(asset, project, lookID, false, "")
 }
 
-// AssetLookFromMainPrompt 「AI 识别子图」提示词：以角色主图为唯一长相依据，
-// 生成（或重生成）指定造型的图。
-//
-// 与 AssetAppearancePrompt 的区别只有一个，但很关键：参考图不是「这套造型
-// 自己的旧图」，而是**主图**。用户改完主图后，子形象图还是上一张脸的旧图，
-// 拿它当参考只会把旧脸再画一遍 —— 这正是「改了主图，子图还是不一样」的成因。
-//
-// 文字侧只剔脸和五官：主图已经定了长相，提示词里再写脸型/眉眼/鼻子/嘴唇，
-// 模型会按文字重画（见 appearanceFreeDescription 的注释）。
-// 肤色、肤质、发型、发色、胡须、体型、服装、配饰都是用户写下的内容，原样保留。
-func AssetLookFromMainPrompt(asset map[string]any, project map[string]any, lookID string) string {
-	return assetAppearancePrompt(asset, project, lookID, true, false)
-}
-
-// ProjectCharacterPrompt 为项目资产生成固定横向四格的角色设定表。
+// ProjectCharacterPrompt uses the selected layout and official template snapshot.
+// A selected template owns the composition; the built-in four-panel framing is
+// only a fallback for projects that never picked one.
 func ProjectCharacterPrompt(asset, project map[string]any, lookID string, fromMain bool) string {
-	return assetAppearancePrompt(asset, project, lookID, fromMain, true)
+	return assetAppearancePrompt(asset, project, lookID, fromMain, ProjectCharacterLayout(project))
+}
+
+func ProjectCharacterLayout(project map[string]any) string {
+	switch strOf(project["characterTemplateId"]) {
+	case "":
+		return "turnaround"
+	case "portrait":
+		return "portrait"
+	}
+	if strings.TrimSpace(strOf(project["characterTemplatePrompt"])) != "" {
+		return "template"
+	}
+	return "turnaround"
 }
 
 // lookFromMainInstruction 「AI 识别子图」的核心约束。
@@ -820,7 +821,7 @@ const lookFromMainSheetInstruction = "输出是一张新的设定表，横向只
 	"参考图里的四格不要复刻、不要另起一排叠在上下，也不要把参考图里那套旧服装画进来；参考图只用来确认长相。" +
 	"整张画面里只出现这一套新造型，不要出现第二个人、第二套衣服。"
 
-func assetAppearancePrompt(asset map[string]any, project map[string]any, lookID string, fromMain, forceTurnaround bool) string {
+func assetAppearancePrompt(asset map[string]any, project map[string]any, lookID string, fromMain bool, projectLayout string) string {
 	// 主图版式必须在投影到造型**之前**取：appearanceAsset 会把顶层 imageLayout
 	// 换成目标造型自己的值，而新建造型默认 portrait。
 	//
@@ -840,14 +841,22 @@ func assetAppearancePrompt(asset map[string]any, project map[string]any, lookID 
 		layout = mainLayout
 	}
 	kind := strOf(asset["kind"])
-	if forceTurnaround {
-		layout = "turnaround"
+	if projectLayout != "" {
+		layout = projectLayout
+	}
+	// 选择了后台形象模板时，版式以模板为准：不能再追加内置四格设定表，
+	// 否则「脸身分离 / 三视图不带头」这类模板会被后面的固定描述覆盖。
+	template := ""
+	if projectLayout == "template" {
+		template = strings.TrimSpace(strOf(project["characterTemplatePrompt"]))
 	}
 	style := strOf(project["style"])
 	ratio := strOf(project["ratio"])
 
 	var framing string
-	if kind == "character" && layout == "turnaround" {
+	if kind == "character" && template != "" {
+		framing = "角色形象模板要求：" + template
+	} else if kind == "character" && layout == "turnaround" {
 		// 左边那张面部特写是给后续取脸用的（见 videoRefText 的「取面部特写那一格」），
 		// 不能删。但要防两件事：
 		//  1. 模型把参考图（主图本身就是一张「特写+三视图」设定表）原样贴进画面，
@@ -873,8 +882,8 @@ func assetAppearancePrompt(asset map[string]any, project map[string]any, lookID 
 	// 资产中心的资产没有「所属项目」，style / ratio 都是空的；
 	// 老写法会拼出「画风：。画面比例 。」，模型会把句号当成有内容，反而干扰判断。
 	layoutLine := ""
-	if forceTurnaround {
-		layoutLine = "设定表采用横向 16:9 构图。"
+	if projectLayout != "" {
+		layoutLine = "画面采用横向 16:9 构图。"
 	} else if layout == "turnaround" {
 		layoutLine = "设定表横向构图。"
 	} else if ratio != "" {
@@ -908,7 +917,7 @@ func assetAppearancePrompt(asset map[string]any, project map[string]any, lookID 
 	if fromMain && kind == "character" {
 		lines = append(lines, lookFromMainInstruction)
 		lines = append(lines, lookFromMainStyleInstruction)
-		if layout == "turnaround" {
+		if layout == "turnaround" && template == "" {
 			lines = append(lines, lookFromMainSheetInstruction)
 		}
 	} else if strOf(asset["image"]) != "" && kind != "prop" {
@@ -2618,19 +2627,12 @@ func canvasNodeVideoPrompt(shot map[string]any, refs []map[string]any) string {
 				indices[image] = i + 1
 			}
 		}
-		matched := make([]string, 0, len(names))
-		for name, url := range names {
-			if indices[url] > 0 {
-				matched = append(matched, name)
+		prompt = replaceCanvasMediaNames(prompt, names, func(url string) string {
+			if number := indices[url]; number > 0 {
+				return "图片" + itoaStr(number)
 			}
-		}
-		// 名称可能互为前缀，先匹配长的名称。编号取自最终提交的参考图顺序。
-		sort.Slice(matched, func(i, j int) bool { return len(matched[i]) > len(matched[j]) })
-		pairs := make([]string, 0, 2*len(matched))
-		for _, name := range matched {
-			pairs = append(pairs, "@"+name, "图片"+itoaStr(indices[names[name]]))
-		}
-		prompt = strings.NewReplacer(pairs...).Replace(prompt)
+			return ""
+		})
 	}
 	generation, _ := shot["generation"].(map[string]any)
 	ratio := strOf(generation["ratio"])
@@ -2642,6 +2644,23 @@ func canvasNodeVideoPrompt(shot map[string]any, refs []map[string]any) string {
 		prompt += "\n视频清晰度 " + strings.ToUpper(resolution) + "。"
 	}
 	return prompt
+}
+
+func replaceCanvasMediaNames(prompt string, names map[string]string, label func(string) string) string {
+	matched := make([]string, 0, len(names))
+	for name, url := range names {
+		if name != "" && label(url) != "" {
+			matched = append(matched, name)
+		}
+	}
+	// Match the longest known names first, as the canvas editor does.
+	sort.Slice(matched, func(i, j int) bool { return len(matched[i]) > len(matched[j]) })
+	pairs := make([]string, 0, 4*len(matched))
+	for _, name := range matched {
+		value := label(names[name])
+		pairs = append(pairs, "@"+name, value, "＠"+name, value)
+	}
+	return strings.NewReplacer(pairs...).Replace(prompt)
 }
 
 // 有图的资产只绑定编号、名称和用途。角色档案和外貌描述不再和图争夺画面依据。

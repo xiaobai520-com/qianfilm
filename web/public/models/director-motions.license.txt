@@ -1,0 +1,7 @@
+Original animations: Quaternius, Universal Animation Library 1 and 2.
+Sources: DramaClaw's Previz animation assets, UAL1_Standard.glb and UAL2_Standard.glb.
+License: CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
+Animation viewer: https://quaternius.com/animviewer.html
+
+Selected source clips were retargeted to QianFilm's director mannequin; the
+separately licensed mannequin mesh is not part of the animation data.

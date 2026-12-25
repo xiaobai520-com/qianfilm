@@ -1,0 +1,2697 @@
+[
+  {
+    "id": "furniture-chair",
+    "name": "椅子",
+    "group": "furniture",
+    "path": "furniture/chair",
+    "tags": [
+      "chair"
+    ],
+    "bytes": 8664,
+    "sha256": "0867d13db7451568e6f7de9ac32caf60f2e236fd22ad097945a8b56da4653d82"
+  },
+  {
+    "id": "furniture-sofa",
+    "name": "沙发",
+    "group": "furniture",
+    "path": "furniture/sofa",
+    "tags": [
+      "sofa",
+      "couch"
+    ],
+    "bytes": 7628,
+    "sha256": "cc1c3ab8374cf2c2a22e6d00e7ea4a5f37b586abc85b0a78f756c9de9d42ea9d"
+  },
+  {
+    "id": "furniture-dining-table",
+    "name": "餐桌",
+    "group": "furniture",
+    "path": "furniture/dining-table",
+    "tags": [
+      "dining",
+      "table"
+    ],
+    "bytes": 6576,
+    "sha256": "d8868b9fc4ee90080048e510e761afbb63e04d1b46a833e4bf355d1e98dec9f3"
+  },
+  {
+    "id": "furniture-desk",
+    "name": "书桌",
+    "group": "furniture",
+    "path": "furniture/desk",
+    "tags": [
+      "desk"
+    ],
+    "bytes": 11824,
+    "sha256": "6bb423e3863c335c14a980f7471157ab9adb3b8697be3406e65c8d3026ba03b7"
+  },
+  {
+    "id": "furniture-bed-double",
+    "name": "双人床",
+    "group": "furniture",
+    "path": "furniture/bed-double",
+    "tags": [
+      "bed",
+      "double"
+    ],
+    "bytes": 14608,
+    "sha256": "8114649f3b3f4e999809a6bcba5ef31cd273fa90b816164df1ec6833431c6d35"
+  },
+  {
+    "id": "furniture-bookshelf",
+    "name": "书架",
+    "group": "furniture",
+    "path": "furniture/bookshelf",
+    "tags": [
+      "bookshelf"
+    ],
+    "bytes": 14532,
+    "sha256": "8b2dda3b50dab14487f83bcf9beaba325d5b4c68552af815d57dac54ecf0838f"
+  },
+  {
+    "id": "furniture-nightstand",
+    "name": "床头柜",
+    "group": "furniture",
+    "path": "furniture/nightstand",
+    "tags": [
+      "nightstand"
+    ],
+    "bytes": 12340,
+    "sha256": "6de1bb33a94a3ca74d9639cac71b8200810ed0a8ca9f4d13959c1801ab0b921a"
+  },
+  {
+    "id": "furniture-bar-stool",
+    "name": "吧椅",
+    "group": "furniture",
+    "path": "furniture/bar-stool",
+    "tags": [
+      "bar",
+      "stool"
+    ],
+    "bytes": 9396,
+    "sha256": "503d448c4ea36971d6fca9af05fe1950cb4a1da225a6c8b3e29572f24b262bbf"
+  },
+  {
+    "id": "furniture-floor-lamp",
+    "name": "落地灯",
+    "group": "furniture",
+    "path": "furniture/floor-lamp",
+    "tags": [
+      "floor",
+      "lamp"
+    ],
+    "bytes": 5216,
+    "sha256": "f46035b23034632d7ac07a2a278ca43e195cbaae0d3aecbab787def26e9ced83"
+  },
+  {
+    "id": "furniture-bathtub",
+    "name": "浴缸",
+    "group": "furniture",
+    "path": "furniture/bathtub",
+    "tags": [
+      "bathtub"
+    ],
+    "bytes": 28408,
+    "sha256": "b27063b47754fe6091e655fe476a41134fcd03eb6561f0304104fc1eab38102e"
+  },
+  {
+    "id": "furniture-armchair",
+    "name": "扶手椅",
+    "group": "furniture",
+    "path": "furniture/armchair",
+    "tags": [
+      "armchair"
+    ],
+    "bytes": 7628,
+    "sha256": "41cb3bd0e042746b5429bb61b805d219d88190ae052b3599220ade5ad5e31b9a"
+  },
+  {
+    "id": "furniture-coffee-table",
+    "name": "茶几",
+    "group": "furniture",
+    "path": "furniture/coffee-table",
+    "tags": [
+      "coffee",
+      "table"
+    ],
+    "bytes": 6712,
+    "sha256": "496c7017f42164b1fff7a90748885588c272085acc1f04f9da34ad269789d027"
+  },
+  {
+    "id": "furniture-console-table",
+    "name": "玄关桌",
+    "group": "furniture",
+    "path": "furniture/console-table",
+    "tags": [
+      "console",
+      "table",
+      "side table"
+    ],
+    "bytes": 6968,
+    "sha256": "fa98bd42df62b52675900ff2b35d5c79a7b9d307268c32233e66c3828dcbc9f9"
+  },
+  {
+    "id": "furniture-bed-single",
+    "name": "单人床",
+    "group": "furniture",
+    "path": "furniture/bed-single",
+    "tags": [
+      "bed",
+      "single"
+    ],
+    "bytes": 14428,
+    "sha256": "bbe8035ce2872a463068ee4ad4dbbef202efdea6985c61ab15023161ce147004"
+  },
+  {
+    "id": "furniture-bunk-bed",
+    "name": "双层床",
+    "group": "furniture",
+    "path": "furniture/bunk-bed",
+    "tags": [
+      "bunk",
+      "bed"
+    ],
+    "bytes": 24684,
+    "sha256": "058567efea6df5430390858625e4102e70d7867542b79a1e47a3d1ef6f2a76ee"
+  },
+  {
+    "id": "furniture-bookcase-closed",
+    "name": "封闭书柜",
+    "group": "furniture",
+    "path": "furniture/bookcase-closed",
+    "tags": [
+      "bookcase",
+      "closed",
+      "cabinet"
+    ],
+    "bytes": 17644,
+    "sha256": "2e2f74c3606ad9ac610e5a13a2aa2c1b97af381e6defff5e17fd38e47069b2c7"
+  },
+  {
+    "id": "furniture-bench",
+    "name": "长凳",
+    "group": "furniture",
+    "path": "furniture/bench",
+    "tags": [
+      "bench"
+    ],
+    "bytes": 8664,
+    "sha256": "f8d9d026e764beaeb3a4497ef5ca69da8860def093527066b8cb7d6254149f2d"
+  },
+  {
+    "id": "furniture-office-chair",
+    "name": "办公椅",
+    "group": "furniture",
+    "path": "furniture/office-chair",
+    "tags": [
+      "office",
+      "chair"
+    ],
+    "bytes": 30964,
+    "sha256": "b19b09a98fc37e3ebc3122378bee24c8e62beb098f6ad72ab784d1700aac1bfd"
+  },
+  {
+    "id": "furniture-fridge",
+    "name": "冰箱",
+    "group": "furniture",
+    "path": "furniture/fridge",
+    "tags": [
+      "fridge",
+      "refrigerator"
+    ],
+    "bytes": 15528,
+    "sha256": "3e3d5bd575d11d9a8e1ab93f9c0ed4d8a0a348cd45a60efb558dff1b9966d358"
+  },
+  {
+    "id": "furniture-toilet",
+    "name": "马桶",
+    "group": "furniture",
+    "path": "furniture/toilet",
+    "tags": [
+      "toilet"
+    ],
+    "bytes": 14132,
+    "sha256": "a8db29ccf02f9c1a54a72bf3a650e9138f7c9fd9940e4dd8a3317b5b94a0ee23"
+  },
+  {
+    "id": "furniture-bathroom-cabinet",
+    "name": "浴室柜",
+    "group": "furniture",
+    "path": "furniture/bathroom-cabinet",
+    "tags": [
+      "bathroom",
+      "cabinet"
+    ],
+    "bytes": 5500,
+    "sha256": "40c61591c700f24e141fb96e4cc85fcd67e92732a8f178da9fd870bdb40d7abb"
+  },
+  {
+    "id": "furniture-bathroom-sink",
+    "name": "洗手台",
+    "group": "furniture",
+    "path": "furniture/bathroom-sink",
+    "tags": [
+      "bathroom",
+      "sink",
+      "basin"
+    ],
+    "bytes": 17804,
+    "sha256": "6d8f8df7a41cf191a1b91c510d87672444b5149db2d5dc19b481845cd59a73df"
+  },
+  {
+    "id": "furniture-shower",
+    "name": "淋浴间",
+    "group": "furniture",
+    "path": "furniture/shower",
+    "tags": [
+      "shower"
+    ],
+    "bytes": 41216,
+    "sha256": "a5f357285c61292aaf97e1906d6c4a52fcbac23ac0a006267fcf4280ced78a42"
+  },
+  {
+    "id": "furniture-kitchen-cabinet",
+    "name": "厨房柜",
+    "group": "furniture",
+    "path": "furniture/kitchen-cabinet",
+    "tags": [
+      "kitchen",
+      "cabinet"
+    ],
+    "bytes": 8000,
+    "sha256": "d30a8a5c71469e5c85fb7c8d85104b1008a48712aceeda7c4a2e47476811021a"
+  },
+  {
+    "id": "furniture-kitchen-sink",
+    "name": "厨房水槽",
+    "group": "furniture",
+    "path": "furniture/kitchen-sink",
+    "tags": [
+      "kitchen",
+      "sink"
+    ],
+    "bytes": 18144,
+    "sha256": "3e7427cafabb2fd0cb54a079e35161d4b6f0360521a2ab7b90e8a111f24f6c71"
+  },
+  {
+    "id": "furniture-stove",
+    "name": "炉灶",
+    "group": "furniture",
+    "path": "furniture/stove",
+    "tags": [
+      "stove",
+      "cooker",
+      "oven"
+    ],
+    "bytes": 42964,
+    "sha256": "b8592e91861a5b250f64c5488862eafd1bd3eb90d8569e0bc6c76b78d7f3e6bd"
+  },
+  {
+    "id": "furniture-kitchen-bar",
+    "name": "吧台",
+    "group": "furniture",
+    "path": "furniture/kitchen-bar",
+    "tags": [
+      "kitchen",
+      "bar",
+      "counter"
+    ],
+    "bytes": 4684,
+    "sha256": "5de4324a2adf9bbfdd1a6594cab715787aa83d5759614ac65351765835be610f"
+  },
+  {
+    "id": "furniture-hexagonal-table",
+    "name": "六角桌",
+    "group": "furniture",
+    "path": "furniture/hexagonal-table",
+    "tags": [
+      "hexagonal",
+      "table"
+    ],
+    "bytes": 5176,
+    "sha256": "0fe011d207ba48d19ea6f6d8c799322441091053318fe1c1af573a5cb1ba49a2"
+  },
+  {
+    "id": "furniture-glass-table",
+    "name": "玻璃桌",
+    "group": "furniture",
+    "path": "furniture/glass-table",
+    "tags": [
+      "glass",
+      "table"
+    ],
+    "bytes": 7844,
+    "sha256": "67e2bac4170168db1e3db3ecd5d8e0a50463e55b09198ef82ce314d935c1f897"
+  },
+  {
+    "id": "furniture-lounge-chair",
+    "name": "躺椅",
+    "group": "furniture",
+    "path": "furniture/lounge-chair",
+    "tags": [
+      "lounge",
+      "chair",
+      "recliner"
+    ],
+    "bytes": 10932,
+    "sha256": "3866af0665776b1694700b3f48b3c783ec389a0b122276a08b9e70e6be9084c7"
+  },
+  {
+    "id": "furniture-design-sofa",
+    "name": "设计沙发",
+    "group": "furniture",
+    "path": "furniture/design-sofa",
+    "tags": [
+      "design",
+      "sofa",
+      "couch"
+    ],
+    "bytes": 7212,
+    "sha256": "45a86ab84cc5704a6178245d732272e34b58c58375de72c0acfd84c3108f430a"
+  },
+  {
+    "id": "furniture-ottoman",
+    "name": "脚凳",
+    "group": "furniture",
+    "path": "furniture/ottoman",
+    "tags": [
+      "ottoman",
+      "footstool"
+    ],
+    "bytes": 5516,
+    "sha256": "a8b62848c938ac54f07e21f490daab1cbb1cf18f8f50f97acad02fb5bb3f4b81"
+  },
+  {
+    "id": "furniture-cushion-chair",
+    "name": "软垫椅",
+    "group": "furniture",
+    "path": "furniture/cushion-chair",
+    "tags": [
+      "cushion",
+      "chair"
+    ],
+    "bytes": 10056,
+    "sha256": "13318989c988921364a11d9512f4996d27f0492ba150cc14880578b96302381e"
+  },
+  {
+    "id": "furniture-modern-chair",
+    "name": "现代椅",
+    "group": "furniture",
+    "path": "furniture/modern-chair",
+    "tags": [
+      "modern",
+      "chair"
+    ],
+    "bytes": 5872,
+    "sha256": "3dda80ebd19d80cf4d712f194c6b9477db2ef1fcab0c41bdcd301b3d40d01664"
+  },
+  {
+    "id": "furniture-table-lamp",
+    "name": "台灯",
+    "group": "furniture",
+    "path": "furniture/table-lamp",
+    "tags": [
+      "table",
+      "lamp"
+    ],
+    "bytes": 5216,
+    "sha256": "d4d8a3c6dd4dcfb79a4af718064db46528f25eb87d6c0b4d357dd65a8f1b1de1"
+  },
+  {
+    "id": "furniture-wall-lamp",
+    "name": "壁灯",
+    "group": "furniture",
+    "path": "furniture/wall-lamp",
+    "tags": [
+      "wall",
+      "lamp",
+      "sconce"
+    ],
+    "bytes": 3772,
+    "sha256": "15f5dcccd0ed92885c5fa0574f8a77243623fcc99561edfce5492521a135ef8d"
+  },
+  {
+    "id": "furniture-ceiling-lamp",
+    "name": "吊灯",
+    "group": "furniture",
+    "path": "furniture/ceiling-lamp",
+    "tags": [
+      "ceiling",
+      "lamp",
+      "pendant"
+    ],
+    "bytes": 4412,
+    "sha256": "88ef5163f65110a5a1d0b612c7f718b591840fd9d9ad0d0065ef8a6385d6ab41"
+  },
+  {
+    "id": "furniture-rug",
+    "name": "地毯",
+    "group": "furniture",
+    "path": "furniture/rug",
+    "tags": [
+      "rug",
+      "carpet"
+    ],
+    "bytes": 2496,
+    "sha256": "ccf98d9314bdd1db149cd08d701199833b34bcb90cfb0f77e83cd179d00729bb"
+  },
+  {
+    "id": "furniture-tv-cabinet",
+    "name": "电视柜",
+    "group": "furniture",
+    "path": "furniture/tv-cabinet",
+    "tags": [
+      "tv",
+      "cabinet"
+    ],
+    "bytes": 8416,
+    "sha256": "0149f4764c2af5381afa5ae8bbd20533a52efdbad9bad10d7360de64d9658e6c"
+  },
+  {
+    "id": "furniture-loveseat",
+    "name": "双人沙发",
+    "group": "furniture",
+    "path": "furniture/loveseat",
+    "tags": [
+      "loveseat",
+      "couch",
+      "sofa"
+    ],
+    "bytes": 7216,
+    "sha256": "4b0e211a8f9b5f0157cd286ceb124ff84dd4be50fddbadbd9cd5e79c18207f46"
+  },
+  {
+    "id": "architecture-wall",
+    "name": "墙体",
+    "group": "architecture",
+    "path": "architecture/wall",
+    "tags": [
+      "wall"
+    ],
+    "bytes": 12132,
+    "sha256": "d1d9bbceb77375e3fe6db4e1993496db22a3a0c6cf81c839dca0ff82584882f2"
+  },
+  {
+    "id": "architecture-wall-half",
+    "name": "半墙",
+    "group": "architecture",
+    "path": "architecture/wall-half",
+    "tags": [
+      "wall",
+      "half"
+    ],
+    "bytes": 12152,
+    "sha256": "9e126b6fac7e66fc4e26a38d24c801994b15c11e76df0fbe8ac85c5afb35e68c"
+  },
+  {
+    "id": "architecture-wall-low",
+    "name": "矮墙",
+    "group": "architecture",
+    "path": "architecture/wall-low",
+    "tags": [
+      "wall",
+      "low"
+    ],
+    "bytes": 12144,
+    "sha256": "f3e0e021244888dbda1b625509d7f18c3e52188d98355af99a35d01634805968"
+  },
+  {
+    "id": "architecture-wall-corner",
+    "name": "转角墙",
+    "group": "architecture",
+    "path": "architecture/wall-corner",
+    "tags": [
+      "wall",
+      "corner"
+    ],
+    "bytes": 12452,
+    "sha256": "7069200a565942cb38e4968d397ba48cc4c839ad14d46d0bb7edd8630217b9f9"
+  },
+  {
+    "id": "architecture-wall-corner-diagonal",
+    "name": "斜角墙",
+    "group": "architecture",
+    "path": "architecture/wall-corner-diagonal",
+    "tags": [
+      "wall",
+      "corner",
+      "diagonal"
+    ],
+    "bytes": 12820,
+    "sha256": "0f8985478236f740a30cfd7f1fd4e505e975ed86c0b5d727f29c986c1f0e7965"
+  },
+  {
+    "id": "architecture-wall-corner-round",
+    "name": "圆角墙",
+    "group": "architecture",
+    "path": "architecture/wall-corner-round",
+    "tags": [
+      "wall",
+      "corner",
+      "round"
+    ],
+    "bytes": 15856,
+    "sha256": "69cc576c6d5affa0e89a779f234244229aaabaead1be8c66e27a54cd55f3cf96"
+  },
+  {
+    "id": "architecture-doorway",
+    "name": "门洞",
+    "group": "architecture",
+    "path": "architecture/doorway",
+    "tags": [
+      "doorway"
+    ],
+    "bytes": 14572,
+    "sha256": "53937e4468bdc0d06a9b7246937a3c724221375e8eb9cdf1db562526f7cd6900"
+  },
+  {
+    "id": "architecture-doorway-arch",
+    "name": "拱形门洞",
+    "group": "architecture",
+    "path": "architecture/doorway-arch",
+    "tags": [
+      "doorway",
+      "arch"
+    ],
+    "bytes": 17884,
+    "sha256": "53ef8f6198e70fb26f62d53bf091431509f5b93857365663a7840f3ed23b5793"
+  },
+  {
+    "id": "architecture-doorway-wide",
+    "name": "宽门洞",
+    "group": "architecture",
+    "path": "architecture/doorway-wide",
+    "tags": [
+      "doorway",
+      "wide",
+      "garage"
+    ],
+    "bytes": 14584,
+    "sha256": "4b277118f083d07e3ed839ab61debd933e51616701c7c22708102b866db4343e"
+  },
+  {
+    "id": "architecture-doorway-wide-arch",
+    "name": "宽拱门洞",
+    "group": "architecture",
+    "path": "architecture/doorway-wide-arch",
+    "tags": [
+      "doorway",
+      "wide",
+      "arch"
+    ],
+    "bytes": 18324,
+    "sha256": "b097777d639e0bb980e5ff05b454760264319a74aa829cf1ad8d26f0d6c246fd"
+  },
+  {
+    "id": "architecture-window-wall",
+    "name": "窗墙",
+    "group": "architecture",
+    "path": "architecture/window-wall",
+    "tags": [
+      "window",
+      "wall"
+    ],
+    "bytes": 16264,
+    "sha256": "79a881ae1d1059517d330f5fd9cf6dcf5584a659e6fec0d09aa5061c9f6d8839"
+  },
+  {
+    "id": "architecture-window-wall-wide",
+    "name": "宽窗墙",
+    "group": "architecture",
+    "path": "architecture/window-wall-wide",
+    "tags": [
+      "window",
+      "wall",
+      "wide"
+    ],
+    "bytes": 16324,
+    "sha256": "67d5a93a1b795f60fb38924c876ddf92d81f8824177e9c0deb5c4d212c5e7a8f"
+  },
+  {
+    "id": "architecture-window-wall-arch",
+    "name": "拱窗墙",
+    "group": "architecture",
+    "path": "architecture/window-wall-arch",
+    "tags": [
+      "window",
+      "wall",
+      "arch"
+    ],
+    "bytes": 20204,
+    "sha256": "1d1b5b16c89b379332a7e43b898cfbe92138b991efa4e6336c812af91ab92c5e"
+  },
+  {
+    "id": "architecture-door",
+    "name": "门",
+    "group": "architecture",
+    "path": "architecture/door",
+    "tags": [
+      "door"
+    ],
+    "bytes": 27820,
+    "sha256": "74b2d1429e37de4ac6be052ef314fa7d11d59883bf0f66b5b886cbf55151fc59"
+  },
+  {
+    "id": "architecture-door-arch",
+    "name": "拱门",
+    "group": "architecture",
+    "path": "architecture/door-arch",
+    "tags": [
+      "door",
+      "arch"
+    ],
+    "bytes": 26100,
+    "sha256": "291a8d2c8f9ec9e0c3ebb93562faf3b6ca62cc16d7d75639780f1b6005709c90"
+  },
+  {
+    "id": "architecture-floor",
+    "name": "地板模块",
+    "group": "architecture",
+    "path": "architecture/floor",
+    "tags": [
+      "floor"
+    ],
+    "bytes": 12228,
+    "sha256": "79f35b92af1daa6284cfc5a5e96146819909a095d518e60f0766ce164dde7716"
+  },
+  {
+    "id": "architecture-floor-half",
+    "name": "半块地板",
+    "group": "architecture",
+    "path": "architecture/floor-half",
+    "tags": [
+      "floor",
+      "half"
+    ],
+    "bytes": 12248,
+    "sha256": "f0111505c1a3df0e5a2c7eab423f382d5440e199f9e167467f64b0aee26e9841"
+  },
+  {
+    "id": "architecture-column",
+    "name": "立柱",
+    "group": "architecture",
+    "path": "architecture/column",
+    "tags": [
+      "column",
+      "pillar"
+    ],
+    "bytes": 13224,
+    "sha256": "8214c45bba60995c72436fe3b8f6dd755220c9af32130f18b40cbb1e0145d077"
+  },
+  {
+    "id": "architecture-column-wide",
+    "name": "宽立柱",
+    "group": "architecture",
+    "path": "architecture/column-wide",
+    "tags": [
+      "column",
+      "wide",
+      "pillar"
+    ],
+    "bytes": 13292,
+    "sha256": "abb37c90b79d9a8357f9e8719181bf87d7946d3bd169dd926877952018420b38"
+  },
+  {
+    "id": "architecture-stairs",
+    "name": "楼梯",
+    "group": "architecture",
+    "path": "architecture/stairs",
+    "tags": [
+      "stairs",
+      "steps"
+    ],
+    "bytes": 20960,
+    "sha256": "ab5ebf3ae7917251618aed7eee6d5e50f480be1c8178ac885728ef69013097e9"
+  },
+  {
+    "id": "architecture-stairs-open",
+    "name": "开放楼梯",
+    "group": "architecture",
+    "path": "architecture/stairs-open",
+    "tags": [
+      "stairs",
+      "open",
+      "steps"
+    ],
+    "bytes": 20456,
+    "sha256": "96b4f60d448f094d1277444b94e40c461beca4b2036038facfd12ccbdeea747a"
+  },
+  {
+    "id": "architecture-stairs-short",
+    "name": "矮楼梯",
+    "group": "architecture",
+    "path": "architecture/stairs-short",
+    "tags": [
+      "stairs",
+      "short",
+      "steps"
+    ],
+    "bytes": 16316,
+    "sha256": "2556732fc319bbfccc8a94a37cfd4c9ad20b7808e65ab07eeea61b48180df265"
+  },
+  {
+    "id": "architecture-stairs-narrow",
+    "name": "窄楼梯",
+    "group": "architecture",
+    "path": "architecture/stairs-narrow",
+    "tags": [
+      "stairs",
+      "narrow",
+      "steps"
+    ],
+    "bytes": 19012,
+    "sha256": "e903e9b3aa98ff797073dcad4633f3f31706257539db1fc7485840f7c06195d4"
+  },
+  {
+    "id": "architecture-roof-flat",
+    "name": "平屋顶",
+    "group": "architecture",
+    "path": "architecture/roof-flat",
+    "tags": [
+      "roof",
+      "flat"
+    ],
+    "bytes": 16124,
+    "sha256": "a3afbdfdecf1781e9b2f1333da5ca810eb7d3548e7ff8924b800768700748780"
+  },
+  {
+    "id": "city-building-a",
+    "name": "城市建筑 A",
+    "group": "city",
+    "path": "city/building-a",
+    "tags": [
+      "building",
+      "a"
+    ],
+    "bytes": 86356,
+    "sha256": "eff7e3380b14a90218027e8b8f47aab1fa78b99c795238c797fd45567edbe67b"
+  },
+  {
+    "id": "city-building-c",
+    "name": "城市建筑 B",
+    "group": "city",
+    "path": "city/building-c",
+    "tags": [
+      "building",
+      "c"
+    ],
+    "bytes": 82140,
+    "sha256": "3d7023386dff10e8e85fa1ff62520f3bd29f1776530d88503551fe6ea99f4fc9"
+  },
+  {
+    "id": "city-building-f",
+    "name": "城市建筑 C",
+    "group": "city",
+    "path": "city/building-f",
+    "tags": [
+      "building",
+      "f"
+    ],
+    "bytes": 114184,
+    "sha256": "388a175cc5d4558a34dd2a4f275c359d83038cd8dc5fffca9b3c53ee1456a9b2"
+  },
+  {
+    "id": "city-building-h",
+    "name": "城市建筑 D",
+    "group": "city",
+    "path": "city/building-h",
+    "tags": [
+      "building",
+      "h"
+    ],
+    "bytes": 99248,
+    "sha256": "d4a2e866596ffd4b5d786fdb9b7db0f093fb701dd2e719acbb7951eb205a58c5"
+  },
+  {
+    "id": "city-skyscraper-a",
+    "name": "摩天楼 A",
+    "group": "city",
+    "path": "city/skyscraper-a",
+    "tags": [
+      "skyscraper",
+      "a",
+      "tower"
+    ],
+    "bytes": 88036,
+    "sha256": "551c1a7b38421a2487ff86ae83908d3d04067e64aaf85a7f5db11d524014ec87"
+  },
+  {
+    "id": "city-skyscraper-c",
+    "name": "摩天楼 B",
+    "group": "city",
+    "path": "city/skyscraper-c",
+    "tags": [
+      "skyscraper",
+      "c",
+      "tower"
+    ],
+    "bytes": 114320,
+    "sha256": "6fe62ed5cf6076e671a1a014a649719bc490b7c5be7aa9c97314a4a6a4d40bf4"
+  },
+  {
+    "id": "city-house-a",
+    "name": "郊区住宅 A",
+    "group": "city",
+    "path": "city/house-a",
+    "tags": [
+      "house",
+      "a",
+      "home"
+    ],
+    "bytes": 80172,
+    "sha256": "619610613e8e06b4a466dbb7b999f7149e53699b5582fab9a58b3d6121b2bc84"
+  },
+  {
+    "id": "city-house-f",
+    "name": "郊区住宅 B",
+    "group": "city",
+    "path": "city/house-f",
+    "tags": [
+      "house",
+      "f",
+      "home"
+    ],
+    "bytes": 107588,
+    "sha256": "616a86a0f7c5eabf0a135ed64538269dead90f7625335c7d325baad7e9b5c327"
+  },
+  {
+    "id": "city-house-k",
+    "name": "郊区住宅 C",
+    "group": "city",
+    "path": "city/house-k",
+    "tags": [
+      "house",
+      "k",
+      "home"
+    ],
+    "bytes": 73512,
+    "sha256": "cb5f42f88f0ca6b7394c7ae4e0117e3320c9d1c52662dc670fe0bf31ec4c08cb"
+  },
+  {
+    "id": "city-factory-a",
+    "name": "工厂 A",
+    "group": "city",
+    "path": "city/factory-a",
+    "tags": [
+      "factory",
+      "a",
+      "industrial"
+    ],
+    "bytes": 134452,
+    "sha256": "55800d7630319d3d8a80b751dd7a9c3e71b5876cfa15150e213135e3f2326c84"
+  },
+  {
+    "id": "city-factory-d",
+    "name": "工厂 B",
+    "group": "city",
+    "path": "city/factory-d",
+    "tags": [
+      "factory",
+      "d",
+      "industrial"
+    ],
+    "bytes": 81672,
+    "sha256": "69c7f28fcee3d56300c49392223fd1b6efde1ba4f849ec8b511207daf4839665"
+  },
+  {
+    "id": "city-road",
+    "name": "道路模块",
+    "group": "city",
+    "path": "city/road",
+    "tags": [
+      "road",
+      "street"
+    ],
+    "bytes": 15272,
+    "sha256": "885afac8034336e03a2df2916cdf25295150f6d001ada4db189506c69acc7ef2"
+  },
+  {
+    "id": "city-crosswalk",
+    "name": "人行横道",
+    "group": "city",
+    "path": "city/crosswalk",
+    "tags": [
+      "crosswalk",
+      "crossing",
+      "zebra"
+    ],
+    "bytes": 17636,
+    "sha256": "7a1a322b16a83b4777a669d8d9b2ba9aaafbba49dab980d8ea24b151ebad2ee9"
+  },
+  {
+    "id": "city-road-bend",
+    "name": "弯道路段",
+    "group": "city",
+    "path": "city/road-bend",
+    "tags": [
+      "road",
+      "bend",
+      "street"
+    ],
+    "bytes": 25660,
+    "sha256": "24973936c451a58094375767cb70ca7c530cda97b08dd3801edc22fdac1e0913"
+  },
+  {
+    "id": "city-road-curve",
+    "name": "宽幅弯道",
+    "group": "city",
+    "path": "city/road-curve",
+    "tags": [
+      "road",
+      "curve",
+      "street"
+    ],
+    "bytes": 28248,
+    "sha256": "b57def3a209f827429bf7ef3852ab7f0c41915a4b20be84f157b73076526d464"
+  },
+  {
+    "id": "city-crossroad",
+    "name": "十字路口",
+    "group": "city",
+    "path": "city/crossroad",
+    "tags": [
+      "crossroad",
+      "intersection"
+    ],
+    "bytes": 18568,
+    "sha256": "91908f8d96ea996aef0615f9ffd179cbd9bb9bca9f694bd0d8846445061f45ee"
+  },
+  {
+    "id": "city-t-junction",
+    "name": "T形路口",
+    "group": "city",
+    "path": "city/t-junction",
+    "tags": [
+      "t",
+      "junction",
+      "intersection"
+    ],
+    "bytes": 17088,
+    "sha256": "7386a895fa77953bf135c1dfd29056e4fb5d80299f7ae4a2467fd0796a39b22f"
+  },
+  {
+    "id": "city-roundabout",
+    "name": "环岛",
+    "group": "city",
+    "path": "city/roundabout",
+    "tags": [
+      "roundabout"
+    ],
+    "bytes": 85584,
+    "sha256": "2346dd6a66df5365045705ca0df2552760afbd1e3e34d66bd0608a79e5699883"
+  },
+  {
+    "id": "city-road-end",
+    "name": "尽头路段",
+    "group": "city",
+    "path": "city/road-end",
+    "tags": [
+      "road",
+      "end",
+      "street"
+    ],
+    "bytes": 23840,
+    "sha256": "f38d06b67b46dd9320c74e75d05a1b1f1882bf2dba392650d1d012aec6c57596"
+  },
+  {
+    "id": "city-road-barrier",
+    "name": "护栏道路",
+    "group": "city",
+    "path": "city/road-barrier",
+    "tags": [
+      "road",
+      "barrier",
+      "guardrail"
+    ],
+    "bytes": 14516,
+    "sha256": "efd35bb68d6dcd4e00d21239dc4daf321aa3709c5eee0b46ef144dfd35e4d52c"
+  },
+  {
+    "id": "city-road-side",
+    "name": "路侧车道",
+    "group": "city",
+    "path": "city/road-side",
+    "tags": [
+      "road",
+      "side"
+    ],
+    "bytes": 15356,
+    "sha256": "7a9573b93094e8355d3d5250d7c0b29e065af444d395075dc111b1bb436c3e79"
+  },
+  {
+    "id": "city-sidewalk-corner",
+    "name": "人行道弯角",
+    "group": "city",
+    "path": "city/sidewalk-corner",
+    "tags": [
+      "sidewalk",
+      "corner"
+    ],
+    "bytes": 23524,
+    "sha256": "6436fb7e378ae104f0b62eea14661a04d883e9cb52b3f1f21de3c8e50fee319e"
+  },
+  {
+    "id": "city-road-bridge",
+    "name": "公路桥",
+    "group": "city",
+    "path": "city/road-bridge",
+    "tags": [
+      "road",
+      "bridge"
+    ],
+    "bytes": 28676,
+    "sha256": "567c68df44db7013cae1b117a7eb7ab8a5af6f7e9bebd896e481b0417feffc46"
+  },
+  {
+    "id": "city-bridge-pillar",
+    "name": "桥梁立柱",
+    "group": "city",
+    "path": "city/bridge-pillar",
+    "tags": [
+      "bridge",
+      "pillar"
+    ],
+    "bytes": 15432,
+    "sha256": "01cf4ba89244a36447d986db0fba54828defd51374d6ad389a0695749ce70d33"
+  },
+  {
+    "id": "city-bridge-pillar-wide",
+    "name": "宽桥梁立柱",
+    "group": "city",
+    "path": "city/bridge-pillar-wide",
+    "tags": [
+      "bridge",
+      "pillar",
+      "wide"
+    ],
+    "bytes": 15448,
+    "sha256": "a0a904fdf0a36c573fda634241a9aae53de7696a93739e6ff34097f470707645"
+  },
+  {
+    "id": "city-street-light",
+    "name": "路灯",
+    "group": "city",
+    "path": "city/street-light",
+    "tags": [
+      "street",
+      "light",
+      "lamp"
+    ],
+    "bytes": 18204,
+    "sha256": "845d225b8a650c8d730b796d0b585d3e7b4bdea8a27e664639ed6223ab746c0b"
+  },
+  {
+    "id": "city-street-light-double",
+    "name": "双臂路灯",
+    "group": "city",
+    "path": "city/street-light-double",
+    "tags": [
+      "street",
+      "light",
+      "double",
+      "lamp"
+    ],
+    "bytes": 21380,
+    "sha256": "b0f97ceef9f1354c725afda5e1e031cfe928fa7d603ad05584974e20a3cba48f"
+  },
+  {
+    "id": "city-street-light-square",
+    "name": "方形路灯",
+    "group": "city",
+    "path": "city/street-light-square",
+    "tags": [
+      "street",
+      "light",
+      "square",
+      "lamp"
+    ],
+    "bytes": 16508,
+    "sha256": "aff5ae770a44bb8472b6b40b26b9935450b1758ea3cba644eb69f613c8cae1b3"
+  },
+  {
+    "id": "city-street-light-square-double",
+    "name": "双臂方形路灯",
+    "group": "city",
+    "path": "city/street-light-square-double",
+    "tags": [
+      "street",
+      "light",
+      "square",
+      "double",
+      "lamp"
+    ],
+    "bytes": 17988,
+    "sha256": "e3df05d364aee5983e8c794e0a1e7e19b5d8eec730d374f1b39da00a9823c2ca"
+  },
+  {
+    "id": "city-traffic-light",
+    "name": "交通灯",
+    "group": "city",
+    "path": "city/traffic-light",
+    "tags": [
+      "traffic",
+      "light"
+    ],
+    "bytes": 25788,
+    "sha256": "f3f8db07364e6717cfd7b10c69d9feb37a830154bbb9fae5780b96d476adf76e"
+  },
+  {
+    "id": "city-traffic-light-hanging",
+    "name": "悬挂交通灯",
+    "group": "city",
+    "path": "city/traffic-light-hanging",
+    "tags": [
+      "traffic",
+      "light",
+      "hanging"
+    ],
+    "bytes": 26976,
+    "sha256": "5c83889958814bda145c6879e7e7a1e4d035c01ce2ea107554e6e9cf075c4cd9"
+  },
+  {
+    "id": "city-stop-sign",
+    "name": "停车标志",
+    "group": "city",
+    "path": "city/stop-sign",
+    "tags": [
+      "stop",
+      "sign"
+    ],
+    "bytes": 19024,
+    "sha256": "726446e328ac0ac32fe4863a8fc39fbda632a4b36ee7d31ff344045f010b27a9"
+  },
+  {
+    "id": "city-warning-sign",
+    "name": "道路警告牌",
+    "group": "city",
+    "path": "city/warning-sign",
+    "tags": [
+      "warning",
+      "sign"
+    ],
+    "bytes": 19540,
+    "sha256": "d65c66c5183fd6764ef56017a59393a4c398f437b9449e312652e23d6fbde167"
+  },
+  {
+    "id": "city-street-sign",
+    "name": "街道路牌",
+    "group": "city",
+    "path": "city/street-sign",
+    "tags": [
+      "street",
+      "sign"
+    ],
+    "bytes": 22724,
+    "sha256": "c6b5dc6a35f7e862e8aba8b195043f3f2cf02955af27030f61db537cee67feae"
+  },
+  {
+    "id": "city-highway-sign",
+    "name": "高速路牌",
+    "group": "city",
+    "path": "city/highway-sign",
+    "tags": [
+      "highway",
+      "sign"
+    ],
+    "bytes": 23624,
+    "sha256": "fab7c4e43cb643c7b60516161499694e0a52c3bb9407751d0b57cfbb3a929c73"
+  },
+  {
+    "id": "city-highway-sign-wide",
+    "name": "宽型高速路牌",
+    "group": "city",
+    "path": "city/highway-sign-wide",
+    "tags": [
+      "highway",
+      "sign",
+      "wide"
+    ],
+    "bytes": 21196,
+    "sha256": "b11269d0e1a5c8e5e5ad339a57c5061c660f93fa6eb96e1c2231217e40ebf9e7"
+  },
+  {
+    "id": "city-construction-barrier",
+    "name": "施工围挡",
+    "group": "city",
+    "path": "city/construction-barrier",
+    "tags": [
+      "construction",
+      "barrier"
+    ],
+    "bytes": 16428,
+    "sha256": "9e973f03fdb38aa9fbd60cadd813eac2de50f559a73b1e31ed6741cfe410099b"
+  },
+  {
+    "id": "city-construction-fence",
+    "name": "施工围栏",
+    "group": "city",
+    "path": "city/construction-fence",
+    "tags": [
+      "construction",
+      "fence"
+    ],
+    "bytes": 21928,
+    "sha256": "7b0bea39c79f16155ba18107c1d586ae4df442cdeb5bf1f55ae629b8e21cacf0"
+  },
+  {
+    "id": "city-construction-light",
+    "name": "施工警示灯",
+    "group": "city",
+    "path": "city/construction-light",
+    "tags": [
+      "construction",
+      "light"
+    ],
+    "bytes": 22232,
+    "sha256": "006da44850447f2d08bad97fdf00b17e25a96d7a79428cff002735406e1a80bb"
+  },
+  {
+    "id": "city-dumpster",
+    "name": "大型垃圾箱",
+    "group": "city",
+    "path": "city/dumpster",
+    "tags": [
+      "dumpster",
+      "trash",
+      "bin"
+    ],
+    "bytes": 28216,
+    "sha256": "cadad3ae276fceaa713ec2fefcfcbe5bc53876e918e8b7fd9bb947c96b7d576c"
+  },
+  {
+    "id": "city-power-pole",
+    "name": "电线杆",
+    "group": "city",
+    "path": "city/power-pole",
+    "tags": [
+      "power",
+      "pole",
+      "utility pole"
+    ],
+    "bytes": 41736,
+    "sha256": "967dc67947ee8ce70bf4457c3c82c2866f1c226ea1aead633c6e06872ba2016b"
+  },
+  {
+    "id": "city-power-pole-wide",
+    "name": "宽型电线杆",
+    "group": "city",
+    "path": "city/power-pole-wide",
+    "tags": [
+      "power",
+      "pole",
+      "wide",
+      "utility pole"
+    ],
+    "bytes": 50716,
+    "sha256": "e0247731a6fdb4d1f160b16e332ece212a9baf83dfea69ee8b0dee15e78da5ec"
+  },
+  {
+    "id": "city-power-lines",
+    "name": "架空电线",
+    "group": "city",
+    "path": "city/power-lines",
+    "tags": [
+      "power",
+      "lines",
+      "wires"
+    ],
+    "bytes": 17836,
+    "sha256": "61fed742e33f68e8efb966cb898f96bcd3e37be1f722e754e8b933d7cb1d7db6"
+  },
+  {
+    "id": "city-parasol",
+    "name": "户外遮阳伞",
+    "group": "city",
+    "path": "city/parasol",
+    "tags": [
+      "parasol",
+      "umbrella"
+    ],
+    "bytes": 18284,
+    "sha256": "073e22673f5a345328dd707b7a09ff42625e7e25e4faaca17b646c1f64b13527"
+  },
+  {
+    "id": "city-awning",
+    "name": "遮阳篷",
+    "group": "city",
+    "path": "city/awning",
+    "tags": [
+      "awning"
+    ],
+    "bytes": 15112,
+    "sha256": "eb689561f7acca1f6d124f5416b1c218186fee7040d5b86bf7415bf907d46664"
+  },
+  {
+    "id": "city-fence",
+    "name": "郊区围栏",
+    "group": "city",
+    "path": "city/fence",
+    "tags": [
+      "fence"
+    ],
+    "bytes": 18636,
+    "sha256": "2ed3c6c227aa0dfe405224470a79f3d260e2a7ee1703e7021459b583091c7895"
+  },
+  {
+    "id": "city-fence-low",
+    "name": "低围栏",
+    "group": "city",
+    "path": "city/fence-low",
+    "tags": [
+      "fence",
+      "low"
+    ],
+    "bytes": 24868,
+    "sha256": "2f1c630ef4fa128adb2242bd52594855860580e5b940afc7c3006b5c2f75711f"
+  },
+  {
+    "id": "city-fence-long",
+    "name": "长围栏",
+    "group": "city",
+    "path": "city/fence-long",
+    "tags": [
+      "fence",
+      "long"
+    ],
+    "bytes": 29704,
+    "sha256": "2e5a4aad41c292a77dc7c077546426aa9d05f9b7b0c1f0490ecf08c4cccbe30a"
+  },
+  {
+    "id": "city-fence-wide",
+    "name": "宽围栏",
+    "group": "city",
+    "path": "city/fence-wide",
+    "tags": [
+      "fence",
+      "wide"
+    ],
+    "bytes": 36776,
+    "sha256": "8e096501e126084f32027d511aa2a9a8335b7f4435105338465711aca89e3ff1"
+  },
+  {
+    "id": "city-driveway-long",
+    "name": "长车道",
+    "group": "city",
+    "path": "city/driveway-long",
+    "tags": [
+      "driveway",
+      "long"
+    ],
+    "bytes": 14076,
+    "sha256": "eca819ecf604b36eecbf5409b9d3b2814f0cf27078c475edf30830fc855566d5"
+  },
+  {
+    "id": "city-driveway-short",
+    "name": "短车道",
+    "group": "city",
+    "path": "city/driveway-short",
+    "tags": [
+      "driveway",
+      "short"
+    ],
+    "bytes": 14080,
+    "sha256": "7848025b55fe4a73e19ab68679a36528502e3862fc31f8a5f8a08f82cf48b267"
+  },
+  {
+    "id": "city-path-long",
+    "name": "长步道",
+    "group": "city",
+    "path": "city/path-long",
+    "tags": [
+      "path",
+      "long",
+      "walkway"
+    ],
+    "bytes": 14064,
+    "sha256": "00a2fccd329d053c6478c9d4a3a07b283919ce452ee3744284c6ce1fc251fffb"
+  },
+  {
+    "id": "city-path-short",
+    "name": "短步道",
+    "group": "city",
+    "path": "city/path-short",
+    "tags": [
+      "path",
+      "short",
+      "walkway"
+    ],
+    "bytes": 14068,
+    "sha256": "bfbf0a1fd30514e597162d5ad64e2f2b71b810e10d713bb33e1fa3af9e82e5a8"
+  },
+  {
+    "id": "city-path-stones",
+    "name": "石板步道",
+    "group": "city",
+    "path": "city/path-stones",
+    "tags": [
+      "path",
+      "stones"
+    ],
+    "bytes": 16500,
+    "sha256": "7cc9557906d939374e2dca213a5cac8c7bbeb716a444820e10f79170f57b8be1"
+  },
+  {
+    "id": "city-planter",
+    "name": "户外花箱",
+    "group": "city",
+    "path": "city/planter",
+    "tags": [
+      "planter"
+    ],
+    "bytes": 26044,
+    "sha256": "4ac48e005161402a5cc518db3714608ee174e92a2d9f6960044fcffe91fa2fcd"
+  },
+  {
+    "id": "city-chimney-large",
+    "name": "大型工业烟囱",
+    "group": "city",
+    "path": "city/chimney-large",
+    "tags": [
+      "chimney",
+      "large",
+      "smokestack"
+    ],
+    "bytes": 26672,
+    "sha256": "752f461439b949353578b01278d07bafd53b5281d09d7756891891c68ff1cb8d"
+  },
+  {
+    "id": "city-chimney-medium",
+    "name": "中型工业烟囱",
+    "group": "city",
+    "path": "city/chimney-medium",
+    "tags": [
+      "chimney",
+      "medium",
+      "smokestack"
+    ],
+    "bytes": 22620,
+    "sha256": "74a93ad6260be70fa70ebeb06ebd52860b4fc40098745c808853cdafb8213fd3"
+  },
+  {
+    "id": "city-tank",
+    "name": "工业储罐",
+    "group": "city",
+    "path": "city/tank",
+    "tags": [
+      "tank"
+    ],
+    "bytes": 33792,
+    "sha256": "513157939354b8aa3c7e280458d5c5158e1bdac9a190127e06bedeb5bb5a58e6"
+  },
+  {
+    "id": "city-water-tower",
+    "name": "水塔",
+    "group": "city",
+    "path": "city/water-tower",
+    "tags": [
+      "water",
+      "tower"
+    ],
+    "bytes": 76792,
+    "sha256": "bd993da3dc6f505631363b037cacaf037c1554716a577c09a5f7c1417f871a10"
+  },
+  {
+    "id": "city-shipping-container",
+    "name": "集装箱",
+    "group": "city",
+    "path": "city/shipping-container",
+    "tags": [
+      "shipping",
+      "container"
+    ],
+    "bytes": 37444,
+    "sha256": "24443fb74c5859bb3ce1678913c903f9f83b40e311c5c00e26bfd616a64bd55d"
+  },
+  {
+    "id": "vehicle-sedan",
+    "name": "轿车",
+    "group": "vehicle",
+    "path": "vehicle/sedan",
+    "tags": [
+      "sedan",
+      "car"
+    ],
+    "bytes": 87548,
+    "sha256": "838cdc6bd70485c8c9e96f1303f87f0baa780e9296b2213a11966a7ec202c24d"
+  },
+  {
+    "id": "vehicle-truck",
+    "name": "货车",
+    "group": "vehicle",
+    "path": "vehicle/truck",
+    "tags": [
+      "truck",
+      "lorry"
+    ],
+    "bytes": 90380,
+    "sha256": "5f4e4edd3adc0b17c8ef4e2003251896a1222b9ed0027ccbc38f9286c58d49b5"
+  },
+  {
+    "id": "vehicle-taxi",
+    "name": "出租车",
+    "group": "vehicle",
+    "path": "vehicle/taxi",
+    "tags": [
+      "taxi",
+      "cab",
+      "car"
+    ],
+    "bytes": 87804,
+    "sha256": "b733cfa25f21055e26151fc7ef8dc90a27f7d28ed2fa8496db805ce3734b7dd6"
+  },
+  {
+    "id": "vehicle-police",
+    "name": "警车",
+    "group": "vehicle",
+    "path": "vehicle/police",
+    "tags": [
+      "police",
+      "car"
+    ],
+    "bytes": 101260,
+    "sha256": "b6fc2f5e3558edf7d9308df1c39a5751fadabc8f98a3ef5637fc3a0c7af790f7"
+  },
+  {
+    "id": "vehicle-ambulance",
+    "name": "救护车",
+    "group": "vehicle",
+    "path": "vehicle/ambulance",
+    "tags": [
+      "ambulance"
+    ],
+    "bytes": 114804,
+    "sha256": "cf25bbb4c0c38d8e2f6180bcef3ccdf0f19708b5c5ed9ff18bc8cac9728710d6"
+  },
+  {
+    "id": "vehicle-firetruck",
+    "name": "消防车",
+    "group": "vehicle",
+    "path": "vehicle/firetruck",
+    "tags": [
+      "firetruck"
+    ],
+    "bytes": 114940,
+    "sha256": "bb31fd73e445b77c8682fe91ab13d5c6ef5aec0b635dc40daf3abfd9d344507f"
+  },
+  {
+    "id": "vehicle-van",
+    "name": "厢式车",
+    "group": "vehicle",
+    "path": "vehicle/van",
+    "tags": [
+      "van"
+    ],
+    "bytes": 89944,
+    "sha256": "d586b2cc29729a8f21529d140295ef0d22ca8b67572c32b55bcc454602e7884a"
+  },
+  {
+    "id": "vehicle-delivery",
+    "name": "配送车",
+    "group": "vehicle",
+    "path": "vehicle/delivery",
+    "tags": [
+      "delivery"
+    ],
+    "bytes": 119676,
+    "sha256": "5321bf625b0f190626f0d6b1c980d3dd5822fe3b08e12bcaa867744d5f724360"
+  },
+  {
+    "id": "vehicle-suv",
+    "name": "越野车",
+    "group": "vehicle",
+    "path": "vehicle/suv",
+    "tags": [
+      "suv",
+      "car"
+    ],
+    "bytes": 105356,
+    "sha256": "a797c3319a461c36cde82f7362b3eadd2f28e79555b440d80975c0091863e10c"
+  },
+  {
+    "id": "vehicle-sports-car",
+    "name": "跑车",
+    "group": "vehicle",
+    "path": "vehicle/sports-car",
+    "tags": [
+      "sports",
+      "car"
+    ],
+    "bytes": 91188,
+    "sha256": "0ef32ff5b2260f4dcde3981467bfd6a0677cdcd494d7429bfb655884fa97946e"
+  },
+  {
+    "id": "vehicle-hatchback",
+    "name": "两厢车",
+    "group": "vehicle",
+    "path": "vehicle/hatchback",
+    "tags": [
+      "hatchback",
+      "car"
+    ],
+    "bytes": 104728,
+    "sha256": "24a72ca6e8d1ca7b61e0608b4a4f77f2bf73f5c0534034683e654b3719155ea1"
+  },
+  {
+    "id": "vehicle-tractor",
+    "name": "拖拉机",
+    "group": "vehicle",
+    "path": "vehicle/tractor",
+    "tags": [
+      "tractor"
+    ],
+    "bytes": 133448,
+    "sha256": "358e75d67ef2099e2d7c2bba1c2dab3f5e2e375e1ebbbaec72d55effe07854a0"
+  },
+  {
+    "id": "vehicle-garbage-truck",
+    "name": "垃圾清运车",
+    "group": "vehicle",
+    "path": "vehicle/garbage-truck",
+    "tags": [
+      "garbage",
+      "truck"
+    ],
+    "bytes": 139628,
+    "sha256": "fe6810e4fedfb7f97b6c05e4fd20538cc6ab48c4580e23747f04a7fa4c227b24"
+  },
+  {
+    "id": "vehicle-race-car",
+    "name": "赛车",
+    "group": "vehicle",
+    "path": "vehicle/race-car",
+    "tags": [
+      "race",
+      "car"
+    ],
+    "bytes": 81972,
+    "sha256": "dd76cd8d9b79d9e538dbe1d84a1a1101be9c9d0ae4711893c36cb8f5b8012977"
+  },
+  {
+    "id": "vehicle-suv-luxury",
+    "name": "豪华越野车",
+    "group": "vehicle",
+    "path": "vehicle/suv-luxury",
+    "tags": [
+      "suv",
+      "luxury",
+      "car"
+    ],
+    "bytes": 90108,
+    "sha256": "4564de17ded0014e5172481c3ffb2f79fbdf0cd2c4ca1dab7274428ab76cdd1c"
+  },
+  {
+    "id": "vehicle-flatbed-truck",
+    "name": "平板货车",
+    "group": "vehicle",
+    "path": "vehicle/flatbed-truck",
+    "tags": [
+      "flatbed",
+      "truck"
+    ],
+    "bytes": 97952,
+    "sha256": "9b55e0d0b1ae1e68ae0275677c463cb94b939295ed46115b2f1ce69a8c89c728"
+  },
+  {
+    "id": "vehicle-loader",
+    "name": "装载机",
+    "group": "vehicle",
+    "path": "vehicle/loader",
+    "tags": [
+      "loader",
+      "bulldozer"
+    ],
+    "bytes": 165636,
+    "sha256": "c6d017884a8eb6c00c1bb41e32fa16d68c3153b3337845ab2d61cfe24d41059c"
+  },
+  {
+    "id": "vehicle-race-car-future",
+    "name": "未来赛车",
+    "group": "vehicle",
+    "path": "vehicle/race-car-future",
+    "tags": [
+      "race",
+      "car",
+      "future"
+    ],
+    "bytes": 86124,
+    "sha256": "5d932fdecea5b3878da22c996c62272d5ffa99da037d88b8639c94f284a3ea6b"
+  },
+  {
+    "id": "vehicle-kart",
+    "name": "卡丁车",
+    "group": "vehicle",
+    "path": "vehicle/kart",
+    "tags": [
+      "kart",
+      "go-kart"
+    ],
+    "bytes": 142004,
+    "sha256": "c7e235b6db65a19f71ab63972e6c5ec5dc06bf8432698bdb7bbbb1b96e6eb08e"
+  },
+  {
+    "id": "vehicle-canoe",
+    "name": "独木舟",
+    "group": "vehicle",
+    "path": "vehicle/canoe",
+    "tags": [
+      "canoe",
+      "boat"
+    ],
+    "bytes": 12400,
+    "sha256": "4cbe78fbce0c3e5aba6c2dee59c4ecbce8cf39e243105abc18e648113d01c7b0"
+  },
+  {
+    "id": "prop-crate",
+    "name": "木箱",
+    "group": "prop",
+    "path": "prop/crate",
+    "tags": [
+      "crate",
+      "box"
+    ],
+    "bytes": 17164,
+    "sha256": "baae0e5f920d1c04c7e4629d858ddf29cc4c4e38e2fe4f3878f61b1e436d7633"
+  },
+  {
+    "id": "prop-monitor",
+    "name": "电脑显示器",
+    "group": "prop",
+    "path": "prop/monitor",
+    "tags": [
+      "monitor",
+      "screen"
+    ],
+    "bytes": 5088,
+    "sha256": "428316fe367a3a63ba74a5ac682b7a9120ea02facac9d094431f9bb9a6fccdd0"
+  },
+  {
+    "id": "prop-cardboard-box",
+    "name": "纸箱",
+    "group": "prop",
+    "path": "prop/cardboard-box",
+    "tags": [
+      "cardboard",
+      "box"
+    ],
+    "bytes": 4256,
+    "sha256": "a3bce0f097faac842dc08224a2b078c216bdc1fba9f52b8c0c6db1f73bf7d367"
+  },
+  {
+    "id": "prop-cardboard-box-open",
+    "name": "开口纸箱",
+    "group": "prop",
+    "path": "prop/cardboard-box-open",
+    "tags": [
+      "cardboard",
+      "box",
+      "open"
+    ],
+    "bytes": 4272,
+    "sha256": "79bb4e71aab98b2c2f95795bd6909bcb9ab4f9815281ad4a9dea9dc9d54b2a59"
+  },
+  {
+    "id": "prop-laptop",
+    "name": "笔记本电脑",
+    "group": "prop",
+    "path": "prop/laptop",
+    "tags": [
+      "laptop"
+    ],
+    "bytes": 4328,
+    "sha256": "cc5ce8d12b737e691a345310df24ea3bdc5a940bcc18d1aac66b503843236f4a"
+  },
+  {
+    "id": "prop-television",
+    "name": "电视机",
+    "group": "prop",
+    "path": "prop/television",
+    "tags": [
+      "television",
+      "tv"
+    ],
+    "bytes": 4980,
+    "sha256": "090b1f27c163b4c7a34d70b8ac5ac604c11a1ec4d0199d61cc4039dc4f8fd693"
+  },
+  {
+    "id": "prop-television-vintage",
+    "name": "复古电视机",
+    "group": "prop",
+    "path": "prop/television-vintage",
+    "tags": [
+      "television",
+      "vintage",
+      "tv"
+    ],
+    "bytes": 15260,
+    "sha256": "cf66f514e48923cd3cd82c4debe285bd1b61a8d7f57e24819d0249cdc8b515c6"
+  },
+  {
+    "id": "prop-radio",
+    "name": "收音机",
+    "group": "prop",
+    "path": "prop/radio",
+    "tags": [
+      "radio"
+    ],
+    "bytes": 19996,
+    "sha256": "ee4966d9fc9210213aabd4e14f1e4ac1b57915ac9339dd35363affcd9404a1ff"
+  },
+  {
+    "id": "prop-books",
+    "name": "书籍",
+    "group": "prop",
+    "path": "prop/books",
+    "tags": [
+      "books"
+    ],
+    "bytes": 5204,
+    "sha256": "b2d7695d3643212302f60a719b0d563c9632056ab837260e66dca9787737c4d8"
+  },
+  {
+    "id": "prop-keyboard",
+    "name": "键盘",
+    "group": "prop",
+    "path": "prop/keyboard",
+    "tags": [
+      "keyboard"
+    ],
+    "bytes": 2768,
+    "sha256": "2626b8d89f7a87e412ea920dbc749af53276d822044e9abb18c17fd0a2d15b2f"
+  },
+  {
+    "id": "prop-mouse",
+    "name": "鼠标",
+    "group": "prop",
+    "path": "prop/mouse",
+    "tags": [
+      "mouse"
+    ],
+    "bytes": 4692,
+    "sha256": "fb0c2e941dde3b95fa633df0515651c56ac4c8b77eac7f479723319f1b950e0d"
+  },
+  {
+    "id": "prop-speaker",
+    "name": "音箱",
+    "group": "prop",
+    "path": "prop/speaker",
+    "tags": [
+      "speaker"
+    ],
+    "bytes": 12564,
+    "sha256": "6ab686d4340b5d2678d7b4110b92893fe408cabd55f62f5a586213804b41ca56"
+  },
+  {
+    "id": "prop-toaster",
+    "name": "烤面包机",
+    "group": "prop",
+    "path": "prop/toaster",
+    "tags": [
+      "toaster"
+    ],
+    "bytes": 11840,
+    "sha256": "1de0d5e7864a49309bbf3d318c94f832825fc55a114f5f7ef50a12b13c2b5764"
+  },
+  {
+    "id": "prop-coffee-machine",
+    "name": "咖啡机",
+    "group": "prop",
+    "path": "prop/coffee-machine",
+    "tags": [
+      "coffee",
+      "machine"
+    ],
+    "bytes": 10424,
+    "sha256": "0ba78f04c7ca2361b2550d8e0c8d34902ab0b6ef543875bf9b51beee0d410a42"
+  },
+  {
+    "id": "prop-microwave",
+    "name": "微波炉",
+    "group": "prop",
+    "path": "prop/microwave",
+    "tags": [
+      "microwave"
+    ],
+    "bytes": 8668,
+    "sha256": "e259fa082e3c1ae42993ff3415ed0d4ddff6fc89582c7e704edfd7f2c79c70e7"
+  },
+  {
+    "id": "prop-blender",
+    "name": "搅拌机",
+    "group": "prop",
+    "path": "prop/blender",
+    "tags": [
+      "blender"
+    ],
+    "bytes": 14628,
+    "sha256": "0eca8600af1f45a80df54bf9504508db51913e174c1e8485e341fb77ab1927b8"
+  },
+  {
+    "id": "prop-pillow",
+    "name": "抱枕",
+    "group": "prop",
+    "path": "prop/pillow",
+    "tags": [
+      "pillow",
+      "cushion"
+    ],
+    "bytes": 4012,
+    "sha256": "b5a169be26c937b6c592b9997e9f6dbd876a5c79c759e53fbb9a77493f9d13cd"
+  },
+  {
+    "id": "prop-mirror",
+    "name": "壁镜",
+    "group": "prop",
+    "path": "prop/mirror",
+    "tags": [
+      "mirror"
+    ],
+    "bytes": 5324,
+    "sha256": "200d27f66b7e2eaced1b6b0bdd1091b3fc11a31ac5e368b1c9720fe055f51ceb"
+  },
+  {
+    "id": "prop-ceiling-fan",
+    "name": "吊扇",
+    "group": "prop",
+    "path": "prop/ceiling-fan",
+    "tags": [
+      "ceiling",
+      "fan"
+    ],
+    "bytes": 12080,
+    "sha256": "acef946e29ce67be9dcef103ee23ad2d0c01cd2ef0ac28f85d5316fc60e183c2"
+  },
+  {
+    "id": "prop-coat-rack",
+    "name": "衣帽架",
+    "group": "prop",
+    "path": "prop/coat-rack",
+    "tags": [
+      "coat",
+      "rack"
+    ],
+    "bytes": 10600,
+    "sha256": "905ffc50263e3de51b93a48a27538ae4e231d5d197ea545e3cdcab249885f9b2"
+  },
+  {
+    "id": "prop-teddy-bear",
+    "name": "玩具熊",
+    "group": "prop",
+    "path": "prop/teddy-bear",
+    "tags": [
+      "teddy",
+      "bear",
+      "toy"
+    ],
+    "bytes": 9260,
+    "sha256": "1802a2199927c59bae615b9c62846fe6e674a8076f1e8586df3dcd8897dec2c5"
+  },
+  {
+    "id": "prop-potted-plant",
+    "name": "盆栽",
+    "group": "prop",
+    "path": "prop/potted-plant",
+    "tags": [
+      "potted",
+      "plant"
+    ],
+    "bytes": 5728,
+    "sha256": "1d846212239428be0e887f352c6479e3d2caea9dc7fb8c78c436586675fef724"
+  },
+  {
+    "id": "prop-trash-can",
+    "name": "垃圾桶",
+    "group": "prop",
+    "path": "prop/trash-can",
+    "tags": [
+      "trash",
+      "can",
+      "bin"
+    ],
+    "bytes": 5136,
+    "sha256": "4e7cad754355d31dc47c6f02f7d8a2d161d78210d8fafce78b6ecfc5c93e0eff"
+  },
+  {
+    "id": "prop-washing-machine",
+    "name": "洗衣机",
+    "group": "prop",
+    "path": "prop/washing-machine",
+    "tags": [
+      "washing",
+      "machine"
+    ],
+    "bytes": 37944,
+    "sha256": "c05ea013007b6e30f1a563f041635781268f7b593881432deee382202f85bb84"
+  },
+  {
+    "id": "prop-traffic-cone",
+    "name": "交通锥",
+    "group": "prop",
+    "path": "prop/traffic-cone",
+    "tags": [
+      "traffic",
+      "cone"
+    ],
+    "bytes": 16436,
+    "sha256": "302ce9190280160d3e7564bbe803f153f38b7fb3060b4666a65d65594fef3bf2"
+  },
+  {
+    "id": "prop-tent-closed",
+    "name": "封闭露营帐篷",
+    "group": "prop",
+    "path": "prop/tent-closed",
+    "tags": [
+      "tent",
+      "closed"
+    ],
+    "bytes": 12196,
+    "sha256": "76c880aef18b48a03f420d09978e9997f6585ebaf8dd4fd60f8bd9800670a6c9"
+  },
+  {
+    "id": "prop-tent-open",
+    "name": "开放露营帐篷",
+    "group": "prop",
+    "path": "prop/tent-open",
+    "tags": [
+      "tent",
+      "open"
+    ],
+    "bytes": 12188,
+    "sha256": "e657e560423bd49b2c8ce153a30cac58d52acf9ac29a1292febf48730cbbbdd5"
+  },
+  {
+    "id": "prop-campfire-stones",
+    "name": "石圈篝火",
+    "group": "prop",
+    "path": "prop/campfire-stones",
+    "tags": [
+      "campfire",
+      "stones"
+    ],
+    "bytes": 13860,
+    "sha256": "d9db7f770fab51cd8835dd822b5c0688bf9db6404262ed8b3922203e40ec34ab"
+  },
+  {
+    "id": "prop-campfire-logs",
+    "name": "原木篝火",
+    "group": "prop",
+    "path": "prop/campfire-logs",
+    "tags": [
+      "campfire",
+      "logs"
+    ],
+    "bytes": 7256,
+    "sha256": "2bff0d82957ce299d7b1f3c8a4eb0121d8c853ed1259006f50b521a62aad6c42"
+  },
+  {
+    "id": "prop-paddle",
+    "name": "独木舟桨",
+    "group": "prop",
+    "path": "prop/paddle",
+    "tags": [
+      "paddle",
+      "oar"
+    ],
+    "bytes": 3108,
+    "sha256": "2543206ed4ee1415622f000398bdc6ac6d181e36189a3e4cafc4d376d344a817"
+  },
+  {
+    "id": "prop-barrel",
+    "name": "木桶",
+    "group": "prop",
+    "path": "prop/barrel",
+    "tags": [
+      "barrel"
+    ],
+    "bytes": 31360,
+    "sha256": "952882706c4cec7b4372e038d637ce3e9200ab4179565e75176ece0fb0014a24"
+  },
+  {
+    "id": "prop-chest",
+    "name": "宝箱",
+    "group": "prop",
+    "path": "prop/chest",
+    "tags": [
+      "chest",
+      "treasure"
+    ],
+    "bytes": 32544,
+    "sha256": "bc5a65e9cd061da37eb01694fabdb6b7f55b2cd0a8d4aca3b09a449c14cfc86d"
+  },
+  {
+    "id": "prop-bucket",
+    "name": "水桶",
+    "group": "prop",
+    "path": "prop/bucket",
+    "tags": [
+      "bucket"
+    ],
+    "bytes": 12964,
+    "sha256": "7e713020868563d493cc944b490b45c50819b5f7c217164749b843810f3e822e"
+  },
+  {
+    "id": "prop-axe",
+    "name": "斧头",
+    "group": "prop",
+    "path": "prop/axe",
+    "tags": [
+      "axe",
+      "tool"
+    ],
+    "bytes": 13636,
+    "sha256": "4d1ceccbc33c7b6a6e4bfbcf8c9f5391774d2dd584e2a5f3356d24cad444eb58"
+  },
+  {
+    "id": "prop-shovel",
+    "name": "铁锹",
+    "group": "prop",
+    "path": "prop/shovel",
+    "tags": [
+      "shovel",
+      "tool"
+    ],
+    "bytes": 15644,
+    "sha256": "ef864e25062a84d99558786860b721c2be46a19220abd0b0cc155cc66e5bf2f7"
+  },
+  {
+    "id": "prop-hammer",
+    "name": "锤子",
+    "group": "prop",
+    "path": "prop/hammer",
+    "tags": [
+      "hammer",
+      "tool"
+    ],
+    "bytes": 12164,
+    "sha256": "cd3df94b62fa18259100afde4789b28b0b72aab02e718672b5f79b169e0903d7"
+  },
+  {
+    "id": "prop-pickaxe",
+    "name": "镐",
+    "group": "prop",
+    "path": "prop/pickaxe",
+    "tags": [
+      "pickaxe",
+      "tool"
+    ],
+    "bytes": 13256,
+    "sha256": "1d34c4c15730da4428edce2bb9b5f6abf002e6920744518371de6cfc8c0e39fd"
+  },
+  {
+    "id": "prop-workbench",
+    "name": "工作台",
+    "group": "prop",
+    "path": "prop/workbench",
+    "tags": [
+      "workbench"
+    ],
+    "bytes": 25340,
+    "sha256": "fce34a8a3ac16cba7d6323f737f1965c56adbbeab5db4ac372f40380094e1241"
+  },
+  {
+    "id": "prop-signpost",
+    "name": "路标",
+    "group": "prop",
+    "path": "prop/signpost",
+    "tags": [
+      "signpost"
+    ],
+    "bytes": 11804,
+    "sha256": "e42acad9de390e062bf1f6c9af8975fe2f915f713730c142c8472bddadcb9533"
+  },
+  {
+    "id": "nature-bush",
+    "name": "灌木",
+    "group": "nature",
+    "path": "nature/bush",
+    "tags": [
+      "bush",
+      "shrub"
+    ],
+    "bytes": 3416,
+    "sha256": "e5e0c53a679f882f68c12c157a1ca90aad142a7b3494ce491abef8d48e1b0ee9"
+  },
+  {
+    "id": "nature-bush-small",
+    "name": "小灌木",
+    "group": "nature",
+    "path": "nature/bush-small",
+    "tags": [
+      "bush",
+      "small",
+      "shrub"
+    ],
+    "bytes": 2464,
+    "sha256": "f33d2f49e5889b1db394d4df091d72a977ce42c9ad1e47df77263ec9ee06f613"
+  },
+  {
+    "id": "nature-bush-large",
+    "name": "大型灌木",
+    "group": "nature",
+    "path": "nature/bush-large",
+    "tags": [
+      "bush",
+      "large",
+      "shrub"
+    ],
+    "bytes": 5052,
+    "sha256": "724a6392bbbabfcc1dafa94acee4570da421fdc289a8f7950eb3668ec2fb2ac6"
+  },
+  {
+    "id": "nature-bush-triangle",
+    "name": "三角灌木",
+    "group": "nature",
+    "path": "nature/bush-triangle",
+    "tags": [
+      "bush",
+      "triangle",
+      "shrub"
+    ],
+    "bytes": 3092,
+    "sha256": "3a87139b2283bdd454754b47a3602be4603dd7bbcbe39789670317a6d8f9aa70"
+  },
+  {
+    "id": "nature-bush-triangle-large",
+    "name": "大型三角灌木",
+    "group": "nature",
+    "path": "nature/bush-triangle-large",
+    "tags": [
+      "bush",
+      "triangle",
+      "large",
+      "shrub"
+    ],
+    "bytes": 3568,
+    "sha256": "8e05c179565c7572e63b56073731de01ed444d1e12e1f7477740bb5072a41c14"
+  },
+  {
+    "id": "nature-tree-oak",
+    "name": "橡树",
+    "group": "nature",
+    "path": "nature/tree-oak",
+    "tags": [
+      "tree",
+      "oak"
+    ],
+    "bytes": 11540,
+    "sha256": "b58fb681aeee3c5b3bbad6ef56ff78c2cbaf179fce7f327d32a0f3409671823a"
+  },
+  {
+    "id": "nature-tree-default",
+    "name": "阔叶树",
+    "group": "nature",
+    "path": "nature/tree-default",
+    "tags": [
+      "tree",
+      "default"
+    ],
+    "bytes": 7356,
+    "sha256": "c4f2bd2d98dcf58bbc316521c3976198d32c7a05a2183885826e2c6f3cc9f08b"
+  },
+  {
+    "id": "nature-tree-fat",
+    "name": "阔冠树",
+    "group": "nature",
+    "path": "nature/tree-fat",
+    "tags": [
+      "tree",
+      "fat"
+    ],
+    "bytes": 4272,
+    "sha256": "02142a3cf038075cf9fd94b9dcee9122d12be960413f5761d171cdde118c31a1"
+  },
+  {
+    "id": "nature-tree-blocks",
+    "name": "积木树",
+    "group": "nature",
+    "path": "nature/tree-blocks",
+    "tags": [
+      "tree",
+      "blocks"
+    ],
+    "bytes": 7952,
+    "sha256": "ba5657ef657b5b509e0e66d6105c3646d07fe7acc6b6935f9cc6c6afaa5028aa"
+  },
+  {
+    "id": "nature-tree-cone",
+    "name": "锥形树",
+    "group": "nature",
+    "path": "nature/tree-cone",
+    "tags": [
+      "tree",
+      "cone"
+    ],
+    "bytes": 8524,
+    "sha256": "09e9757eb63a5af2c6629c884028d120c9dd2e3d5bec020049c682f56c9bfca7"
+  },
+  {
+    "id": "nature-tree-pine",
+    "name": "松树",
+    "group": "nature",
+    "path": "nature/tree-pine",
+    "tags": [
+      "tree",
+      "pine"
+    ],
+    "bytes": 13552,
+    "sha256": "0c31d1f8be9175439e6b943da91537c7c7e96efe8fe80ecff50c305efc5e9c82"
+  },
+  {
+    "id": "nature-tree-pine-tall",
+    "name": "高松",
+    "group": "nature",
+    "path": "nature/tree-pine-tall",
+    "tags": [
+      "tree",
+      "pine",
+      "tall"
+    ],
+    "bytes": 8420,
+    "sha256": "2fbc563d8d2b168cd86ad81ac67a206bf7f91471bd5b055d5ff1251c06987aba"
+  },
+  {
+    "id": "nature-tree-pine-small",
+    "name": "矮松",
+    "group": "nature",
+    "path": "nature/tree-pine-small",
+    "tags": [
+      "tree",
+      "pine",
+      "small"
+    ],
+    "bytes": 10008,
+    "sha256": "dfe2a043f7917960218c4e3bd69872a84402a4a026272d1cc2159f9bfa32769c"
+  },
+  {
+    "id": "nature-tree-fir",
+    "name": "冷杉",
+    "group": "nature",
+    "path": "nature/tree-fir",
+    "tags": [
+      "tree",
+      "fir"
+    ],
+    "bytes": 11448,
+    "sha256": "3b77eb161a4f143bcd7d4671dd3f4c3b089e7f9309fda394133ba96c356790d8"
+  },
+  {
+    "id": "nature-tree-palm",
+    "name": "棕榈树",
+    "group": "nature",
+    "path": "nature/tree-palm",
+    "tags": [
+      "tree",
+      "palm"
+    ],
+    "bytes": 10704,
+    "sha256": "07f2d89cdf58563c0410358563bd3cacbe17f6b9e231c788ad1c64e3fa2703b5"
+  },
+  {
+    "id": "nature-tree-palm-bend",
+    "name": "弯曲棕榈树",
+    "group": "nature",
+    "path": "nature/tree-palm-bend",
+    "tags": [
+      "tree",
+      "palm",
+      "bend"
+    ],
+    "bytes": 11652,
+    "sha256": "7e10312b25400880a74a1c411fabb2b2473fde71cf9066c090e109dd03856638"
+  },
+  {
+    "id": "nature-tree-palm-detailed",
+    "name": "精细棕榈树",
+    "group": "nature",
+    "path": "nature/tree-palm-detailed",
+    "tags": [
+      "tree",
+      "palm",
+      "detailed"
+    ],
+    "bytes": 16668,
+    "sha256": "1c58e793301716060cca7dec1dae52d8f9754819ca7339898c0cb9e48390e0ad"
+  },
+  {
+    "id": "nature-tree-suburban-large",
+    "name": "郊区大树",
+    "group": "nature",
+    "path": "nature/tree-suburban-large",
+    "tags": [
+      "tree",
+      "suburban",
+      "large"
+    ],
+    "bytes": 15952,
+    "sha256": "7d2a800c630e3c94236cc5323508211e58581aa20d14e7b2d83551dc1b03762c"
+  },
+  {
+    "id": "nature-tree-suburban-small",
+    "name": "郊区小树",
+    "group": "nature",
+    "path": "nature/tree-suburban-small",
+    "tags": [
+      "tree",
+      "suburban",
+      "small"
+    ],
+    "bytes": 15952,
+    "sha256": "53fc0598feff4ff1ebe86b41d1ad5c438229a2912df36ca15b6422fa98a79342"
+  },
+  {
+    "id": "nature-grass",
+    "name": "草丛",
+    "group": "nature",
+    "path": "nature/grass",
+    "tags": [
+      "grass"
+    ],
+    "bytes": 9064,
+    "sha256": "e0495cb64f0852fbaae98be4b28018cec58c5ca4319101f4f8e55e63820134ee"
+  },
+  {
+    "id": "nature-grass-leafy",
+    "name": "宽叶草丛",
+    "group": "nature",
+    "path": "nature/grass-leafy",
+    "tags": [
+      "grass",
+      "leafy"
+    ],
+    "bytes": 10996,
+    "sha256": "0776964a6499a1f76207755eec4ba8282af312084cf43212f3077fbe050f56d3"
+  },
+  {
+    "id": "nature-reeds",
+    "name": "芦苇",
+    "group": "nature",
+    "path": "nature/reeds",
+    "tags": [
+      "reeds"
+    ],
+    "bytes": 2732,
+    "sha256": "0302f581aa7fb2de35c7df6b364405f67b78825fe7eb561fc6026740aecc8984"
+  },
+  {
+    "id": "nature-flower-red",
+    "name": "花卉",
+    "group": "nature",
+    "path": "nature/flower-red",
+    "tags": [
+      "flower",
+      "red"
+    ],
+    "bytes": 5524,
+    "sha256": "a6c6ab1e1fe8bd968582ad8f3e89dff06c90dcaf9368665f2e807657cca21245"
+  },
+  {
+    "id": "nature-flower-yellow",
+    "name": "黄花",
+    "group": "nature",
+    "path": "nature/flower-yellow",
+    "tags": [
+      "flower",
+      "yellow"
+    ],
+    "bytes": 5536,
+    "sha256": "3aeedb8a68300db85ed83962cdcaa48f920cabe07b5371106d4bb514808caa7f"
+  },
+  {
+    "id": "nature-flower-purple",
+    "name": "紫花",
+    "group": "nature",
+    "path": "nature/flower-purple",
+    "tags": [
+      "flower",
+      "purple"
+    ],
+    "bytes": 5524,
+    "sha256": "ba2134249b2672f2c0b6e19b538714321d0fbb83be155fe373cf2f437542ffaa"
+  },
+  {
+    "id": "nature-mushroom",
+    "name": "蘑菇",
+    "group": "nature",
+    "path": "nature/mushroom",
+    "tags": [
+      "mushroom"
+    ],
+    "bytes": 4868,
+    "sha256": "4135e185e1bc3323502187b2816163ec7298427d5a40598b2521dc8f22ff1a36"
+  },
+  {
+    "id": "nature-mushroom-tall",
+    "name": "高脚蘑菇",
+    "group": "nature",
+    "path": "nature/mushroom-tall",
+    "tags": [
+      "mushroom",
+      "tall"
+    ],
+    "bytes": 4972,
+    "sha256": "64c10049c542b4516aec52f2f571ab645f84dc552ef9156eb28fb76f9a0d950a"
+  },
+  {
+    "id": "nature-cactus",
+    "name": "仙人掌",
+    "group": "nature",
+    "path": "nature/cactus",
+    "tags": [
+      "cactus"
+    ],
+    "bytes": 7652,
+    "sha256": "c05d644462540dfcce78da5ef855b93d45ac392e32bd07640bb11b020f5764fb"
+  },
+  {
+    "id": "nature-cactus-short",
+    "name": "矮仙人掌",
+    "group": "nature",
+    "path": "nature/cactus-short",
+    "tags": [
+      "cactus",
+      "short"
+    ],
+    "bytes": 7056,
+    "sha256": "71e488f01ae34f3f6579a936928ad9af4367319c55d8b3a4bb380bc94426cf77"
+  },
+  {
+    "id": "nature-boulder",
+    "name": "巨石",
+    "group": "nature",
+    "path": "nature/boulder",
+    "tags": [
+      "boulder",
+      "rock"
+    ],
+    "bytes": 5868,
+    "sha256": "86ecb030161bc5e7e735a0ea96ea4d8c8229fe4345ab319c373e08c8f589b939"
+  },
+  {
+    "id": "nature-rock-tall",
+    "name": "立岩",
+    "group": "nature",
+    "path": "nature/rock-tall",
+    "tags": [
+      "rock",
+      "tall"
+    ],
+    "bytes": 9304,
+    "sha256": "f1bfb0e3849161b95b451aef03eef43637caf14faf0d1e0590759915fb1c4d3a"
+  },
+  {
+    "id": "nature-rock-flat",
+    "name": "扁平岩石",
+    "group": "nature",
+    "path": "nature/rock-flat",
+    "tags": [
+      "rock",
+      "flat",
+      "stone"
+    ],
+    "bytes": 2476,
+    "sha256": "5a11976f395c9018d858a5fa0de5f67764c259b4bdf8fc991fd79077e740142f"
+  },
+  {
+    "id": "nature-pebbles",
+    "name": "碎石",
+    "group": "nature",
+    "path": "nature/pebbles",
+    "tags": [
+      "pebbles",
+      "stone",
+      "rock"
+    ],
+    "bytes": 2312,
+    "sha256": "e6fe7e1daf9522b337d42e9a486e103e07b636b1ada1bb1b8e6f89ad1d5428e4"
+  },
+  {
+    "id": "nature-cliff",
+    "name": "岩壁模块",
+    "group": "nature",
+    "path": "nature/cliff",
+    "tags": [
+      "cliff",
+      "rock"
+    ],
+    "bytes": 2012,
+    "sha256": "5c1fd6a6051ab3dbeee57346090083d3a8ea066cc66be03a5e50146e3b1b5269"
+  },
+  {
+    "id": "nature-stump",
+    "name": "树桩",
+    "group": "nature",
+    "path": "nature/stump",
+    "tags": [
+      "stump"
+    ],
+    "bytes": 4356,
+    "sha256": "f6407e13c08efc7c4d38c64edb932acd9475749587cc68602254f31a07e5dd89"
+  },
+  {
+    "id": "nature-stump-detailed",
+    "name": "圆树桩",
+    "group": "nature",
+    "path": "nature/stump-detailed",
+    "tags": [
+      "stump",
+      "detailed"
+    ],
+    "bytes": 6412,
+    "sha256": "018a2ec957199bb15225a7e6c259af7e1406ea6ce8bcd693d82b6c6bbd92fc8e"
+  },
+  {
+    "id": "nature-log",
+    "name": "倒木",
+    "group": "nature",
+    "path": "nature/log",
+    "tags": [
+      "log"
+    ],
+    "bytes": 11312,
+    "sha256": "74ab25eeaab921a3e2686cdc746a8803afcbb95a6c6f79affb6c30fabdd365fd"
+  },
+  {
+    "id": "nature-log-stack",
+    "name": "原木堆",
+    "group": "nature",
+    "path": "nature/log-stack",
+    "tags": [
+      "log",
+      "stack"
+    ],
+    "bytes": 8728,
+    "sha256": "2e5d61655a7418c39a89625661c065af169bd0e3de97c540e858573f604b9004"
+  },
+  {
+    "id": "nature-log-stack-large",
+    "name": "大型原木堆",
+    "group": "nature",
+    "path": "nature/log-stack-large",
+    "tags": [
+      "log",
+      "stack",
+      "large"
+    ],
+    "bytes": 14068,
+    "sha256": "86f04b880a18c615aa8a66ec36597110b0b3602adfd7ffe887ead9585a75e421"
+  }
+]

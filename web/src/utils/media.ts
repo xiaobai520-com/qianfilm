@@ -30,3 +30,36 @@ export function mediaFallback(value?: string | null): string {
   if (!m) return value
   return `/media/${m[1]}${m[2] ?? ''}`
 }
+
+export async function downloadImageFile(url: string, name: string) {
+  const fallback = mediaFallback(url).split(/[?#]/, 1)[0]
+  // The media route can stream stored images on the same origin instead of
+  // redirecting to object storage, where browsers can ignore `download`.
+  const local = /^\/media\/[a-f\d-]{32,36}\.(png|jpe?g|webp|svg)$/i.test(fallback)
+    ? `${fallback}?imagePixels=1`
+    : ''
+  let image: Blob | undefined
+  for (const source of local ? [local, url] : [url]) {
+    try {
+      const response = await fetch(source)
+      if (response.ok && response.headers.get('Content-Type')?.startsWith('image/')) {
+        image = await response.blob()
+        if (image.size) break
+      }
+    } catch {
+      // A local media entry may be unavailable for an externally hosted image.
+    }
+  }
+  if (!image?.size) throw new Error('图片下载失败')
+  const format = image.type.split(';', 1)[0]?.split('/')[1] ?? ''
+  const extension = format === 'jpeg' ? 'jpg' : format === 'svg+xml' ? 'svg' : format
+  const filename = name.trim().replace(/\.(png|jpe?g|webp|gif|avif|svg|bmp)$/i, '') || 'image'
+  const objectURL = URL.createObjectURL(image)
+  const link = document.createElement('a')
+  link.href = objectURL
+  link.download = extension ? `${filename}.${extension}` : filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(objectURL), 30_000)
+}

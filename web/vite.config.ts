@@ -4,35 +4,6 @@ import { fileURLToPath, URL } from 'node:url'
 
 const devPort = 5199
 
-/**
- * 白模预演节点插件硬编码 /api/* 绝对路径（与参考项目一致）。
- * 把它们统一转发到本项目的 /qianapi/* 前缀。
- */
-function nodeApiProxy(target: string, prefix: string) {
-  const paths = [
-    '/api/ai',
-    '/api/workspaces',
-    '/api/nodes',
-    '/api/agent',
-    '/api/skills',
-    '/api/tools',
-    '/api/settings',
-    '/api/ffmpeg',
-    '/api/singleAgent',
-    '/api/assets',
-  ]
-  return Object.fromEntries(
-    paths.map((p) => [
-      p,
-      {
-        target,
-        changeOrigin: false,
-        rewrite: (path: string) => path.replace(/^\/api/, prefix),
-      },
-    ]),
-  )
-}
-
 export default defineConfig({
   plugins: [
     vue(),
@@ -83,12 +54,6 @@ export default defineConfig({
         target: 'http://127.0.0.1:8080',
         changeOrigin: false,
       },
-      // 白模预演节点插件（trumanMap.umd.js）内部硬编码 /api/* 绝对路径，
-      // 与参考项目一致。这里转发到本项目的 /qianapi/*：
-      //   /api/ai/models        -> /qianapi/ai/models
-      //   /api/ai/generate      -> /qianapi/ai/generate
-      // 只转发白模预演真正会用到的几组，别把 /api 全量放过。
-      ...nodeApiProxy('http://127.0.0.1:8080', '/qianapi'),
     },
   },
   // preview（跑 dist 产物）不继承 server.proxy，必须单独写一份。
@@ -106,7 +71,6 @@ export default defineConfig({
         target: 'http://127.0.0.1:8080',
         changeOrigin: false,
       },
-      ...nodeApiProxy('http://127.0.0.1:8080', '/qianapi'),
     },
   },
 })

@@ -7,6 +7,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const ProjectLimitReached = "PROJECT_LIMIT_REACHED"
+
 // AppError 完全对应原项目的 AppError 语义：
 // message 是直接展示给用户的中文提示，status 是 HTTP 状态码。
 // 原项目 400/401/403/404/409 都有实际使用，必须逐个保留。

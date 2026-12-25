@@ -13,6 +13,13 @@
    避免影响登录页、弹窗里的同名类。
    ========================================================================== */
 
+:root {
+  --primary-action-start: #60a5fa;
+  --primary-action-end: #4f93f7;
+  --primary-action-gradient: linear-gradient(120deg, var(--primary-action-start), var(--primary-action-end));
+  --primary-action-foreground: #fff;
+}
+
 /* --------------------------------------------------------------------------
    0. AssetCard 操作区分层容器的默认行为
    --------------------------------------------------------------------------
@@ -28,9 +35,71 @@
   display: contents;
 }
 
-.billing-qr .payment-countdown,
-.billing-page td [role='timer'] {
-  color: #d8ad4a;
+/* 支付方式与等待付款共用创作端的蓝色，独立于其它对话框。 */
+#dialog:has(.billing-payment) {
+  --payment-panel: #171c25;
+  --payment-text: #f0f4fb;
+  --payment-muted: #aab6c9;
+  --payment-line: color-mix(in srgb, var(--primary-action-start) 28%, transparent);
+  --payment-surface: color-mix(in srgb, var(--primary-action-start) 8%, var(--payment-panel));
+  --payment-hover: color-mix(in srgb, var(--primary-action-start) 15%, var(--payment-panel));
+  --q-surface: var(--payment-surface);
+  --q-border: var(--payment-line);
+  --q-text: var(--payment-text);
+  --q-text-muted: var(--payment-muted);
+  border-color: var(--payment-line);
+  background: var(--payment-panel);
+  color: var(--payment-text);
+}
+
+html[data-theme='light'] #dialog:has(.billing-payment) {
+  --payment-panel: #f8faff;
+  --payment-text: #182539;
+  --payment-muted: #4e5e74;
+}
+
+#dialog:has(.billing-payment) > .dialog-head {
+  border-color: var(--payment-line);
+  background: var(--payment-panel);
+  color: var(--payment-text);
+}
+
+#dialog:has(.billing-payment) :is(button, select, summary):focus-visible {
+  outline-color: var(--primary-action-start);
+}
+
+#dialog .billing-payment .membership-purchase-summary {
+  border-color: var(--payment-line);
+  background: linear-gradient(135deg, var(--payment-hover), var(--payment-surface));
+  color: var(--payment-text);
+}
+
+#dialog .billing-payment :is(.membership-eyebrow, .billing-payment-amount, .payment-countdown) {
+  color: var(--primary-action-start);
+}
+
+#dialog .billing-payment :is(.membership-purchase-summary p, .membership-purchase-summary details, .section-note) {
+  color: var(--payment-muted);
+}
+
+#dialog .billing-payment :is(.billing-payment-options .btn, .billing-qr .actions .btn) {
+  border-color: var(--payment-line);
+  background: var(--payment-surface);
+  color: var(--payment-text);
+}
+
+#dialog .billing-payment :is(.billing-payment-options .btn, .billing-qr .actions .btn):hover:not(:disabled) {
+  border-color: var(--primary-action-start);
+  background: var(--payment-hover);
+}
+
+.billing-qr .payment-countdown {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-sheet td [role='timer'] {
+  color: var(--sheet-credit);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -178,7 +247,7 @@ pre,
   flex-shrink: 0;
 }
 
-/* 「购买积分」CTA：保留暖金色，压成和其余控件同高的胶囊 */
+/* 「购买积分」沿用首页主按钮的蓝色渐变。 */
 @media (min-width: 601px) {
   .tago-nav .tago-account .membership-entry {
     display: inline-flex;
@@ -187,17 +256,17 @@ pre,
     height: 34px;
     min-height: 34px;
     padding: 0 15px;
-    border: 1px solid rgba(255, 232, 178, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 999px;
-    background: linear-gradient(135deg, #ffe7b3, #e9bf74);
-    color: #2a1d07;
+    background: var(--primary-action-gradient);
+    color: var(--primary-action-foreground);
     font-size: 12.5px;
     font-weight: 700;
     letter-spacing: 0.02em;
     white-space: nowrap;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 8px 18px -12px rgba(233, 191, 116, 0.9);
+      0 8px 18px -12px rgba(96, 165, 250, 0.9);
     transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.18s ease;
   }
   .tago-nav .tago-account .membership-entry:hover {
@@ -205,7 +274,7 @@ pre,
     transform: translateY(-1px);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.55),
-      0 12px 22px -12px rgba(233, 191, 116, 0.95);
+      0 12px 22px -12px rgba(96, 165, 250, 0.95);
   }
   .tago-nav .tago-account .membership-entry .icon {
     width: 14px;
@@ -745,13 +814,14 @@ pre,
     height: 32px;
     padding: 0 12px;
     border-radius: 999px;
-    color: #f6d48d;
+    background: var(--primary-action-gradient);
+    color: var(--primary-action-foreground);
     font-size: 12px;
     font-weight: 700;
     white-space: nowrap;
   }
   .tago-nav .tago-main-links > a.membership-mobile-entry:hover {
-    background: rgba(246, 212, 141, 0.12);
+    filter: brightness(1.05);
   }
 }
 
@@ -762,6 +832,20 @@ pre,
    具体字号/字距/动画都写在 HomeView.vue 的 scoped 样式里（scoped 会带
    [data-v-*] 属性选择器，特异性高于原版 `.home-creation>h1`，无需在此重复覆盖）。
    -------------------------------------------------------------------------- */
+
+/* 首页仍由文档正常滚动，列表触底时继续加载。 */
+html:has(.tago-shell.home-shell) {
+  scrollbar-width: none;
+}
+
+html:has(.tago-shell.home-shell)::-webkit-scrollbar {
+  display: none;
+}
+
+/* 账单上可继续打开订阅和支付；按原生弹层状态锁住页面滚动。 */
+html:has(.billing-sheet[open], .pricing-screen[open]) {
+  overflow: hidden;
+}
 
 /* --------------------------------------------------------------------------
    8. 键盘可达性 / 减少动效

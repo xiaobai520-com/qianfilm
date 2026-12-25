@@ -63,7 +63,9 @@ func ReferencePricing(textModel, imageModel, speechModel string) map[string]any 
 	for _, v := range videoPricing {
 		for i, cps := range v.prices {
 			res := []string{"480p", "720p", "1080p"}[i]
-			rules = append(rules, map[string]any{"kind": "video", "model": v.model, "resolution": res, "creditsPerCall": 0, "creditsPerSecond": cps})
+			for _, workspace := range []string{"story", "canvas"} {
+				rules = append(rules, map[string]any{"kind": "video", "model": v.model, "resolution": res, "workspace": workspace, "creditsPerCall": 0, "creditsPerSecond": cps})
+			}
 		}
 	}
 	if speechModel == "minimax-speech-2.8-hd" {
@@ -71,7 +73,9 @@ func ReferencePricing(textModel, imageModel, speechModel string) map[string]any 
 		// 活动一过，报价直接 409「配音免费活动已结束」，整个配音功能不可用；
 		// 新环境点一次「参考定价」还会把这个过期配置重新灌回来。
 		// 现在改成付费规则，与图片同档的 50 积分/条，管理员可后台再调。
-		rules = append(rules, map[string]any{"kind": "speech", "model": speechModel, "creditsPerCall": 50})
+		for _, workspace := range []string{"story", "canvas"} {
+			rules = append(rules, map[string]any{"kind": "speech", "model": speechModel, "workspace": workspace, "creditsPerCall": 50})
+		}
 	}
 	return map[string]any{"rules": rules}
 }

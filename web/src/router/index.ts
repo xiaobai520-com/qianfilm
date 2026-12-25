@@ -125,32 +125,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '创作模板' },
       },
       {
-        // 广场：导出作品时选择「公开」的成片集合，可点赞与评论
         path: 'gallery',
-        name: 'gallery',
-        component: () => import('@/views/GalleryView.vue'),
-        meta: { title: '广场' },
+        redirect: '/home',
       },
       {
         path: 'canvas/:id',
         name: 'canvas',
         component: () => import('@/views/CanvasView.vue'),
         meta: { title: '自由画布' },
-      },
-      {
-        // 白模预演：按参考项目 Toonflow 的 TrumanMap 首页 1:1 复刻
-        path: 'truman-map',
-        name: 'truman-map',
-        component: () => import('@/views/TrumanMapView.vue'),
-        meta: { title: '白模预演' },
-      },
-      {
-        // 白模预演编辑器：挂载参考项目的 trumanMap 节点插件（全屏三维场景编辑）
-        // ?dir= 指定工作目录，缺省取工作区里的第一个目录
-        path: 'truman-studio',
-        name: 'truman-studio',
-        component: () => import('@/views/TrumanStudioView.vue'),
-        meta: { title: '白模预演 · 场景编辑', fullscreen: true },
       },
       {
         path: 'jobs',
@@ -172,9 +154,8 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'billing',
-        name: 'billing',
-        component: () => import('@/views/BillingView.vue'),
-        meta: { title: '积分与账单' },
+        // 兼容旧链接和微信/支付宝回跳，仍把订单号交给账单弹窗处理。
+        redirect: (to) => ({ name: 'home', query: { ...to.query, billing: '1' } }),
       },
       {
         path: ':pathMatch(.*)*',

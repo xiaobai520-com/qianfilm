@@ -7,18 +7,20 @@
  * 最难看的一处：一段 800 字的分镜脚本会把节点撑成一面文字墙，周围节点全被挤开，
  * 连线上什么看不见。用户原话「每个节点写提示词都显示出来了…太大了」。
  *
- * 现在卡片里只有**一行摘要**（首句 + 字数），点一下从底部升起一个大编辑器。
+ * 卡片只显示正文预览和字数，点击后打开居中的编辑器。
  * 正文还是那份正文，只是不再抢画面。
  */
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import type { NodeProps } from '@vue-flow/core'
 import type { FlowNodeData } from '@/canvas3/adapter'
 import { fireNode } from '@/canvas3/adapter'
 import NodeSkeleton from './NodeSkeleton.vue'
 import PromptPanel from './PromptPanel.vue'
 import CnIcon from './CnIcon.vue'
-import { emitOutput, useStr } from './nodeShared'
+import { canvasCharacterCount, emitOutput, useStr } from './nodeShared'
+import { canvasPromptLimits, canvasTextMaxChars, loadStudioConfig } from '@/config/studio'
+import { useAuthStore } from '@/stores/auth'
 import { t } from '@/i18n'
 
 const props = defineProps<NodeProps<FlowNodeData>>()
@@ -49,15 +51,30 @@ const text = computed(() => {
 
 const editing = ref(false)
 const draft = ref('')
+const textDialog = ref<HTMLDialogElement>()
+const titleId = useId()
+const draftCountId = useId()
+const textCount = computed(() => canvasCharacterCount(text.value))
+const draftCount = computed(() => canvasCharacterCount(draft.value))
+const draftLimit = computed(() => canvasPromptLimits.value.text || canvasTextMaxChars.value)
+const draftOverLimit = computed(() => draftCount.value > draftLimit.value)
 
-function beginEdit() {
+async function beginEdit() {
+  void loadStudioConfig(useAuthStore().user?.id, { refresh: true })
   draft.value = text.value
   editing.value = true
+  await nextTick()
+  if (textDialog.value && !textDialog.value.open) textDialog.value.showModal()
+}
+
+function closeEdit() {
+  textDialog.value?.close()
 }
 
 function saveEdit() {
+  if (draftOverLimit.value) return
   emitOutput(props, 'text', { dataType: 'STRING', value: draft.value })
-  editing.value = false
+  closeEdit()
 }
 
 const generate = () => fireNode(props.data, props.id, 'run')
@@ -83,7 +100,7 @@ const generate = () => fireNode(props.data, props.id, 'run')
       <!-- 有正文时在节点里铺多行预览，点开下面的大编辑器看全文。 -->
       <button v-else type="button" class="n3-text-line nodrag" :title="text" @click.stop="beginEdit">
         <span class="n3-text-sum">{{ text }}</span>
-        <span class="n3-text-count">{{ text.length }}</span>
+        <span class="n3-text-count">{{ textCount }}</span>
       </button>
     </div>
 
@@ -102,30 +119,37 @@ const generate = () => fireNode(props.data, props.id, 'run')
   </NodeSkeleton>
 
   <Teleport to="body">
-    <Transition name="n3-sheet">
-      <div v-if="editing" class="n3-sheet" @click.self="editing = false">
-        <section class="n3-sheet-card cn-glass">
-          <header>
-            <div class="n3-sheet-title">
-              <strong>{{ data.label || t('文本') }}</strong>
-              <span class="n3-sheet-count">{{ draft.length }} {{ t('字') }}</span>
-            </div>
-            <button type="button" :title="t('关闭（Esc）')" @click="editing = false">✕</button>
-          </header>
+    <dialog ref="textDialog" class="n3-sheet-card cn-glass" :aria-labelledby="titleId"
+      @close="editing = false" @click.self="closeEdit">
+      <template v-if="editing">
+        <header>
+          <span class="n3-sheet-icon" aria-hidden="true"><CnIcon name="file-text" :size="20" /></span>
+          <h2 :id="titleId" :title="data.label || t('文本')">{{ data.label || t('文本') }}</h2>
+          <button type="button" :title="t('关闭（Esc）')" :aria-label="t('关闭')" autofocus @click="closeEdit">
+            <CnIcon name="x" :size="18" />
+          </button>
+        </header>
+        <div class="n3-sheet-reading">
           <textarea
             v-model="draft"
             class="n3-sheet-body nodrag nowheel"
+            :aria-label="t('正文')"
+            :aria-describedby="draftCountId"
+            :aria-invalid="draftOverLimit"
             :placeholder="t('在这里写正文：剧本、分镜描述、对白都可以')"
             spellcheck="false"
-            @keydown.esc.prevent="editing = false"
           />
-          <footer>
-            <span class="n3-sheet-tip">{{ t('这份正文会作为文本输出流向右侧连着的节点') }}</span>
-            <button type="button" class="is-primary" @click="saveEdit">{{ t('保存') }}</button>
-          </footer>
-        </section>
-      </div>
-    </Transition>
+          <div :id="draftCountId" class="n3-sheet-count" :class="{ 'is-over': draftOverLimit }">
+            <span v-if="draftOverLimit">{{ t('超出 {0} 字', draftCount - draftLimit) }}</span>
+            <span>{{ t('{0} / {1} 字', draftCount, draftLimit) }}</span>
+          </div>
+        </div>
+        <footer>
+          <span class="n3-sheet-tip">{{ t('这份正文会作为文本输出流向右侧连着的节点') }}</span>
+          <button type="button" class="is-primary" :disabled="draftOverLimit" @click="saveEdit">{{ t('保存') }}</button>
+        </footer>
+      </template>
+    </dialog>
   </Teleport>
 </template>
 
@@ -251,106 +275,101 @@ const generate = () => fireNode(props.data, props.id, 'run')
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- 底部编辑弹层 ---------- */
-
-.n3-sheet {
+.n3-sheet-card {
+  --cn-glass-radius: 22px;
+  --cn-glass-fill: 1;
   position: fixed;
   inset: 0;
-  z-index: 4600;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background: color-mix(in srgb, #04060d 58%, transparent);
-  backdrop-filter: blur(3px);
+  margin: auto;
+  padding: 0;
+  box-sizing: border-box;
+  width: min(860px, calc(100% - 32px));
+  height: min(570px, calc(100dvh - 40px));
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
 }
 
-html[data-theme='light'] .n3-sheet {
-  background: color-mix(in srgb, #0b1220 42%, transparent);
-}
-
-/*
- * 进出场过渡。类名由 <Transition name="n3-sheet"> 打在根元素 `.n3-sheet` 上，
- * 所以遮罩用同元素写法（.n3-sheet.n3-sheet-enter-active），
- * 面板 `.n3-sheet-card` 是子元素，可以用后代选择器。
- */
-.n3-sheet.n3-sheet-enter-active,
-.n3-sheet.n3-sheet-leave-active {
-  transition: opacity 220ms ease;
-}
-
-.n3-sheet-enter-active .n3-sheet-card {
-  transition: transform 260ms cubic-bezier(0.22, 0.9, 0.3, 1);
-}
-
-.n3-sheet-leave-active .n3-sheet-card {
-  transition: transform 200ms cubic-bezier(0.4, 0, 0.7, 0.4);
-}
-
-.n3-sheet.n3-sheet-enter-from,
-.n3-sheet.n3-sheet-leave-to {
-  opacity: 0;
-}
-
-.n3-sheet-enter-from .n3-sheet-card,
-.n3-sheet-leave-to .n3-sheet-card {
-  transform: translateY(100%);
-}
-
-
-
-.n3-sheet-card {
-  --cn-glass-radius: 24px 24px 0 0;
-  --cn-glass-fill: .9;
+.n3-sheet-card[open] {
   display: flex;
   flex-direction: column;
-  box-sizing: border-box;
-  width: min(760px, 100%);
-  max-height: 68vh;
+}
+
+:global(html:has(.n3-sheet-card[open])) {
   overflow: hidden;
-  border-bottom: 0;
+}
+
+.n3-sheet-card::backdrop {
+  background: rgb(5 9 18 / .58);
+  backdrop-filter: blur(5px);
+}
+
+:global(html[data-theme='light']) .n3-sheet-card::backdrop {
+  background: rgb(20 31 54 / .36);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .n3-sheet-card[open] { animation: n3-sheet-in 180ms ease-out; }
+}
+
+@keyframes n3-sheet-in {
+  from { opacity: 0; transform: scale(.985); }
+  to { opacity: 1; transform: none; }
 }
 
 .n3-sheet-card header {
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 11px 14px;
+  gap: 12px;
+  padding: 16px clamp(16px, 3.2vw, 28px);
   border-bottom: 1px solid var(--cn-card-border);
 }
 
-.n3-sheet-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
+.n3-sheet-icon {
+  display: grid;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--cn-accent-soft);
+  color: var(--cn-accent);
 }
 
-.n3-sheet-title strong {
+.n3-sheet-card h2 {
+  min-width: 0;
+  margin: 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .n3-sheet-count {
+  display: flex;
   flex: none;
-  color: var(--cn-dim);
-  font-size: 10.5px;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 clamp(14px, 3.5vw, 30px) 10px;
+  color: var(--cn-muted);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+.n3-sheet-count.is-over { color: var(--cn-danger, #f0716b); }
 
 .n3-sheet-card header button {
   display: grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 34px;
+  height: 34px;
+  margin-left: auto;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 9px;
   background: transparent;
   color: var(--cn-muted);
   font: inherit;
@@ -362,20 +381,41 @@ html[data-theme='light'] .n3-sheet {
   color: var(--cn-text);
 }
 
+.n3-sheet-reading {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 14px clamp(12px, 2.8vw, 24px);
+  border: 1px solid var(--cn-card-border);
+  border-radius: 13px;
+  background: var(--cn-node-bg);
+}
+
+.n3-sheet-reading:focus-within {
+  border-color: color-mix(in srgb, var(--cn-accent) 55%, var(--cn-card-border));
+}
+
 .n3-sheet-body {
-  flex: 1;
+  flex: 1 1 auto;
   box-sizing: border-box;
   width: 100%;
-  min-height: 200px;
-  padding: 12px 14px;
+  min-height: 0;
+  padding: clamp(14px, 3.5vw, 30px);
+  overflow: auto;
   border: 0;
+  border-radius: inherit;
   outline: none;
   background: transparent;
   color: var(--cn-text);
   font: inherit;
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: clamp(14px, 1.8vw, 16px);
+  font-weight: 400;
+  line-height: 1.9;
   resize: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cn-line) transparent;
+  overscroll-behavior: contain;
 }
 
 .n3-sheet-body::placeholder {
@@ -387,36 +427,41 @@ html[data-theme='light'] .n3-sheet {
   flex: none;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 14px;
+  gap: 12px;
+  padding: 12px clamp(16px, 3.2vw, 28px);
   border-top: 1px solid var(--cn-card-border);
 }
 
 .n3-sheet-tip {
-  overflow: hidden;
   min-width: 0;
   color: var(--cn-dim);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .n3-sheet-card footer button {
   flex: none;
-  padding: 5px 18px;
-  border: 1px solid var(--cn-card-border);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--cn-text);
+  min-height: 36px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--cn-accent);
+  color: #fff;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.n3-sheet-card footer button.is-primary {
-  border-color: transparent;
-  background: var(--cn-accent);
-  color: #fff;
-  font-weight: 600;
+.n3-sheet-card footer button:hover {
+  background: color-mix(in srgb, var(--cn-accent) 82%, #19358c);
+}
+
+@media (max-width: 520px) {
+  .n3-sheet-card { --cn-glass-radius: 16px; width: calc(100% - 20px); }
+  .n3-sheet-card header { gap: 8px; padding-block: 12px; }
+  .n3-sheet-card h2 { font-size: 14px; }
+  .n3-sheet-icon { width: 30px; height: 30px; }
+  .n3-sheet-reading { margin-block: 10px; }
 }
 </style>

@@ -1,0 +1,6 @@
+Model assets: Kenney (https://kenney.nl/assets), CC0 1.0 Universal.
+License: https://creativecommons.org/publicdomain/zero/1.0/
+
+These GLB models and matching preview images are the CC0 asset collection
+listed in the DramaClaw 3D director's Previz library (version 1).
+Original distribution: https://nfg-web-assets.cdnfg.com/dramaclaw/previz/models/v1/

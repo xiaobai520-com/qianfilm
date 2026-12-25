@@ -12,6 +12,7 @@ import (
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/billing"
 	"qianfilm/internal/bonnie"
+	"qianfilm/internal/features"
 	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 )
@@ -22,10 +23,13 @@ const inlineTextStaleAfter = 6 * time.Minute
 
 type finishTextCall func(usage map[string]any, delivered bool)
 
-func (h *AIGatewayHandler) beginTextCall(ctx context.Context, user *model.User, cfg *provider.Config,
+func (h *AIGatewayHandler) beginTextCall(ctx context.Context, user *model.User, cfg *provider.Config, feature string,
 	messages, tools []map[string]any, extraTokens int) (finishTextCall, error) {
 	if user == nil {
 		return nil, apperr.Unauthorized("请先登录")
+	}
+	if err := cfg.CheckModelPlatform("text", cfg.TextModel); err != nil {
+		return nil, err
 	}
 	noop := func(map[string]any, bool) {}
 	if h.jobs == nil || h.billing == nil {
@@ -57,7 +61,7 @@ func (h *AIGatewayHandler) beginTextCall(ctx context.Context, user *model.User, 
 		return nil, apperr.WithStatus(http.StatusServiceUnavailable, "画布 AI 尚未配置生成定价")
 	}
 	quote, err := billing.QuoteJob(pricing, cfg, map[string]any{"creationMode": "canvas"}, model.JobInlineCanvasText,
-		map[string]any{"messages": messages, "extraTokens": extraTokens + len(toolBytes)})
+		map[string]any{"messages": messages, "extraTokens": extraTokens + len(toolBytes), "feature": feature})
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +75,15 @@ func (h *AIGatewayHandler) beginTextCall(ctx context.Context, user *model.User, 
 	}
 	id := newID()
 	job := &model.Job{ID: id, IdempotencyKey: id, OwnerID: user.ID, Kind: model.JobInlineCanvasText, Status: model.JobAwaitingBonnie, Input: "{}"}
+	quotas, err := features.ReadQuotas(ctx, h.billing.db)
+	if err != nil {
+		return nil, err
+	}
+	personalAI, siteAI := dailyAILimits(quotas, ent.Limits)
 	if err := h.jobs.store.CreateWithCharge(job, func(tx *sql.Tx) error {
+		if err := checkDailyAIQuota(tx, job, personalAI, siteAI, false); err != nil {
+			return err
+		}
 		// Give the synchronous admission a lease before any worker can pick it up.
 		_, err := tx.Exec(`INSERT INTO bonnie_job_holds (job_id,user_id,bonnie_sub,points,status,next_at,quote_items)
 			VALUES (?,?,?,?,'holding',DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 45 SECOND),?)`, id, user.ID, *user.BonnieSub, points, string(items))

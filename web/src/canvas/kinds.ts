@@ -19,14 +19,7 @@ import type { CanvasNode, CanvasNodeData, CanvasNodeKind } from '@/types'
 
 export type PortType = 'text' | 'image' | 'video' | 'audio'
 
-/**
- * 上游描述文本的固定前缀，必须与后端 `canvas.descLabelImage` 等**逐字一致**。
- *
- * 用户点「用上游内容填充」之后，这段文字会整段写进本节点的 prompt；
- * 执行时后端靠「本节点 prompt 是否包含它」来去重。前缀只要差一个字，
- * 同一段描述就会被拼两遍 —— 模型会当成两个不同的场景要求，
- * 产出的人物/构图会来回跳。
- */
+/** 手动点击「用上游内容填充」时，为复制到提示词框的正文标注来源。 */
 export const UPSTREAM_DESC_LABEL = {
   image: '上游图片的画面描述',
   video: '上游镜头的画面描述',
@@ -34,7 +27,7 @@ export const UPSTREAM_DESC_LABEL = {
   other: '上游节点的描述',
 } as const
 
-/** 某个 kind 的上游描述该用哪个前缀（与后端 upstreamDescribe 的 switch 对应）。 */
+/** 返回手动填充时使用的来源标签。 */
 export function describeLabelOf(kind: string | undefined): string {
   switch (kind) {
     case 'image':
@@ -154,9 +147,9 @@ export const KIND_META: Record<ActiveKind, KindMeta> = {
    * 按连线顺序拼成一条成片，结果写回自己的 data.videoUrl。
    * 它不产生新素材，只是把已有片段合成 —— 所以 out 为空（不能再往下游接）。
    */
-  merge: {
-    label: '合成',
-    icon: 'bundle',
+  timeline: {
+    label: '多轨剪辑',
+    icon: 'film',
     color: '#c678dd',
     out: [],
     // 只吃视频：拼片子不需要提示词，音频（配音）属于镜头自己的 dubbing，
@@ -164,7 +157,7 @@ export const KIND_META: Record<ActiveKind, KindMeta> = {
     in: ['video'],
     width: 300,
     height: 270,
-    hint: '把左边接进来的视频按顺序拼成一条成片',
+    hint: '把左边接进来的视频放入多轨时间线编辑',
   },
   group: {
     label: '分组',
@@ -190,7 +183,7 @@ export const KIND_ORDER: ActiveKind[] = [
   'imageEdit',
   'video',
   'cover',
-  'merge',
+  'timeline',
   'group',
 ]
 
@@ -251,10 +244,10 @@ export function defaultData(kind: CanvasNodeKind, ratio = '16:9'): CanvasNodeDat
     case 'storyboard':
     case 'cover':
       return { prompt: '', grid: 1, cells: [], imageUrl: '', aspect: ratio, model: '' }
-    // 合成节点没有生成能力：只有产物与一个可选的封面（首帧）。
+    // 多轨时间线没有模型生成能力：只有视频产物与一个可选封面（首帧）。
     // 状态位不预填 —— 空串会被 CanvasNodeData.status 的联合类型拒掉，
     // 而且「没有状态」本来就该是 undefined。
-    case 'merge':
+    case 'timeline':
       return { videoUrl: '', imageUrl: '' }
     default:
       return {}

@@ -19,6 +19,54 @@ type mediaRef struct {
 	URL    string `json:"url"`
 }
 
+func preserveSegmentVideos(episode map[string]any, replacement []any) {
+	archive, _ := episode["previousSegmentVideos"].([]any)
+	seen := make(map[string]bool, len(archive))
+	for _, row := range archive {
+		if entry, ok := row.(map[string]any); ok {
+			seen[str(entry["url"])] = true
+		}
+	}
+	for _, row := range replacement {
+		if shot, ok := row.(map[string]any); ok {
+			for _, url := range shotVideoURLs(shot) {
+				seen[url] = true
+			}
+		}
+	}
+	byID, segments := workerSegmentLayout(episode)
+	archivedAt := timeNow()
+	for i, ids := range segments {
+		for _, id := range ids {
+			for _, url := range shotVideoURLs(byID[id]) {
+				if !seen[url] {
+					archive = append(archive, map[string]any{"url": url, "segment": i + 1, "archivedAt": archivedAt})
+					seen[url] = true
+				}
+			}
+		}
+	}
+	if len(archive) > 0 {
+		episode["previousSegmentVideos"] = archive
+	}
+}
+
+func shotVideoURLs(shot map[string]any) []string {
+	var urls []string
+	if url := str(shot["video"]); url != "" {
+		urls = append(urls, url)
+	}
+	versions, _ := shot["videoVersions"].([]any)
+	for _, row := range versions {
+		if v, ok := row.(map[string]any); ok {
+			if url := str(v["url"]); url != "" {
+				urls = append(urls, url)
+			}
+		}
+	}
+	return urls
+}
+
 // captureReplacedShots 把「本次重识别替换掉的旧镜头」按原分段切块，转成回收站条目。
 //
 // newShots 是即将写入的整集镜头；旧镜头里 id 不在其中的就是这次被换掉的。

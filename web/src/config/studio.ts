@@ -4,8 +4,9 @@
 // 原项目这些值由 store.mjs 在启动时 fetch /config 写入 state.config，这里对齐。
 import { ref, computed, type Ref } from 'vue'
 import stylesJson from '@/assets/reference/styles.json'
-import { getConfig, type GenerationCatalogRow, type ImageQualityOptions, type StudioConfig, type VideoCatalogRow, type VideoQualityOptions } from '@/api/workspace'
-import { videoRate, videoResolutions } from '@/utils/shot-core'
+import { getConfig, type GenerationCatalogRow, type ImageQualityOptions, type StudioConfig, type VideoCatalogRow, type VideoModelCapability, type VideoQualityOptions } from '@/api/workspace'
+import type { CanvasPromptLimits, VideoPricingWorkspace } from '@/api/workspace'
+import { setVideoCapabilityOverrides, videoModelName, videoRate, videoResolutions } from '@/utils/shot-core'
 
 export interface StyleItem {
   name: string
@@ -54,6 +55,21 @@ export const textReady: Ref<boolean> = ref(false)
  */
 export const videoModels: Ref<string[]> = ref([])
 export const videoQualityOptions = ref<Record<string, VideoQualityOptions>>()
+/** 后台配置的每个视频模型能力：分辨率 / 时长 / 参考素材开关 / 上限。 */
+export const videoCapabilities = ref<Record<string, VideoModelCapability>>({})
+
+/** 当前模型的能力；未配置时返回 undefined。 */
+export function videoCapability(model: string): VideoModelCapability | undefined {
+  return model ? videoCapabilities.value[model] : undefined
+}
+
+/** 当前模型是否允许某类参考素材。未配置时按允许处理，保持旧行为。 */
+export function videoAllowsReference(model: string, kind: 'image' | 'video' | 'audio' | 'firstFrame' | 'lastFrame'): boolean {
+  const capability = videoCapability(model)
+  if (!capability) return true
+  const key = kind === 'image' ? 'referenceImages' : kind === 'video' ? 'referenceVideos' : kind === 'audio' ? 'referenceAudios' : kind
+  return capability[key] !== false
+}
 export const videoModel: Ref<string> = ref('')
 export const videoResolution: Ref<string> = ref('720p')
 export const canvasVideoModel = ref('')
@@ -63,6 +79,7 @@ export const generationPricingRequired = ref(false)
 export const generationPricedModels = ref<{ text: string[]; image: string[] }>({ text: [], image: [] })
 const videoDefaultResolutions = ref<Record<string, string>>({})
 const videoOptionsByWorkspace = ref<StudioConfig['videoOptionsByWorkspace']>()
+const videoDefaultsByWorkspace = ref<StudioConfig['videoDefaultsByWorkspace']>()
 const canvasVideoDefaultResolutions = ref<Record<string, string>>({})
 /** 对应 /config 的 textModel（当前文本模型名）；demo 模式下不展示 */
 export const textModel: Ref<string> = ref('')
@@ -85,6 +102,15 @@ export const speechModel: Ref<string> = ref('')
 export const canvasSpeechModel = ref('')
 export const canvasSpeechModels = ref<string[]>()
 
+export function isSeedAudioModel(id: string): boolean {
+  return id.trim().toLowerCase().startsWith('doubao-seed-audio-1-5')
+}
+export const canvasAgentModels = ref<StudioConfig['canvasAgentModels']>()
+/** 0 表示后台未另设限制，编辑器仍显示原有存储上限。 */
+export const canvasPromptLimits = ref<Partial<CanvasPromptLimits>>({})
+export const canvasPromptMaxChars = ref(8000)
+export const canvasTextMaxChars = ref(20000)
+
 /**
  * 画布节点「自选模型」的候选清单（/config 的 textModels / imageModels）。
  *
@@ -94,13 +120,51 @@ export const canvasSpeechModels = ref<string[]>()
  */
 export const textModels: Ref<string[]> = ref([])
 export const imageModels: Ref<string[]> = ref([])
+export const canvasImageModels: Ref<string[]> = ref([])
 export const imageQualityOptions = ref<Record<string, ImageQualityOptions>>()
+
+/**
+ * 后台「模型与密钥」里配置的显示别名：`"video:model-id" -> "显示名"`。
+ *
+ * 只影响界面文案。下拉的 value、任务入参、套餐权限和计费都用原模型 ID，
+ * 所以改别名不会改变积分，也不会让历史任务对不上模型。
+ */
+export const modelAliases: Ref<Record<string, string>> = ref({})
+
+export type ModelKind = 'text' | 'image' | 'video' | 'speech'
+
+/** 模型展示名：有别名用别名，否则回退原名（视频仍保留内置的中文名映射）。 */
+export function modelLabel(kind: ModelKind, id: string): string {
+  const model = String(id ?? '').trim()
+  if (!model) return ''
+  const alias = modelAliases.value[`${kind}:${model}`]?.trim()
+  if (alias) return alias
+  // 历史数据里的模型 ID 可能带大小写差异（例如 Muse-Video-CDN 与
+  // muse-video-cdn）；列表用规范 ID 能查到别名，选中值却查不到，
+  // 就会出现「列表显示别名、选中后又变回原名」。这里做一次大小写兜底。
+  const lower = model.toLowerCase()
+  for (const [key, value] of Object.entries(modelAliases.value)) {
+    if (!key.startsWith(`${kind}:`)) continue
+    if (key.slice(kind.length + 1).trim().toLowerCase() !== lower) continue
+    const matched = String(value ?? '').trim()
+    if (matched) return matched
+  }
+  return kind === 'video' ? videoModelName(model) : model
+}
 
 /**
  * 对应 /config 的 speechVoices / voiceReady：配音音色下拉数据源。
  * 原项目 state.config.speechVoices 由 store.mjs 启动时 fetch /config 写入，这里对齐。
  */
 export const speechVoices: Ref<string[]> = ref([])
+export const speechVoiceLabels = ref<Record<string, string>>({})
+export const seedAudioVoices = ref<string[]>([])
+const speechVoicesByModel = ref<Record<string, string[]>>({})
+export function speechVoicesForModel(model: string): string[] {
+  return speechVoicesByModel.value[model] ?? (isSeedAudioModel(model) ? seedAudioVoices.value : speechVoices.value)
+}
+export const speechModelReady = ref<Record<string, boolean>>({})
+export const storySpeechModels = ref<string[]>([])
 /** 对应 /config 的 voiceReady：独立配音是否就绪，false 时配音入口置灰 */
 export const voiceReady: Ref<boolean> = ref(false)
 /** 对应 /config 的 imageReferenceReady：参考图编辑（imageEdit）是否可用 */
@@ -199,8 +263,10 @@ export function capResolutions(list: string[]): string[] {
   return kept
 }
 
-export function availableVideoResolutions(model: string, workspace: 'story' | 'canvas'): string[] {
-  if (videoOptionsByWorkspace.value?.[workspace]) return videoOptionsByWorkspace.value[workspace][model] || []
+export function availableVideoResolutions(model: string, workspace: VideoPricingWorkspace): string[] {
+  const tables = videoOptionsByWorkspace.value
+  const options = tables?.[workspace] ?? (workspace !== 'canvas' ? tables?.story : undefined)
+  if (options) return options[model] || []
   const supported = videoQualityOptions.value
   const allowed = capResolutions(supported ? supported[model]?.resolutions ?? [] : videoResolutions(model))
   if (!videoPricingRequired.value) return allowed
@@ -208,7 +274,14 @@ export function availableVideoResolutions(model: string, workspace: 'story' | 'c
   return allowed.filter((resolution) => videoRate(videoCatalog.value, model, resolution, workspace))
 }
 
-export function defaultVideoResolution(model: string, workspace: 'story' | 'canvas'): string {
+export function defaultVideoModel(workspace: VideoPricingWorkspace): string {
+  return videoDefaultsByWorkspace.value?.[workspace]?.model ??
+    (workspace === 'canvas' ? canvasVideoModel.value : videoModel.value)
+}
+
+export function defaultVideoResolution(model: string, workspace: VideoPricingWorkspace): string {
+  const scoped = videoDefaultsByWorkspace.value?.[workspace]
+  if (scoped) return scoped.resolutions?.[model] || scoped.resolution
   const defaults = workspace === 'canvas' ? canvasVideoDefaultResolutions.value : videoDefaultResolutions.value
   const configured = workspace === 'canvas' ? canvasVideoResolution.value : videoResolution.value
   return defaults[model] || configured
@@ -220,7 +293,24 @@ function applyConfig(c: Partial<StudioConfig>) {
   videoReady.value = Boolean(c.videoReady)
   videoModels.value = c.videoModels || []
   videoQualityOptions.value = c.videoQualityOptions
+  videoCapabilities.value = c.videoCapabilities || {}
+  // 把后台能力写进 shot-core 的覆盖表，所有直接调用
+  // videoResolutions / videoDurationBounds 的旧组件自动生效。
+  const resolutionOverrides: Record<string, string[]> = {}
+  const durationOverrides: Record<string, [number, number]> = {}
+  for (const [model, options] of Object.entries(c.videoQualityOptions || {})) {
+    if (options?.resolutions?.length) resolutionOverrides[model] = options.resolutions
+    if (options?.duration?.length === 2) durationOverrides[model] = options.duration
+  }
+  for (const [model, capability] of Object.entries(videoCapabilities.value)) {
+    if (capability.resolutions?.length) resolutionOverrides[model] = capability.resolutions
+    if (capability.minDuration > 0 && capability.maxDuration >= capability.minDuration) {
+      durationOverrides[model] = [capability.minDuration, capability.maxDuration]
+    }
+  }
+  setVideoCapabilityOverrides(resolutionOverrides, durationOverrides)
   videoOptionsByWorkspace.value = c.videoOptionsByWorkspace
+  videoDefaultsByWorkspace.value = c.videoDefaultsByWorkspace
   videoModel.value = c.videoModel || ''
   videoResolution.value = c.videoResolution?.trim().toLowerCase() || '720p'
   canvasVideoModel.value = c.canvasVideoModel ?? videoModel.value
@@ -243,11 +333,22 @@ function applyConfig(c: Partial<StudioConfig>) {
   speechModel.value = c.speechModel || ''
   canvasSpeechModel.value = c.canvasSpeechModel ?? speechModel.value
   canvasSpeechModels.value = c.canvasSpeechModels
+  canvasAgentModels.value = c.canvasAgentModels
+  canvasPromptLimits.value = c.canvasPromptLimits ?? {}
+  canvasPromptMaxChars.value = c.canvasPromptMaxChars || 8000
+  canvasTextMaxChars.value = c.canvasTextMaxChars || 20000
   textReady.value = Boolean(c.textReady)
   textModels.value = c.textModels || []
   imageModels.value = c.imageModels || []
+  canvasImageModels.value = c.canvasImageModels ?? imageModels.value
+  modelAliases.value = c.modelAliases || {}
   imageQualityOptions.value = c.imageQualityOptions
   speechVoices.value = c.speechVoices || []
+  speechVoiceLabels.value = c.speechVoiceLabels || {}
+  seedAudioVoices.value = c.seedAudioVoices || []
+  speechVoicesByModel.value = c.speechVoicesByModel || {}
+  speechModelReady.value = c.speechModelReady || {}
+  storySpeechModels.value = c.storySpeechModels ?? c.canvasSpeechModels ?? []
   voiceReady.value = Boolean(c.voiceReady)
   imageReferenceReady.value = Boolean(c.imageReferenceReady)
   videoCatalog.value = c.videoCatalog || []

@@ -24,21 +24,23 @@ func NewEditorHandler(r *repo.ProjectRepo) *EditorHandler {
 }
 
 type editorReq struct {
-	Revision   int64           `json:"revision"`
-	Operation  string          `json:"operation"`
-	ShotID     string          `json:"shotId"`
-	Text       string          `json:"text"`
-	Offset     float64         `json:"offset"`
-	From       float64         `json:"from"`
-	To         float64         `json:"to"`
-	At         *float64        `json:"at"`
-	Transition json.RawMessage `json:"transition"`
-	Cues       json.RawMessage `json:"cues"`
-	Start      float64         `json:"start"`
-	End        float64         `json:"end"`
-	Hidden     bool            `json:"hidden"`
-	SegmentID  string          `json:"segmentId"`
-	Captions   []shotCaptions  `json:"captions"`
+	Revision    int64                      `json:"revision"`
+	Operation   string                     `json:"operation"`
+	ShotID      string                     `json:"shotId"`
+	Text        string                     `json:"text"`
+	Offset      float64                    `json:"offset"`
+	From        float64                    `json:"from"`
+	To          float64                    `json:"to"`
+	At          *float64                   `json:"at"`
+	Transition  json.RawMessage            `json:"transition"`
+	Cues        json.RawMessage            `json:"cues"`
+	Start       float64                    `json:"start"`
+	End         float64                    `json:"end"`
+	Hidden      bool                       `json:"hidden"`
+	SegmentID   string                     `json:"segmentId"`
+	Captions    []shotCaptions             `json:"captions"`
+	ShotOrder   []string                   `json:"shotOrder"`
+	AudioTracks map[string]json.RawMessage `json:"audioTracks"`
 }
 
 type shotCaptions struct {
@@ -52,11 +54,19 @@ func (h *EditorHandler) Execute(c *gin.Context) {
 		apperr.Fail(c, apperr.New("请求格式不正确"))
 		return
 	}
+	savingTimeline := body.Operation == "episode-subtitles" || body.ShotOrder != nil || len(body.AudioTracks) > 0
+	if savingTimeline && body.Revision <= 0 {
+		apperr.Fail(c, apperr.Conflict("请刷新项目后再保存时间线"))
+		return
+	}
 	episodeID := c.Param("eid")
 	p, err := h.repo.UpdateOwned(c.Param("id"), middleware.UserID(c), body.Revision, func(p *domain.Project) error {
 		e, err := episodeOf(p, episodeID)
 		if err != nil {
 			return err
+		}
+		if savingTimeline && p.Archived {
+			return apperr.Conflict("项目已归档，请先恢复")
 		}
 		if err := editEpisode(e, body); err != nil {
 			return err
@@ -76,8 +86,64 @@ func editEpisode(e *domain.Episode, body editorReq) error {
 	if body.Operation == "import-srt" {
 		return importSrt(e, body.Text, body.Offset)
 	}
-	if body.Operation == "segment-subtitles" {
-		return editSegmentSubtitles(e, body.SegmentID, body.Captions)
+	if body.Operation == "segment-subtitles" || body.Operation == "episode-subtitles" {
+		wholeEpisode := body.Operation == "episode-subtitles"
+		var ids []string
+		if wholeEpisode {
+			for _, shot := range e.Shots {
+				ids = append(ids, shot.ID)
+			}
+			if len(ids) == 0 {
+				return apperr.New("镜头不存在")
+			}
+		} else {
+			ids = segmentEditorShots(e, body.SegmentID)
+		}
+		for kind := range body.AudioTracks {
+			if kind != "voice" && kind != "music" {
+				return apperr.New("音轨类型无效")
+			}
+		}
+		var audio map[string]any
+		if len(body.AudioTracks) > 0 {
+			if len(ids) == 0 {
+				return apperr.New("请重新选择视频分段")
+			}
+			var err error
+			audio, err = deliverySettings(mustMarshal(body.AudioTracks))
+			if err != nil {
+				return err
+			}
+			for kind, raw := range body.AudioTracks {
+				if audio[kind] == nil && string(raw) != "null" {
+					return apperr.New("请选择有效的音频素材")
+				}
+			}
+		}
+		if body.ShotOrder != nil {
+			if err := editTimelineOrder(e, body, ids, wholeEpisode); err != nil {
+				return err
+			}
+		} else if len(body.Captions) > 0 || len(body.AudioTracks) == 0 {
+			if err := editTimelineSubtitles(e, ids, body.Captions, wholeEpisode); err != nil {
+				return err
+			}
+		}
+		if len(body.AudioTracks) > 0 {
+			delivery, _ := e.Delivery.(map[string]any)
+			if delivery == nil {
+				delivery = map[string]any{}
+			}
+			for kind := range body.AudioTracks {
+				if audio[kind] == nil {
+					delete(delivery, kind)
+				} else {
+					delivery[kind] = audio[kind]
+				}
+			}
+			e.Delivery = delivery
+		}
+		return nil
 	}
 	idx := -1
 	for i := range e.Shots {
@@ -214,20 +280,73 @@ func editEpisode(e *domain.Episode, body editorReq) error {
 	return nil
 }
 
-func editSegmentSubtitles(e *domain.Episode, segment string, captions []shotCaptions) error {
-	var ids []string
+func segmentEditorShots(e *domain.Episode, segment string) []string {
 	for _, group := range groupShotIDs(e.Shots, e.VideoSegments) {
 		if group[0] == segment {
-			ids = group
-			break
+			return group
 		}
 	}
+	return nil
+}
+
+func editTimelineOrder(e *domain.Episode, body editorReq, ids []string, wholeEpisode bool) error {
+	if len(ids) == 0 || len(body.ShotOrder) != len(ids) || len(unique(body.ShotOrder)) != len(ids) {
+		if wholeEpisode {
+			return apperr.New("镜头顺序无效")
+		}
+		return apperr.New("分段镜头顺序无效")
+	}
+	order := body.ShotOrder
+	if wholeEpisode {
+		// An episode timeline can reorder within each segment, retaining all segment boundaries.
+		start := 0
+		for _, group := range groupShotIDs(e.Shots, e.VideoSegments) {
+			end := start + len(group)
+			for _, id := range order[start:end] {
+				if !contains(group, id) {
+					return apperr.New("镜头只能在各自分段内调整顺序")
+				}
+			}
+			start = end
+		}
+	} else {
+		for _, id := range order {
+			if !contains(ids, id) {
+				return apperr.New("镜头不属于当前分段")
+			}
+		}
+		order = make([]string, 0, len(e.Shots))
+		index := 0
+		for _, shot := range e.Shots {
+			id := shot.ID
+			if contains(ids, id) {
+				id = body.ShotOrder[index]
+				index++
+			}
+			order = append(order, id)
+		}
+	}
+	if len(body.Captions) > 0 {
+		if err := editTimelineSubtitles(e, ids, body.Captions, wholeEpisode); err != nil {
+			return err
+		}
+	}
+	return reorderEpisodeShots(e, order)
+}
+
+func editTimelineSubtitles(e *domain.Episode, ids []string, captions []shotCaptions, wholeEpisode bool) error {
 	if len(captions) == 0 || len(captions) > len(ids) {
+		if wholeEpisode {
+			return apperr.New("字幕内容无效")
+		}
 		return apperr.New("请重新选择视频分段")
 	}
 	updates := make(map[string][]any, len(captions))
 	for _, edit := range captions {
 		if _, exists := updates[edit.ShotID]; exists || !contains(ids, edit.ShotID) || len(edit.Cues) == 0 {
+			if wholeEpisode {
+				return apperr.New("字幕内容无效")
+			}
 			return apperr.New("字幕镜头不属于当前分段")
 		}
 		shot, err := shotOf(e, edit.ShotID)

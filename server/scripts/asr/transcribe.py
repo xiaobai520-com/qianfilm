@@ -36,4 +36,7 @@ for cue in cues:
  hits=[part for part in voice if part['end']/16000>cue['start'] and part['start']/16000<cue['end']]
  if hits:cue['start']=round(max(cue['start'],hits[0]['start']/16000),3);cue['end']=round(min(cue['end'],hits[-1]['end']/16000),3)
 cues=[cue for cue in cues if cue['end']>cue['start']]
-print(json.dumps({'language':language,'cues':cues},ensure_ascii=False))
+
+# Go reads JSON as UTF-8. A Windows pipe can otherwise use a legacy code page.
+result = json.dumps({'language': language, 'cues': cues}, ensure_ascii=False)
+sys.stdout.buffer.write(result.encode('utf-8') + b'\n')

@@ -26,6 +26,8 @@
    0. 主题根
    -------------------------------------------------------------------------- */
 html[data-theme='light'] {
+  --primary-action-start: #2563c9;
+  --primary-action-end: #1d4ed8;
   /* 浏览器原生 UI（滚动条、表单控件、日期选择器）跟着主题走 */
   color-scheme: light;
   /* 移动端地址栏/状态栏配色（index.html 里也有一个同步的 meta） */
@@ -50,8 +52,6 @@ html[data-theme='light'] .tago-home {
   --home-line-strong: rgba(17, 22, 31, 0.16);
   --home-text: rgba(17, 22, 31, 0.9);
   --home-muted: rgba(17, 22, 31, 0.56);
-  --home-accent: #2563c9;
-  --home-accent-2: #1d4ed8;
 }
 
 /* 首页整页背景：暗色是深色氛围图 + 深色蒙层。
@@ -203,7 +203,6 @@ html[data-theme='light'] .billing-storefront .membership-hero {
 html[data-theme='light'] .membership-card,
 html[data-theme='light'] .membership-hero,
 html[data-theme='light'] .membership-benefits,
-html[data-theme='light'] .membership-purchase-summary,
 html[data-theme='light'] .membership-tabs,
 html[data-theme='light'] .membership-toolbar,
 html[data-theme='light'] .membership-footnote {

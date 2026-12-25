@@ -69,7 +69,7 @@ func (h *AIGatewayHandler) modelAccess(userID string) (*provider.Config, map[str
 		cfg.ImageModels = append([]string{}, cfg.ImageModels...)
 		cfg.SpeechModels = append([]string{}, cfg.SpeechModels...)
 	}
-	return cfg, billing.VideoOptions(pricing, ent, base, "canvas")
+	return cfg, billing.VideoOptions(pricing, ent, cfg, "canvas")
 }
 
 // 节点侧把 providerId 当命名空间用；本项目只有一个网关，统一返回同一个 id。
@@ -113,7 +113,7 @@ func (h *AIGatewayHandler) Models(c *gin.Context) {
 		if text == nil {
 			text = configuredModelIDs(cfg, "text")
 		}
-		for _, id := range text {
+		for _, id := range availablePlatformModels(cfg, "text", text) {
 			add(id)
 		}
 	}
@@ -129,7 +129,7 @@ func (h *AIGatewayHandler) MediaModels(c *gin.Context) {
 		if images == nil {
 			images = configuredModelIDs(cfg, "image")
 		}
-		for _, imageModel := range images {
+		for _, imageModel := range availablePlatformModels(cfg, "image", images) {
 			sizes := providerChoice("image", provider.UpstreamModel{ID: imageModel}).Sizes
 			models = append(models, gin.H{
 				"providerId":    gatewayProviderID,
@@ -146,7 +146,7 @@ func (h *AIGatewayHandler) MediaModels(c *gin.Context) {
 			if len(resolutions) == 0 {
 				continue
 			}
-			bounds := provider.CatalogVideoDuration(vm)
+			bounds := provider.CatalogVideoDurationFor(cfg, vm)
 			durations := []int{}
 			for second := bounds[0]; second <= bounds[1]; second++ {
 				durations = append(durations, second)
@@ -169,25 +169,23 @@ func (h *AIGatewayHandler) MediaModels(c *gin.Context) {
 		if speech == nil {
 			speech = configuredModelIDs(cfg, "speech")
 		}
-		if len(speech) > 0 {
-			voices := make([]gin.H, 0, len(cfg.SpeechVoices))
-			for _, v := range cfg.SpeechVoices {
+		for _, speechModel := range availablePlatformModels(cfg, "speech", speech) {
+			voices := []gin.H{}
+			for _, v := range cfg.SpeechVoicesForModel(speechModel) {
 				if v == "" {
 					continue
 				}
 				voices = append(voices, gin.H{"title": v, "voice": v})
 			}
-			for _, speechModel := range speech {
-				models = append(models, gin.H{
-					"providerId":    gatewayProviderID,
-					"providerLabel": gatewayProviderLabel,
-					"modelId":       speechModel,
-					"label":         speechModel,
-					"type":          "audio",
-					"voices":        voices,
-					"supportsPrice": true,
-				})
-			}
+			models = append(models, gin.H{
+				"providerId":    gatewayProviderID,
+				"providerLabel": gatewayProviderLabel,
+				"modelId":       speechModel,
+				"label":         speechModel,
+				"type":          "audio",
+				"voices":        voices,
+				"supportsPrice": true,
+			})
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": models})
@@ -234,12 +232,7 @@ func (h *AIGatewayHandler) Tools(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": []gin.H{}})
 }
 
-// Nodes 返回已安装的节点插件清单（节点宿主自己也会请求）。
+// Nodes 返回已安装的外置节点插件清单。3D 导演台是内置节点。
 func (h *AIGatewayHandler) Nodes(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": []gin.H{{
-		"name":    "trumanMap",
-		"url":     "/nodes/trumanMap.umd.js",
-		"enabled": true,
-		"version": "0.16.47",
-	}}})
+	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": []gin.H{}})
 }

@@ -33,7 +33,11 @@ func (cfg *Config) SelectSpeechModel(model string) {
 // 结果兼容「JSON（data.audio 或 data.data.audio 的 hex）」与「二进制 mp3」两种形态，
 // 并对返回的 MP3 做 ffprobe + ffmpeg 双重校验，对齐原版。
 // demo 直接用 ffmpeg 合成 1 秒静音 mp3，保证配音试听/混音链路在本地无 API Key 时也能走通。
-func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir, text, voice string, speed, pitch float64) (map[string]any, error) {
+func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpegPath, mediaDir, text, voice string, speed, pitch float64, instruction ...string) (map[string]any, error) {
+	cfg = cfg.mediaRunConfig(ctx, "speech", cfg.SpeechModel, "audio")
+	if err := cfg.CheckModelPlatform("speech", cfg.SpeechModel); err != nil {
+		return nil, err
+	}
 	id := NewID()
 	if cfg.Mode == "demo" {
 		if ffmpegPath == "" {
@@ -54,6 +58,9 @@ func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpeg
 	if err := cfg.AssertReady("speech"); err != nil {
 		return nil, err
 	}
+	if IsSeedAudioModel(cfg.SpeechModel) {
+		return GenerateSeedAudio(ctx, httpc, cfg, mediaDir, text, voice, speed, pitch, SeedAudioReferences{})
+	}
 	// 对齐原版 speechRequest() 的校验：voice 必须在可用音色内，speed 0.5–2。
 	//
 	// 白名单 = 环境变量里的音色 + 内置音色库（voicecatalog.go）。只认环境变量的话，
@@ -72,6 +79,13 @@ func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpeg
 	}
 	if pitch > 12 {
 		pitch = 12
+	}
+	if cfg.SpeechProvider == BeatAPIProvider {
+		data, err := requestBeatAPISpeech(ctx, httpc, cfg, mediaDir, text, voice, speed, pitch, instruction...)
+		if err != nil {
+			return nil, err
+		}
+		return storeGeneratedSpeech(ctx, cfg.SpeechModel, mediaDir, id, data)
 	}
 
 	// 用本次任务的配置快照，后台修改后无需重启。
@@ -93,8 +107,7 @@ func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpeg
 		},
 	}
 
-	// 原版把 base 去掉尾部 /v1 再拼 /v1/audio/speech。
-	speechURL := strings.TrimRight(strings.TrimRight(cfg.SpeechBase, "/"), "/v1") + "/v1/audio/speech"
+	speechURL := SpeechAPIBase(cfg.SpeechBase) + "/audio/speech"
 	reportProgress(ctx, 30)
 	// 必须走 RequestRaw 而不是 RequestJSON：中转网关上的 minimax 通道会直接回
 	// 二进制 mp3（Content-Type: audio/mpeg），走 JSON 解析会被误判成
@@ -110,12 +123,16 @@ func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpeg
 	if err != nil {
 		return nil, err
 	}
-	if !isMP3(bytes) {
+	return storeGeneratedSpeech(ctx, cfg.SpeechModel, mediaDir, id, bytes)
+}
+
+func storeGeneratedSpeech(ctx context.Context, model, mediaDir, id string, data []byte) (map[string]any, error) {
+	if !isMP3(data) {
 		return nil, apperr.WithStatus(502, "配音返回内容不是 MP3 音频")
 	}
 	filename := id + ".mp3"
 	path := filepath.Join(mediaDir, filename)
-	if err := os.WriteFile(path, bytes, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, err
 	}
 	// ffprobe 校验时长 + ffmpeg 解码校验（对齐原版）。
@@ -128,7 +145,7 @@ func GenerateSpeech(ctx context.Context, httpc *http.Client, cfg *Config, ffmpeg
 	storage.Upload(ctx, path, "/media/"+filename, "audio/mpeg")
 	return map[string]any{
 		"url": "/media/" + filename, "source": "live",
-		"model": cfg.SpeechModel,
+		"model": model,
 	}, nil
 }
 
@@ -227,6 +244,9 @@ func containsString(list []string, v string) bool {
 // 内置库必须算数：AI 选音色时是从那 40 个里挑的，用户从来没在后台填过它们。
 func speechVoiceAllowed(cfg *Config, voice string) bool {
 	voice = strings.TrimSpace(voice)
+	if cfg != nil && cfg.SpeechProvider == BeatAPIProvider {
+		return voice == "" || voice == DefaultSpeechVoice() || containsString(cfg.SpeechVoices, voice)
+	}
 	if voice == "" {
 		return false
 	}

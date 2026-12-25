@@ -75,10 +75,15 @@ func StreamChatWithTools(
 	temperature float64,
 	onDelta StreamDelta,
 ) (*StreamResult, error) {
-	if cfg == nil || strings.TrimSpace(cfg.TextBase) == "" {
+	if err := cfg.CheckModelPlatform("text", cfg.TextModel); err != nil {
+		return nil, err
+	}
+	cfg = cfg.ForModelPlatform("text", cfg.TextModel)
+	base, key := cfg.TextEndpoint()
+	if strings.TrimSpace(base) == "" {
 		return nil, apperr.New("文本模型未配置")
 	}
-	target, err := url.Parse(cfg.TextBase + "/chat/completions")
+	target, err := url.Parse(base + "/chat/completions")
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, apperr.New("模型服务地址配置无效")
 	}
@@ -125,8 +130,11 @@ func StreamChatWithTools(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	if cfg.TextKey != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.TextKey)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	if cfg.TextProvider == BeatAPIProvider {
+		client = beatAPIClient(client)
 	}
 
 	resp, err := client.Do(req)

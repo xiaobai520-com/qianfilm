@@ -172,11 +172,7 @@ func abs(n int) int {
 
 // storyboardBatches 对齐 storyboardBatches(project,episode,options,config)。
 // project/episode 为 map 快照；tokens 为 textMaxTokens。
-func storyboardBatches(project map[string]any, episode map[string]any, options map[string]any, config *Config) *StoryboardBatchPlan {
-	plan, err := storyboardPlanForEpisode(project, episode, options, config)
-	if err != nil {
-		panicStatus(400, err.Error())
-	}
+func storyboardBatches(project, episode map[string]any, plan ShotPlan, config *Config) *StoryboardBatchPlan {
 	if plan.Mode != "auto" || config.Mode == "demo" {
 		return nil
 	}
@@ -504,8 +500,8 @@ func storyboardSignature(project, episode map[string]any, plan ShotPlan, tokens 
 // 区间默认取**当前视频模型**支持的时长（videoSegmentBounds），不再写死 5–15：
 // 分段就是一次视频请求，模型能出 30 秒就允许 30 秒。episode.shotTiming 是用户
 // 在「AI 编排分镜」里指定过的区间，可以更窄，但不能超出模型能力。
-func storyboardPlanForEpisode(project map[string]any, episode map[string]any, options map[string]any, cfg *Config) (ShotPlan, error) {
-	if shotSeconds, ok := options["shotSeconds"]; ok && shotSeconds != nil {
+func storyboardPlanForEpisode(project, episode, options map[string]any, cfg *Config, segment bool) (ShotPlan, error) {
+	if shotSeconds, ok := options["shotSeconds"]; ok && shotSeconds != nil && !segment {
 		sec := intOf(shotSeconds)
 		if sec < 2 {
 			sec = 2
@@ -548,6 +544,13 @@ func storyboardPlanForEpisode(project map[string]any, episode map[string]any, op
 		if minSec > maxSec {
 			minSec = maxSec
 		}
+	}
+	if segment {
+		seconds := intOf(project["duration"])
+		if seconds < 1 || seconds > 600 {
+			return ShotPlan{}, failPlan("本段时长无效，请检查分段里的镜头时长")
+		}
+		return planStoryboard(clampSeconds(seconds, minSec, maxSec), minSec, maxSec)
 	}
 	return storyboardPlan(project, options, minSec, maxSec)
 }

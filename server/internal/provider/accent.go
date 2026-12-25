@@ -51,7 +51,7 @@ var accentRules = []accentRule{
 		"东北口音（翘舌音发成平舌音，句尾上扬，爱带“啥”“咋”“整”“贼”）"},
 	{regexp.MustCompile(`四川(?:口音|话|腔)|重庆(?:口音|话|腔)|川渝口音`),
 		"川渝口音（n/l 不分，平翘舌不分，句尾带“嘛”“咯”“噻”，语调软而拖）"},
-	{regexp.MustCompile(`广(?:东|州|普)|粤语口音|两广口音|港(?:式|腔)|香港口音`),
+	{regexp.MustCompile(`广东(?:话|口音|腔)|广州(?:话|口音|腔)|广普|粤语|两广口音|港(?:式口音|腔)|香港口音`),
 		"两广/港式口音（平翘舌不分，句尾带“啦”“嘅”“㖞”，语调平且重音后置）"},
 	{regexp.MustCompile(`台湾腔|台灣腔|台(?:式|湾)口音`),
 		"台湾腔（语调软糯上扬，句尾加“啦”“喔”“耶”，儿化极少）"},
@@ -63,10 +63,16 @@ var accentRules = []accentRule{
 		"西北口音（语调高亢直硬，句尾带“咧”“咋”“嘛”，咬字重）"},
 	{regexp.MustCompile(`山东(?:口音|话|腔)`),
 		"山东口音（平翘舌混，句尾带“呗”“哈”，语调往下砸）"},
-	{regexp.MustCompile(`湖南(?:口音|话|腔)|长沙(?:口音|话|腔)`),
-		"湖南口音（f/h 不分，n/l 不分，句尾带“咯”“咧”，语调起伏跳跃）"},
+	{regexp.MustCompile(`长沙话`), "长沙话（按长沙本地方言发音，不改成粤语或普通话）"},
+	{regexp.MustCompile(`湖南话|湖南方言|湘语`), "湖南方言（保持角色的湖南本地发音，不改成粤语或普通话）"},
+	{regexp.MustCompile(`湖南(?:口音|腔)|长沙(?:口音|腔)|湘(?:音|腔)`),
+		"湖南口音（用带湖南口音的普通话，不使用粤语发音）"},
 	{regexp.MustCompile(`天津(?:口音|话|腔)`),
 		"天津口音（语调滑而俏，句尾带“嘛呢”“甭”“介”，轻声多）"},
+	{regexp.MustCompile(`武汉话|武汉口音`), "按角色设定使用武汉话或武汉口音，保持本地发音"},
+	{regexp.MustCompile(`闽南语|闽南话`), "闽南语（使用闽南语发音，保留台词原文）"},
+	{regexp.MustCompile(`客家话|客家语`), "客家话（使用客家话发音，保留台词原文）"},
+	{regexp.MustCompile(`潮汕话|潮州话`), "潮汕话（使用角色设定的潮汕本地发音）"},
 	{regexp.MustCompile(`香(?:港|港)口音|南洋口音|马(?:来|来西亚)口音|新加坡口音`),
 		"南洋口音（中文语调平，句尾带“啦”“咧”“嘛”，语速偏慢）"},
 }
@@ -87,22 +93,25 @@ func assetAccent(asset map[string]any) string {
 		return ""
 	}
 	if explicit := strings.TrimSpace(strOf(asset["accent"])); explicit != "" {
-		// 用户填的已经是「东北口音」这种短语时也补上可执行说明，
-		// 否则模型只看到四个字，仍然不知道该怎么念。
-		if rule, ok := matchAccentRule(explicit); ok && strings.Contains(explicit, rule) {
-			return rule
-		}
 		return explicit
 	}
-	desc := strOf(asset["description"])
-	if desc == "" {
-		return ""
+	for _, trait := range stringsOfAny(asset["traits"]) {
+		if rule, ok := matchAccentRule(trait); ok {
+			return rule
+		}
+		if dialect := explicitDialect.FindStringSubmatch(trait); len(dialect) > 1 {
+			return dialect[1]
+		}
 	}
-	if rule, ok := matchAccentRule(desc); ok {
+	if rule, ok := matchAccentRule(strOf(asset["description"])); ok {
 		return rule
 	}
 	return ""
 }
+
+func VoiceDesignAccent(asset map[string]any) string { return assetAccent(asset) }
+
+var explicitDialect = regexp.MustCompile(`(?:说|讲|使用|对白为|台词用)\s*([\p{Han}]{2,8}(?:方言|口音)|[\p{Han}]{2,4}话)`)
 
 // matchAccentRule 在文本里找第一条具体地域口音，找不到再看泛化措辞。
 func matchAccentRule(text string) (string, bool) {
@@ -281,5 +290,5 @@ func accentLanguageLine(language string, project map[string]any, shot map[string
 		return strings.TrimSuffix(language, "。")
 	}
 	return lang + "（" + strings.Join(names, "、") +
-		"的台词必须带下列标注的口音，不得念成标准" + lang + "；其余角色按标准" + lang + "）"
+		"按各自标注的方言或口音发音，角色设定优先于本剧默认语言；其余角色沿用默认语言）"
 }

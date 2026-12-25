@@ -14,6 +14,7 @@ import (
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/billing"
 	"qianfilm/internal/bonnie"
+	"qianfilm/internal/features"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
 	"qianfilm/internal/worker"
@@ -84,12 +85,27 @@ func (h *BillingHandler) BonnieWallet(c *gin.Context) {
 
 func (h *BillingHandler) createBonnieJob(store *worker.Store, user *model.User, job *model.Job, quote map[string]any, library bool) error {
 	points := intValMap(quote["total"])
+	ent := h.EntitlementsOf(user)
+	var personalAI, siteAI int
+	if ent.Source != "admin" && job.Kind != "render" && job.Kind != model.JobSegmentEnhance {
+		quotas, err := features.ReadQuotas(context.Background(), h.db)
+		if err != nil {
+			return err
+		}
+		personalAI, siteAI = dailyAILimits(quotas, ent.Limits)
+	}
 	canvasLimit := 0
 	if job.Kind == "canvas-node" {
-		canvasLimit = h.EntitlementsOf(user).Limits.CanvasParallel
+		canvasLimit = ent.Limits.CanvasParallel
+	}
+	admit := func(tx *sql.Tx) error {
+		if err := checkDailyAIQuota(tx, job, personalAI, siteAI, ent.Source == "admin"); err != nil {
+			return err
+		}
+		return lockJobTarget(tx, job, library, canvasLimit)
 	}
 	if points == 0 {
-		return store.CreateWithCharge(job, func(tx *sql.Tx) error { return lockJobTarget(tx, job, library, canvasLimit) })
+		return store.CreateWithCharge(job, admit)
 	}
 	items, err := json.Marshal(quote["items"])
 	if err != nil {
@@ -97,28 +113,13 @@ func (h *BillingHandler) createBonnieJob(store *worker.Store, user *model.User, 
 	}
 	job.Status = model.JobAwaitingBonnie
 	return store.CreateWithCharge(job, func(tx *sql.Tx) error {
-		if err := lockJobTarget(tx, job, library, canvasLimit); err != nil {
+		if err := admit(tx); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO bonnie_job_holds (job_id,user_id,bonnie_sub,points,status,next_at,quote_items)
 			VALUES (?,?,?,?,'pending',UTC_TIMESTAMP(6),?)`, job.ID, user.ID, *user.BonnieSub, points, string(items))
 		return err
 	})
-}
-
-func (h *BillingHandler) CheckBonnieRetry(jobID string) error {
-	var stage string
-	err := h.db.QueryRow("SELECT status FROM bonnie_job_holds WHERE job_id=?", jobID).Scan(&stage)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if stage != "released" && stage != "rejected" && stage != "settled" {
-		return apperr.Conflict("上次任务的共享积分尚待核对，请稍后重试")
-	}
-	return nil
 }
 
 func (h *BillingHandler) StartBonnieWallet(ctx context.Context, store *worker.Store) {

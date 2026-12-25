@@ -14,6 +14,7 @@ import (
 	"qianfilm/internal/domain"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
+	"qianfilm/internal/provider"
 	"qianfilm/internal/repo"
 )
 
@@ -46,6 +47,10 @@ func applyAssetVoiceSample(a *domain.Asset, raw json.RawMessage) error {
 	}
 	if sample == nil {
 		a.VoiceSample = nil
+		if a.Kind == "character" {
+			clearRoleAudioResults(a)
+			a.SeedAudioVoice = ""
+		}
 		return nil
 	}
 	u := normalizeMediaRef(sample.URL)
@@ -56,8 +61,25 @@ func applyAssetVoiceSample(a *domain.Asset, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if a.Kind == "character" && !isRoleAudioResult(a.SeedAudioPreview, u) && !isRoleAudioResult(a.SpeechPreview, u) {
+		// A different file replaces the audio. Binding an existing result keeps
+		// that result's metadata so the model switch still works.
+		clearRoleAudioResults(a)
+	}
 	a.VoiceSample = map[string]any{"url": u, "name": name}
 	return nil
+}
+
+func clearRoleAudioResults(a *domain.Asset) {
+	a.Audio = ""
+	a.AudioName = ""
+	a.SpeechPreview = nil
+	a.SeedAudioPreview = nil
+}
+
+func isRoleAudioResult(value any, url string) bool {
+	result, _ := value.(map[string]any)
+	return normalizeMediaRef(strOf(result["url"])) == url
 }
 
 // newAsset 对齐 store.mjs 的 newAsset。
@@ -283,6 +305,9 @@ func (h *AssetHandler) Patch(c *gin.Context) {
 			return err
 		}
 		before := assetConfirmationKey(a)
+		if err := applyAssetAnnotations(a, raw["imageAnnotations"]); err != nil {
+			return err
+		}
 		if v, ok := raw["sceneViews"]; ok {
 			if string(v) == "null" || string(v) == "{}" {
 				a.SceneViews = nil
@@ -372,6 +397,9 @@ func (h *AssetHandler) Patch(c *gin.Context) {
 				// nil = 空 voiceId = 主动解绑，写 nil 表示「由视频模型自动配音」。
 				a.SpeechVoice = voice
 			}
+		}
+		if err := applySeedAudioVoicePatch(a, raw["seedAudioVoice"]); err != nil {
+			return err
 		}
 		if v, ok := raw["audio"]; ok {
 			if string(v) == "null" {
@@ -541,6 +569,22 @@ func assetConfirmationKey(a *domain.Asset) string {
 // 系统音色基底 + pitch（半音移调）+ 语速 + 两句说明。这个函数是**唯一**的
 // 归一化入口（配音、渲染两边都调它），漏掉哪个键，那个键就会在落库时被
 // 静默丢掉 —— 和 previewVideo 当初的毛病一模一样。
+func applySeedAudioVoicePatch(a *domain.Asset, raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	var id string
+	if a.Kind != "character" || json.Unmarshal(raw, &id) != nil {
+		return apperr.New("请选择角色的 Seed-Audio 参考音色")
+	}
+	id = strings.TrimSpace(id)
+	if id != "" && (len(id) > 160 || !provider.IsSeedAudioVoice(id)) {
+		return apperr.New("Seed-Audio 参考音色须使用 speaker:// 或 file://")
+	}
+	a.SeedAudioVoice = id
+	return nil
+}
+
 func voiceSettings(value map[string]any) (map[string]any, error) {
 	if value == nil {
 		return nil, apperr.New("请选择配音音色")

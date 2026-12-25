@@ -4,7 +4,7 @@ import "time"
 
 // GalleryWork 广场作品。
 //
-// 一条作品 = 某个项目某一集「已合成」的成片被公开到广场。
+// 一条作品是公开的分集成片，或一份可复制的画布。画布作品的 EpisodeID 为空。
 // 同一个 (owner_id, project_id, episode_id) 只保留一条：用户反复点「公开」
 // 是「更新这条」，不是「再发一条」，所以 Publish 走 upsert 而不是 insert，
 // 否则广场上会堆满同一集的多个副本。
@@ -24,8 +24,17 @@ type GalleryWork struct {
 
 	Title       string `gorm:"type:varchar(160)"`
 	Description string `gorm:"type:varchar(500)"`
+	// Assets is the publish-time snapshot of the assets actually used by this
+	// episode. Only these images are readable by other users; it must not be
+	// derived from the whole project at read time, otherwise publishing one
+	// episode would expose every asset in the project.
+	Assets string `gorm:"type:longtext"`
 	// Script is the script snapshot the author chose to publish with the video.
 	Script string `gorm:"type:longtext"`
+	// CanvasSnapshot is private server data. Only copying a public work can
+	// materialize it as an editable project.
+	CanvasSnapshot  string `gorm:"type:longtext" json:"-"`
+	CanvasNodeCount int    `gorm:"not null;default:0"`
 	// ScriptPublished is a read-only flag selected for feed cards so the client
 	// knows whether "remix from script" is available without shipping the body.
 	ScriptPublished bool    `gorm:"->"`
@@ -43,6 +52,15 @@ type GalleryWork struct {
 }
 
 func (GalleryWork) TableName() string { return "gallery_works" }
+
+// CanvasMediaGrant lets a recipient use media included in a copied canvas,
+// even if the original author later withdraws the publication.
+type CanvasMediaGrant struct {
+	UserID string `gorm:"primaryKey;type:varchar(36)"`
+	Name   string `gorm:"primaryKey;type:varchar(255)"`
+}
+
+func (CanvasMediaGrant) TableName() string { return "canvas_media_grants" }
 
 // GalleryComment 广场评论。只有一层，不做楼中楼
 // —— 用户要的是「能评论」，盖楼会立刻引出通知/连坐删除/分页这些不存在的能力。

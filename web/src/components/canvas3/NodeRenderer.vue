@@ -28,13 +28,14 @@ import VideoGenerationNode from './VideoGenerationNode.vue'
 import AudioGenerationNode from './AudioGenerationNode.vue'
 import FrameAnalysisNode from './FrameAnalysisNode.vue'
 import Director3dNode from './Director3dNode.vue'
-import TrumanMapNode from './TrumanMapNode.vue'
+import RetiredPrevisNode from './RetiredPrevisNode.vue'
 import GroupNode from './GroupNode.vue'
 import ScriptNode from './ScriptNode.vue'
 import ShotBreakdownNode from './ShotBreakdownNode.vue'
 import StyleNode from './StyleNode.vue'
 import VideoSwitchNode from './VideoSwitchNode.vue'
 import VideoEditNode from './VideoEditNode.vue'
+import VideoTimelineNode from './VideoTimelineNode.vue'
 
 /**
  * vue-flow 会给节点组件塞一个 `onUpdateNodeInternals`（重算端口坐标用）。
@@ -64,13 +65,13 @@ const REGISTRY: Record<string, Component> = {
   'remote-audioGenerationNode': markRaw(AudioGenerationNode),
   'remote-frameAnalysisNode': markRaw(FrameAnalysisNode),
   'remote-director3dNode': markRaw(Director3dNode),
-  'remote-trumanMap': markRaw(TrumanMapNode),
+  'remote-trumanMap': markRaw(RetiredPrevisNode),
   'remote-scriptNode': markRaw(ScriptNode),
   'remote-shotBreakdownNode': markRaw(ShotBreakdownNode),
   'remote-styleNode': markRaw(StyleNode),
   'remote-videoSwitchNode': markRaw(VideoSwitchNode),
   'remote-videoClipNode': markRaw(VideoEditNode),
-  'remote-videoMergeNode': markRaw(VideoEditNode),
+  'remote-videoTimelineNode': markRaw(VideoTimelineNode),
   canvasGroup: markRaw(GroupNode),
 }
 

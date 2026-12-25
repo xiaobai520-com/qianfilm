@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"qianfilm/internal/apperr"
 	"qianfilm/internal/canvas"
 	"qianfilm/internal/domain"
+	"qianfilm/internal/features"
+	"qianfilm/internal/provider"
 )
 
 // 2 代画布「节点运行」的入队展开。
@@ -32,6 +35,26 @@ func canvasNodeIDs(input map[string]any) []string {
 		}
 	}
 	return ids
+}
+
+func selectCanvasImageModels(input map[string]any, cfg *provider.Config) {
+	targets, _ := input["targets"].([]any)
+	for _, raw := range targets {
+		target, _ := raw.(map[string]any)
+		if target[canvas.TargetImageReferenceRequired] != true {
+			continue
+		}
+		var model string
+		switch strOf(target[canvas.TargetOperation]) {
+		case "image-edit":
+			model = cfg.CanvasElementEditModel
+		case "image-angle":
+			model = cfg.CanvasAngleImageModel
+		default:
+			continue
+		}
+		target[canvas.TargetModel] = orDefault(model, cfg.ImageModel)
+	}
 }
 
 // expandCanvasTargets 把 canvas-node 任务展开成拓扑有序的 targets。
@@ -71,8 +94,19 @@ func expandCanvasTargets(p *domain.Project, input map[string]any) error {
 	if err != nil {
 		return err
 	}
+	if input["recognizeTimelineSubtitles"] == true &&
+		(len(ids) != 1 || includeUpstream || len(targets) != 1 || targets[0][canvas.TargetNodeKind] != "timeline") {
+		return apperr.New("字幕识别只能运行一个时间线节点")
+	}
 	out := make([]any, 0, len(targets))
+	limits := features.Current().CanvasPromptLimits
 	for _, t := range targets {
+		if limit := limits.ForTask(strOf(t[canvas.TargetTaskKind])); limit > 0 {
+			if err := canvas.CheckPromptLimit(p, strOf(t[canvas.TargetNodeID]), limit); err != nil {
+				return err
+			}
+			t[canvas.TargetPromptLimit] = limit
+		}
 		out = append(out, t)
 	}
 	input["targets"] = out

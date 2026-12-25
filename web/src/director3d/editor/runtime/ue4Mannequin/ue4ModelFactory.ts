@@ -2,8 +2,10 @@ import {
   Box3,
   Color,
   Group,
+  MathUtils,
   Matrix4,
   MeshStandardMaterial,
+  Quaternion,
   Vector3,
   type Material,
   type Object3D,
@@ -23,6 +25,7 @@ import {
   captureUE4RestPose,
   type UE4RestPose,
 } from './ue4MannequinPoseApplication'
+import { directorMotionLibrary, type DirectorMotionSample } from './directorMotionPlayback'
 
 let gltfPromise: Promise<GLTF> | null = null
 
@@ -112,16 +115,22 @@ export class UE4MannequinInstance {
   labelAnchorY = 2.04
   private tintedColor = ''
   private poseKey = ''
+  private motionKey = ''
   private bodyType: CharacterBodyType = 'mannequin'
+  private readonly motionBones: (Object3D | undefined)[]
+  private readonly motionRotation = new Quaternion()
+  private readonly previousRotation = new Quaternion()
+  private readonly nextRotation = new Quaternion()
 
   constructor(gltfScene: Group) {
     this.scene = cloneSkeleton(gltfScene) as Group
     this.restPose = captureUE4RestPose(this.scene)
+    this.motionBones = directorMotionLibrary.bones.map((name) => this.scene.getObjectByName(name))
     this.group.name = 'ue-retopology-mannequin'
     this.group.add(this.scene)
   }
 
-  update(bodyType: CharacterBodyType | undefined, color: string, rigState: CharacterRigState | undefined) {
+  update(bodyType: CharacterBodyType | undefined, color: string, rigState: CharacterRigState | undefined, motion?: DirectorMotionSample) {
     const nextBodyType = bodyType ?? 'mannequin'
     this.group.scale.set(...getUE4ModelScale(nextBodyType))
 
@@ -132,23 +141,59 @@ export class UE4MannequinInstance {
 
     const controls = rigState?.controls ?? {}
     const nextPoseKey = JSON.stringify(controls)
+    const nextMotionKey = motion ? JSON.stringify(motion) : ''
     if (
       this.poseKey !== nextPoseKey ||
-      this.bodyType !== nextBodyType
+      this.bodyType !== nextBodyType ||
+      !!this.motionKey !== !!nextMotionKey
     ) {
       applyUE4RestPoseAndRig(this.scene, {
         bodyType: nextBodyType,
         controls,
         restPose: this.restPose,
       })
-      alignToGround(this.scene)
       this.poseKey = nextPoseKey
       this.bodyType = nextBodyType
-      const bounds = getBoundsInParentLocal(this.scene)
-      if (!bounds.isEmpty() && Number.isFinite(bounds.max.y)) {
-        this.labelAnchorY = Number((bounds.max.y + VIEWPORT_OBJECT_LABEL_VERTICAL_GAP).toFixed(4))
+      if (!motion) {
+        alignToGround(this.scene)
+        const bounds = getBoundsInParentLocal(this.scene)
+        if (!bounds.isEmpty() && Number.isFinite(bounds.max.y)) {
+          this.labelAnchorY = Number((bounds.max.y + VIEWPORT_OBJECT_LABEL_VERTICAL_GAP).toFixed(4))
+        }
       }
+      this.motionKey = ''
     }
+    if (motion && nextMotionKey !== this.motionKey) {
+      this.applyMotion(motion)
+      this.motionKey = nextMotionKey
+    }
+  }
+
+  private applyMotion(motion: DirectorMotionSample) {
+    const bracket = (sample: DirectorMotionSample['primary']) => {
+      const clip = directorMotionLibrary.clips[sample.clip]
+      const frame = MathUtils.clamp(sample.time / clip.duration, 0, 1) * (clip.frames.length - 1)
+      const index = Math.floor(frame)
+      return { a: clip.frames[index]!, b: clip.frames[Math.min(index + 1, clip.frames.length - 1)]!, t: frame - index }
+    }
+    const current = bracket(motion.primary)
+    const previous = motion.previous ? bracket(motion.previous) : undefined
+    this.motionBones.forEach((bone, index) => {
+      if (!bone) return
+      const start = index * 4
+      const sample = (frames: typeof current, rotation: Quaternion) => rotation.fromArray(frames.a, start)
+        .slerp(this.nextRotation.fromArray(frames.b, start), frames.t)
+      const rotation = sample(current, this.motionRotation)
+      if (previous) rotation.slerp(sample(previous, this.previousRotation), 1 - motion.weight)
+      bone.quaternion.copy(rotation).normalize()
+    })
+    const scalar = (index: number) => {
+      const value = MathUtils.lerp(current.a[index]!, current.b[index]!, current.t)
+      return previous ? MathUtils.lerp(MathUtils.lerp(previous.a[index]!, previous.b[index]!, previous.t), value, motion.weight) : value
+    }
+    const groundIndex = this.motionBones.length * 4
+    this.scene.position.y = scalar(groundIndex)
+    this.labelAnchorY = (scalar(groundIndex + 1) + VIEWPORT_OBJECT_LABEL_VERTICAL_GAP) * this.group.scale.y
   }
 
   dispose() {

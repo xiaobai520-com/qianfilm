@@ -26,6 +26,7 @@ type BonnieDramaHandler struct {
 	db       *gorm.DB
 	projects *repo.ProjectRepo
 	store    *worker.Store
+	jobs     *JobHandler
 	billing  *BillingHandler
 	rt       *provider.Runtime
 
@@ -43,6 +44,8 @@ type BonnieDramaHandler struct {
 	// disableAutoStart is used by tests to create/inspect runs without a worker.
 	disableAutoStart bool
 }
+
+func (h *BonnieDramaHandler) SetJobs(jobs *JobHandler) { h.jobs = jobs }
 
 func NewBonnieDramaHandler(
 	gdb *gorm.DB,
@@ -94,8 +97,30 @@ func (h *BonnieDramaHandler) Start(ctx context.Context) {
 		return
 	}
 	for i := range rows {
+		if rows[i].Status == dramaStatusRunning {
+			h.failRun(&rows[i], h.interruptedDramaError(&rows[i]))
+			continue
+		}
 		h.startRun(rows[i].ID)
 	}
+}
+
+// A worker may commit its failure just before the short-drama runner stops.
+// Recover that known cause without resubmitting or changing the worker job.
+func (h *BonnieDramaHandler) interruptedDramaError(run *dramaRunRow) error {
+	var event dramaRunEventRow
+	if err := h.db.Where("run_id = ? AND type = ?", run.ID, "job.created").Order("seq DESC").Take(&event).Error; err == nil {
+		var data struct {
+			JobID string `json:"jobId"`
+		}
+		if json.Unmarshal([]byte(event.DataJSON), &data) == nil && data.JobID != "" {
+			job, err := h.store.GetOwned(data.JobID, run.OwnerID)
+			if err == nil && job.Status == "failed" && job.GenerationErrorCode != "" {
+				return dramaJobFailure(job)
+			}
+		}
+	}
+	return apperr.New("服务重启导致短剧生成中断，请核查原任务记录")
 }
 
 func (h *BonnieDramaHandler) cfg() *provider.Config {
@@ -251,16 +276,15 @@ func (h *BonnieDramaHandler) runJob(ctx context.Context, run *dramaRunRow, user 
 	if idempotencyKey == "" {
 		idempotencyKey = "drama:" + run.ID + ":" + kind + ":" + newID()
 	}
-	if previous, err := h.store.GetByKey(idempotencyKey); err == nil && previous != nil {
+	previous, err := h.store.GetByKey(idempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	if previous != nil {
 		if previous.Status == "completed" {
 			return previous, nil
 		}
-		if previous.Status == "failed" || previous.Status == "cancelled" {
-			// A retry needs a fresh key; the caller normally passes one.
-			idempotencyKey += ":retry:" + newID()
-		} else {
-			return h.waitJob(ctx, previous)
-		}
+		return h.waitJob(ctx, previous)
 	}
 
 	if err := h.billing.ApplyJobModels(user, projectToMap(project), kind, input); err != nil {
@@ -315,24 +339,31 @@ func (h *BonnieDramaHandler) waitJob(ctx context.Context, job *model.Job) (*mode
 		case <-ticker.C:
 		}
 		if time.Now().After(deadline) {
-			return nil, apperr.New("任务执行超时，请稍后重试")
+			return nil, apperr.New("等待任务结果超时，请核查原任务记录")
 		}
 		cur, err := h.store.GetJob(job.ID)
 		if err != nil {
-			return nil, err
+			// Reading the job is not evidence that generation failed. Keep
+			// waiting on the same ID within the existing run deadline.
+			continue
 		}
 		switch cur.Status {
 		case "completed":
 			return cur, nil
 		case "failed":
-			if strings.TrimSpace(cur.Error) != "" {
-				return nil, apperr.WithStatus(http.StatusBadGateway, "生成失败："+cur.Error)
-			}
-			return nil, apperr.WithStatus(http.StatusBadGateway, "生成失败，请重试")
+			return nil, dramaJobFailure(cur)
 		case "cancelled":
 			return nil, dramaConflict("DRAMA_RUN_CANCELLED", "", "任务已取消")
 		}
 	}
+}
+
+func dramaJobFailure(job *model.Job) error {
+	message := "生成失败，请核查任务记录"
+	if strings.TrimSpace(job.Error) != "" {
+		message = "生成失败：" + job.Error
+	}
+	return provider.WithGenerationFailure(apperr.WithStatus(http.StatusBadGateway, message), job.GenerationErrorCode)
 }
 
 func (h *BonnieDramaHandler) failRun(run *dramaRunRow, err error) {
@@ -349,15 +380,20 @@ func (h *BonnieDramaHandler) failRun(run *dramaRunRow, err error) {
 		h.cancelRun(run)
 		return
 	}
-	code, message := "DRAMA_INTERNAL_ERROR", "短剧任务执行失败，请稍后重试"
+	code, message := "DRAMA_INTERNAL_ERROR", "短剧任务执行失败，请核查任务记录"
 	status := http.StatusInternalServerError
-	if de, ok := err.(*DramaError); ok {
+	var de *DramaError
+	var ae *apperr.AppError
+	if errors.As(err, &de) {
 		code, message = de.Code, de.Message
 		if de.Status > 0 {
 			status = de.Status
 		}
-	} else if ae, ok := err.(*apperr.AppError); ok {
+	} else if errors.As(err, &ae) {
 		message = ae.Message
+		if _, known := dramaFailureMessages[ae.Code]; known {
+			code = ae.Code
+		}
 		if ae.Status > 0 {
 			status = ae.Status
 		}
@@ -372,10 +408,19 @@ func (h *BonnieDramaHandler) failRun(run *dramaRunRow, err error) {
 	run.Stage = dramaStageFailed
 	run.ErrorCode = code
 	run.ErrorMessage = message
+	run.GenerationErrorCode = provider.GenerationFailureCode(err)
 	run.FinishedAt = &now
-	_ = saveDramaRun(h.db, run)
+	if err := saveDramaRun(h.db, run); err != nil {
+		log.Printf("[bonnie-drama] 保存失败原因失败 run=%s: %v", run.ID, err)
+		return
+	}
+	eventData := map[string]any{"code": code, "status": status}
+	if safeCode, safe := dramaPublicFailure(code, run.GenerationErrorCode); safe != "" {
+		eventData["error_code"] = safeCode
+		eventData["user_message"] = safe
+	}
 	h.emit(run.ID, "run.failed", dramaStageFailed, 0, run.PlannedEpisodes, run.Progress, message,
-		map[string]any{"code": code, "status": status})
+		eventData)
 }
 
 func (h *BonnieDramaHandler) completeRun(run *dramaRunRow) {
@@ -401,7 +446,8 @@ func dramaRunToView(run *dramaRunRow) *DramaRunView {
 		PlannedEpisodeCount: run.PlannedEpisodes, EpisodeCountSource: run.EpisodeCountSource,
 		Progress: run.Progress, EstimatedCredits: run.EstimatedCredits,
 		ErrorCode:    run.ErrorCode,
-		ErrorMessage: run.ErrorMessage, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+		ErrorMessage: run.ErrorMessage, GenerationErrorCode: run.GenerationErrorCode,
+		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
 	}
 }
 

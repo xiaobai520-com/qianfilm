@@ -2,12 +2,16 @@ package handler
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"qianfilm/internal/apperr"
+	"qianfilm/internal/domain"
 	"qianfilm/internal/features"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/novelimport"
@@ -19,14 +23,16 @@ import (
 // 一并回传 —— 关闭「选题书目」最常见的原因就是「数据还没灌进去，
 // 点进去是空列表」，把「为什么空」摆在开关旁边，运营就不用猜。
 type FeaturesHandler struct {
-	db      *gorm.DB
-	sqlDB   *sql.DB
-	dataDir string
-	billing *BillingHandler
+	db         *gorm.DB
+	sqlDB      *sql.DB
+	dataDir    string
+	billing    *BillingHandler
+	miniSafety *MiniContentSafety
+	saveMu     sync.Mutex
 }
 
-func NewFeaturesHandler(db *gorm.DB, dataDir string, billing *BillingHandler) *FeaturesHandler {
-	h := &FeaturesHandler{db: db, dataDir: dataDir, billing: billing}
+func NewFeaturesHandler(db *gorm.DB, dataDir string, billing *BillingHandler, miniSafety *MiniContentSafety) *FeaturesHandler {
+	h := &FeaturesHandler{db: db, dataDir: dataDir, billing: billing, miniSafety: miniSafety}
 	if db != nil {
 		if sqlDB, err := db.DB(); err == nil {
 			h.sqlDB = sqlDB
@@ -55,8 +61,10 @@ func (h *FeaturesHandler) Get(c *gin.Context) {
 	snap := features.Current()
 	st := novelimport.Inspect(h.db, novelimport.Dir(h.dataDir))
 	c.JSON(http.StatusOK, gin.H{
-		"features": snap,
-		"dataset":  st,
+		"features":                  snap,
+		"canvasPromptMaxChars":      domain.CanvasPromptMaxChars,
+		"miniContentSecurityStatus": h.miniSafety.status(snap),
+		"dataset":                   st,
 		// 给前端一句「为什么这里是空的」的现成解释，省得运营自己推。
 		"hint": novelDatasetHint(st),
 	})
@@ -69,22 +77,57 @@ func (h *FeaturesHandler) Save(c *gin.Context) {
 	}
 	var body struct {
 		Features *struct {
-			NovelCatalog *bool `json:"novelCatalog"`
+			NovelCatalog              *bool                        `json:"novelCatalog"`
+			CanvasPromptLimits        *features.CanvasPromptLimits `json:"canvasPromptLimits"`
+			MiniContentSecurity       *bool                        `json:"miniContentSecurity"`
+			MiniContentEncodingAESKey string                       `json:"miniContentEncodingAESKey"`
 		} `json:"features"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Features == nil {
 		apperr.Fail(c, apperr.New("请求格式不正确"))
 		return
 	}
+	limits := body.Features.CanvasPromptLimits
+	if limits != nil && !limits.Valid() {
+		apperr.Fail(c, apperr.New(fmt.Sprintf("画布提示词上限须为 0–%d 的整数", domain.CanvasPromptMaxChars)))
+		return
+	}
+	var keyCiphertext string
+	if rawKey := strings.TrimSpace(body.Features.MiniContentEncodingAESKey); rawKey != "" {
+		var err error
+		keyCiphertext, err = h.miniSafety.sealPushKey(rawKey)
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+	}
+	// 设置块可以独立保存，合并和写入须在同一把锁内，避免相互覆盖。
+	h.saveMu.Lock()
 	next := features.Current()
 	if v := body.Features.NovelCatalog; v != nil {
 		next.NovelCatalog = *v
+	}
+	if limits != nil {
+		next.CanvasPromptLimits = *limits
+	}
+	if keyCiphertext != "" {
+		next.MiniContentKeyCiphertext = keyCiphertext
+	}
+	status := h.miniSafety.status(next)
+	if v := body.Features.MiniContentSecurity; v != nil {
+		if *v && status.SetupIssue != "" {
+			h.saveMu.Unlock()
+			apperr.Fail(c, apperr.New(status.SetupIssue))
+			return
+		}
+		next.MiniContentSecurity = *v
 	}
 	actor := ""
 	if user := middleware.CurrentUser(c); user != nil {
 		actor = user.ID
 	}
 	rev, err := features.Save(h.sqlDB, actor, next)
+	h.saveMu.Unlock()
 	if err != nil {
 		apperr.Fail(c, err)
 		return
@@ -94,10 +137,12 @@ func (h *FeaturesHandler) Save(c *gin.Context) {
 	features.PurgeCaches(c.Request.Context())
 	st := novelimport.Inspect(h.db, novelimport.Dir(h.dataDir))
 	c.JSON(http.StatusOK, gin.H{
-		"features": next,
-		"revision": rev,
-		"dataset":  st,
-		"hint":     novelDatasetHint(st),
+		"features":                  next,
+		"canvasPromptMaxChars":      domain.CanvasPromptMaxChars,
+		"miniContentSecurityStatus": status,
+		"revision":                  rev,
+		"dataset":                   st,
+		"hint":                      novelDatasetHint(st),
 	})
 }
 

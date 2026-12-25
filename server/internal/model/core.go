@@ -31,19 +31,20 @@ func (Revision) TableName() string { return "revisions" }
 // Job 任务队列，对应原 jobs 表。Redis 负责调度，
 // MySQL 保留完整记录以支持历史查询、幂等与重启恢复。
 type Job struct {
-	ID              string `gorm:"primaryKey;type:varchar(36)"`
-	ProjectID       string `gorm:"index:idx_job_project;type:varchar(36)"`
-	OwnerID         string `gorm:"index;type:varchar(36)"`
-	Kind            string `gorm:"type:varchar(32);index"`
-	Status          string `gorm:"type:varchar(16);index"`
-	Progress        int    `gorm:"not null;default:0"`
-	Input           string `gorm:"type:longtext;not null"`
-	Error           string `gorm:"type:text"`
-	IdempotencyKey  string `gorm:"type:varchar(120);uniqueIndex"`
-	BillingDeadline int64  `gorm:"not null;default:0"`
-	RunID           string `gorm:"type:varchar(32);not null;default:''" json:"-"`
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID                  string `gorm:"primaryKey;type:varchar(36)"`
+	ProjectID           string `gorm:"index:idx_job_project;type:varchar(36)"`
+	OwnerID             string `gorm:"index;type:varchar(36)"`
+	Kind                string `gorm:"type:varchar(32);index"`
+	Status              string `gorm:"type:varchar(16);index"`
+	Progress            int    `gorm:"not null;default:0"`
+	Input               string `gorm:"type:longtext;not null"`
+	Error               string `gorm:"type:text"`
+	GenerationErrorCode string `gorm:"type:varchar(500);not null;default:''" json:"-"`
+	IdempotencyKey      string `gorm:"type:varchar(120);uniqueIndex"`
+	BillingDeadline     int64  `gorm:"not null;default:0"`
+	RunID               string `gorm:"type:varchar(32);not null;default:''" json:"-"`
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 func (Job) TableName() string { return "jobs" }
@@ -53,6 +54,13 @@ const JobAwaitingBonnie = "billing_pending"
 
 // Inline text calls share the job ledger but execute in the HTTP stream.
 const JobInlineCanvasText = "canvas-text-stream"
+const JobSegmentEnhance = "segment-enhance"
+const JobBonnieAudio = "bonnie-audio"
+
+type BonnieAudioResult struct {
+	URL   string `json:"url"`
+	Model string `json:"model"`
+}
 
 // JobTrace stores an execution or a model HTTP call without changing the job state.
 type JobTrace struct {
@@ -140,6 +148,13 @@ func (u *User) UsesBonnieWallet() bool {
 
 func (User) TableName() string { return "users" }
 
+// WechatMiniIdentity keeps OpenIDs scoped to the issuing mini program.
+type WechatMiniIdentity struct {
+	AppID  string `gorm:"type:varbinary(32);primaryKey;uniqueIndex:ux_wechat_mini_user"`
+	OpenID string `gorm:"type:varbinary(128);primaryKey"`
+	UserID string `gorm:"type:varchar(36);not null;uniqueIndex:ux_wechat_mini_user"`
+}
+
 // PhoneCode 短信验证码。
 //
 // 为什么落库而不是只放 Redis：本地开发常见「没装 Redis」，
@@ -167,6 +182,7 @@ type Session struct {
 	TokenHash string    `gorm:"primaryKey;type:varchar(64)"`
 	UserID    string    `gorm:"index;type:varchar(36);not null"`
 	CSRF      string    `gorm:"type:varchar(64);not null"`
+	MiniAppID string    `gorm:"type:varchar(32);not null;default:''"`
 	ExpiresAt time.Time `gorm:"index"`
 	CreatedAt time.Time
 }

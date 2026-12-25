@@ -43,6 +43,7 @@ type cachedAccount struct {
 
 type cachedSession struct {
 	CSRF      string
+	MiniAppID string
 	ExpiresAt time.Time
 }
 
@@ -115,7 +116,7 @@ func (s *Service) resolveSessionFromDB(ctx context.Context, tokenHash string) (c
 	if err := s.db.WithContext(ctx).Where("id = ? AND disabled = ?", session.UserID, false).Take(&user).Error; err != nil {
 		return cachedSession{}, nil
 	}
-	return cachedSession{CSRF: session.CSRF, ExpiresAt: session.ExpiresAt}, &user
+	return cachedSession{CSRF: session.CSRF, MiniAppID: session.MiniAppID, ExpiresAt: session.ExpiresAt}, &user
 }
 
 func (s *Service) loadAccount(ctx context.Context, userID string) (cachedAccount, error) {
@@ -138,7 +139,7 @@ func (s *Service) loadAccount(ctx context.Context, userID string) (cachedAccount
 			BonnieSub: user.BonnieSub, BonnieWallet: user.BonnieWallet, CreatedAt: user.CreatedAt,
 			Sessions: make(map[string]cachedSession, len(sessions))}
 		for _, row := range sessions {
-			account.Sessions[row.TokenHash] = cachedSession{CSRF: row.CSRF, ExpiresAt: row.ExpiresAt}
+			account.Sessions[row.TokenHash] = cachedSession{CSRF: row.CSRF, MiniAppID: row.MiniAppID, ExpiresAt: row.ExpiresAt}
 		}
 		raw, err := json.Marshal(account)
 		if err != nil {

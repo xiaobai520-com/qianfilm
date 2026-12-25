@@ -38,7 +38,7 @@ export type LiveKind = 'text' | 'image' | 'video' | 'audio'
 export type DeadKind = 'group' | 'tool'
 
 export interface BackendShape {
-  kind: LiveKind | DeadKind | 'script' | 'shot-breakdown' | 'clip' | 'merge' | 'style' | 'video-switch'
+  kind: LiveKind | DeadKind | 'script' | 'shot-breakdown' | 'clip' | 'timeline' | 'style' | 'video-switch'
   /** 素材节点：产物是用户塞进来的，不向模型要提示词。 */
   readonly: boolean
 }
@@ -56,7 +56,7 @@ const SHAPE: Record<NodeType, BackendShape> = {
   'remote-styleNode': { kind: 'style', readonly: true },
   'remote-videoSwitchNode': { kind: 'video-switch', readonly: true },
   'remote-videoClipNode': { kind: 'clip', readonly: false },
-  'remote-videoMergeNode': { kind: 'merge', readonly: false },
+  'remote-videoTimelineNode': { kind: 'timeline', readonly: false },
 
   'remote-imageNode': { kind: 'image', readonly: true },
   'remote-videoNode': { kind: 'video', readonly: true },
@@ -85,7 +85,7 @@ export function typeFromKind(kind: string | undefined, readonly: boolean): NodeT
       return readonly ? 'remote-imageNode' : 'remote-imageGenerationNode'
     case 'video':
       return readonly ? 'remote-videoNode' : 'remote-videoGenerationNode'
-    case 'merge': return 'remote-videoMergeNode'
+    case 'timeline': return 'remote-videoTimelineNode'
     case 'clip': return 'remote-videoClipNode'
     case 'video-switch': return 'remote-videoSwitchNode'
     case 'style': return 'remote-styleNode'

@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { durationSummary, timeline } from '@/utils/shot-core'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { mediaUrl } from '@/utils/media'
-import { exportUrl, patchShot, shotOperation } from '@/api/workspace'
+import { exportUrl, openEpisodeMerge, type EpisodeMergeDraft } from '@/api/workspace'
 import { lookupWork, publishWork, setVisibility, type GalleryWork } from '@/api/gallery'
 import { toast } from '@/composables/toast'
-import { promptTextDialog } from '@/composables/confirm'
-import { openContinuityDialog } from '@/composables/genDialogs'
-import { openShotPlanDialog } from '@/composables/shotPlan'
-import type { Episode, MediaRef, Project, Shot } from '@/types'
+import type { Episode, MediaRef, Project } from '@/types'
 import SegmentSubtitleWorkspace from '@/components/SegmentSubtitleWorkspace.vue'
 import DeliveryPanel from '@/components/DeliveryPanel.vue'
 import { t } from '@/i18n'
+
+const EpisodeMergeWorkspace = defineAsyncComponent(() => import('./EpisodeMergeWorkspace.vue'))
 
 /** video/image 既可能是裸路径也可能是 MediaRef，取 url 统一走这里 */
 function refUrl(value: MediaRef | string | undefined): string {
@@ -24,7 +22,6 @@ const props = defineProps<{
   episode: Episode
   selectedId: string
   busy: boolean
-  dubbing: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,65 +29,15 @@ const emit = defineEmits<{
   (e: 'updated', project: Project): void
   (e: 'render'): void
   (e: 'shots'): void
-  (e: 'dub'): void
   (e: 'job', kind: string, input: Record<string, unknown>, msg: string): void
 }>()
 
-const editing = ref(false)
-const disabled = computed(() => props.busy || props.project.archived || editing.value)
+const disabled = computed(() => props.busy || props.project.archived)
 const segmentEditor = ref<InstanceType<typeof SegmentSubtitleWorkspace>>()
 const deliveryPanel = ref<InstanceType<typeof DeliveryPanel>>()
 const captionDraft = computed(() => Boolean(segmentEditor.value?.hasDraft()))
 
-async function shotPlanAction() {
-  if (disabled.value || captionDraft.value) return
-  const choice = await openShotPlanDialog({
-    project: props.project,
-    episode: props.episode,
-    kind: 'shot-layout',
-  })
-  if (!choice || disabled.value || captionDraft.value) return
-  emit('job', 'shot-layout', choice, '分段编排已完成')
-}
-
 const shots = computed(() => props.episode.shots || [])
-const shot = computed<Shot | undefined>(() => shots.value.find((s) => s.id === props.selectedId) || shots.value[0])
-
-const summary = computed(() => durationSummary(props.project, props.episode))
-
-function openDubbing() {
-  segmentEditor.value?.openSound()
-  emit('dub')
-}
-
-async function checkContinuity() {
-  if (disabled.value || !shot.value) return
-  let shotId = shot.value.id
-  while (true) {
-    const revision = props.project.revision
-    const result = await openContinuityDialog({ episode: props.episode, shotId })
-    if (!result || disabled.value) return
-    shotId = result.shotId
-    if (result.kind === 'select') continue
-
-    const current = shots.value.find((entry) => entry.id === shotId)
-    if (!current) return
-    editing.value = true
-    try {
-      const project = await patchShot(props.project.id, props.episode.id, shotId, revision, {
-        continuity: { ...current.continuity, ...result.continuity },
-      })
-      emit('updated', project)
-      toast(t('连续性设定已保存，下次生成生效'))
-    } catch (error) {
-      toast(error instanceof Error ? error.message : t('保存失败'), true)
-    } finally {
-      editing.value = false
-    }
-    return
-  }
-}
-
 /** 原版 ready：每镜都有视频，且剧本/资产已确认（画布模式豁免） */
 const readyCount = computed(() => shots.value.filter((entry) => refUrl(entry.video)).length)
 const ready = computed(() => {
@@ -99,75 +46,6 @@ const ready = computed(() => {
   return Boolean(props.episode.scriptConfirmed && props.episode.assetsConfirmed)
 })
 
-const frames = computed(() => timeline(shots.value))
-const totalSeconds = computed(() => frames.value.at(-1)?.end || 0)
-
-async function pickToolShot(event: Event) {
-  const input = event.target as HTMLSelectElement
-  const next = input.value
-  input.value = shot.value?.id || ''
-  if (await segmentEditor.value?.confirmDiscard() !== false) emit('select', next)
-}
-
-async function shotSubtitleTool(operation: string, message: string) {
-  const s = shot.value
-  if (!s || disabled.value || captionDraft.value) return
-  const owner = [props.project.id, props.episode.id]
-  editing.value = true
-  try {
-    const p = await shotOperation(owner[0], owner[1], {
-      revision: props.project.revision,
-      operation,
-      shotId: s.id,
-    })
-    if (owner[0] !== props.project.id || owner[1] !== props.episode.id) return
-    emit('updated', p)
-    toast(t(message))
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '操作失败', true)
-  } finally {
-    editing.value = false
-  }
-}
-
-/** 导入本集 SRT（operation=import-srt）。 */
-async function importSrt() {
-  if (disabled.value || captionDraft.value) return
-  const owner = [props.project.id, props.episode.id]
-  const input = await promptTextDialog(t('导入本集字幕（SRT 内容，可附偏移）'), {
-    initial: '',
-    placeholder: t('粘贴 SRT 内容后，在第一行以「offset=秒」指定整体偏移（可选）'),
-    rows: 14,
-  })
-  if (input === null || owner[0] !== props.project.id || owner[1] !== props.episode.id || disabled.value || captionDraft.value) return
-  let offset = 0
-  let text = input
-  const m = input.match(/^\s*offset\s*=\s*(-?\d+(?:\.\d+)?)\s*\n/i)
-  if (m) {
-    offset = Number(m[1])
-    text = input.slice(m[0].length)
-  }
-  if (!text.trim()) {
-    toast(t('SRT 内容不能为空'), true)
-    return
-  }
-  editing.value = true
-  try {
-    const p = await shotOperation(owner[0], owner[1], {
-      revision: props.project.revision,
-      operation: 'import-srt',
-      text,
-      offset,
-    })
-    if (owner[0] !== props.project.id || owner[1] !== props.episode.id) return
-    emit('updated', p)
-    toast(t('字幕已导入'))
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '导入失败', true)
-  } finally {
-    editing.value = false
-  }
-}
 
 /* ---------------- 导出 ---------------- */
 
@@ -228,114 +106,121 @@ function renderEpisode() {
   emit('render')
 }
 
-/* ---------------- 公开到广场 ----------------
- * 首次公开需要已有成片；重新合成时更新同一条广场记录。
- */
-const shareWork = ref<GalleryWork | null>(null)
-const sharePublic = ref(false)
-const shareBusy = ref(true)
+const mergeDialog = ref<HTMLDialogElement>()
+const shareDialog = ref<HTMLDialogElement>()
+const mergeIds = ref<string[]>([])
+const mergeBusy = ref(false)
+const mergeDraft = ref<EpisodeMergeDraft>()
+const mergeWorkspace = ref<InstanceType<typeof EpisodeMergeWorkspace>>()
+const shareIds = ref<string[]>([])
+const shareScript = ref(false)
+const shareBusy = ref(false)
+const publishedWorks = ref<Record<string, GalleryWork>>({})
 
-/** 封面取第一个有图的镜头：浏览器解不出成片首帧，后端也不做抽帧 */
-const shareCover = computed(() => {
-  const s = shots.value.find((x) => x.image)
-  return s ? refUrl(s.image as MediaRef | string) : ''
-})
-
-const shareVideo = computed(() => exportInfo.value?.video || '')
-
-/** 与广场里那条记录相比，是否还有未同步的差异 */
-const shareDirty = computed(() => {
-  const w = shareWork.value
-  if (!sharePublic.value) return Boolean(w && w.visibility === 'public')
-  if (!shareVideo.value) return false
-  if (!w) return true
-  return w.visibility !== 'public' || w.video !== shareVideo.value
-})
-
-const shareHint = computed(() => {
-  if (shareBusy.value) return t('正在同步到广场…')
-  if (!sharePublic.value) return t('默认私密，只有你自己能看到。')
-  return t('已公开，所有人都能在广场观看与评论。')
-})
-
-async function loadShare() {
-  try {
-    const w = await lookupWork(props.project.id, props.episode.id)
-    if (w) {
-      shareWork.value = w
-      sharePublic.value = w.visibility === 'public'
-    }
-  } catch {
-    /* 查询失败不影响导出本身，开关按「未发布」处理 */
-  } finally {
-    shareBusy.value = false
-  }
+function exportedVideo(episode: Episode) {
+  return episode.export?.video || episode.export?.url || ''
 }
 
-void loadShare()
+function canImport(episode: Episode) {
+  const shots = episode.shots ?? []
+  return Boolean(exportedVideo(episode) || (shots.length > 0 && shots.every((shot) => shot.video && shot.duration > 0)))
+}
 
-async function syncShare(force = false, shareScript?: boolean) {
-  if (shareBusy.value || props.project.archived) return
-  if (!force && !shareDirty.value) return
-
-  const work = shareWork.value
-  const scriptEdit = shareScript !== undefined && work?.visibility === 'public' ? work : null
-  const video = scriptEdit?.video || shareVideo.value
-  if (sharePublic.value && !video) {
-    sharePublic.value = work?.visibility === 'public'
-    toast(t('还没有合成成片，请先合成再公开'), true)
-    return
-  }
-
-  shareBusy.value = true
-  const wantPublic = sharePublic.value
+async function startMerge() {
+  if (mergeBusy.value || mergeIds.value.length < 2 || mergeIds.value.length > 40) return
+  mergeBusy.value = true
   try {
-    if (!wantPublic) {
-      if (work?.visibility === 'public') {
-        shareWork.value = await setVisibility(work.id, 'private')
-        toast(t('已从广场撤下'))
-      }
-      return
-    }
-    const base = props.project.title?.trim()
-    const ep = props.episode.title?.trim()
-    shareWork.value = await publishWork({
-      projectId: props.project.id,
-      episodeId: props.episode.id,
-      title: scriptEdit?.title ?? (base && ep ? `${base} · ${ep}` : base || ep || t('未命名作品')),
-      description: work?.description || '',
-      shareScript,
-      cover: scriptEdit?.cover ?? shareCover.value,
-      video,
-      duration: scriptEdit?.duration ?? totalSeconds.value,
-      ratio: scriptEdit?.ratio ?? props.project.ratio,
-      visibility: 'public',
-    })
-    toast(t(shareScript === undefined ? '已公开到广场' : shareScript ? '已公开本集剧本' : '已取消公开剧本'))
+    const draft = await openEpisodeMerge(props.project.id, mergeIds.value)
+    mergeDialog.value?.close()
+    mergeDraft.value = draft
   } catch (err) {
-    // 以服务端真实状态为准：失败就不要留在「已公开」这个假状态上。
-    sharePublic.value = shareWork.value?.visibility === 'public'
-    toast(err instanceof Error ? err.message : '同步失败', true)
+    toast(err instanceof Error ? err.message : t('导入分集失败'), true)
+  } finally {
+    mergeBusy.value = false
+  }
+}
+
+const shareable = computed(() => props.project.episodes.filter((episode) => exportedVideo(episode)))
+const selectedForShare = computed(() => shareable.value.filter((episode) => shareIds.value.includes(episode.id)))
+const currentPublished = computed(() => publishedWorks.value[props.episode.id]?.visibility === 'public')
+
+async function openShare() {
+  shareIds.value = exportedVideo(props.episode) ? [props.episode.id] : []
+  shareScript.value = false
+  shareDialog.value?.showModal()
+  shareBusy.value = true
+  try {
+    const work = await lookupWork(props.project.id, props.episode.id)
+    if (work) {
+      publishedWorks.value = { ...publishedWorks.value, [props.episode.id]: work }
+      shareScript.value = Boolean(work.scriptPublished)
+    }
+  } catch { /* A listing failure does not prevent publishing an exported episode. */ }
+  finally { shareBusy.value = false }
+}
+
+function publishEpisode(project: Project, episode: Episode, script: boolean, existing?: GalleryWork) {
+  const base = project.title?.trim()
+  const ep = episode.title?.trim()
+  const cover = episode.shots?.find((shot) => shot.image)?.image
+  return publishWork({
+    projectId: project.id, episodeId: episode.id,
+    title: Array.from(existing?.title || (base && ep ? `${base} · ${ep}` : base || ep || t('未命名作品'))).slice(0, 160).join(''),
+    description: existing?.description || '', shareScript: script,
+    cover: existing?.cover || refUrl(cover as MediaRef | string | undefined), video: exportedVideo(episode),
+    ratio: project.ratio, visibility: 'public',
+  })
+}
+
+async function publishSelected() {
+  const selection = selectedForShare.value
+  if (shareBusy.value || !selection.length || (shareScript.value && selection.some((episode) => !episode.script?.trim()))) return
+  shareBusy.value = true
+  const script = shareScript.value
+  const project = props.project
+  let count = 0
+  try {
+    for (const episode of selection) {
+      const existing = publishedWorks.value[episode.id] || await lookupWork(project.id, episode.id)
+      const work = await publishEpisode(project, episode, script, existing ?? undefined)
+      publishedWorks.value = { ...publishedWorks.value, [episode.id]: work }
+      count++
+    }
+    shareDialog.value?.close()
+    toast(t('已公开 {0} 集', count))
+  } catch (err) {
+    toast(`${count ? `${t('已公开 {0} 集', count)} · ` : ''}${err instanceof Error ? err.message : t('公开失败')}`, true)
   } finally {
     shareBusy.value = false
   }
 }
 
-async function toggleShare() {
-  if (shareBusy.value || disabled.value) return
-  sharePublic.value = !sharePublic.value
-  await syncShare(true)
+async function unpublishCurrent() {
+  const work = publishedWorks.value[props.episode.id]
+  if (shareBusy.value || !work || !currentPublished.value) return
+  shareBusy.value = true
+  try {
+    publishedWorks.value = { ...publishedWorks.value, [props.episode.id]: await setVisibility(work.id, 'private') }
+    shareDialog.value?.close()
+    toast(t('已从广场撤下'))
+  } catch (err) {
+    toast(err instanceof Error ? err.message : t('同步失败'), true)
+  } finally { shareBusy.value = false }
 }
 
-async function toggleShareScript(event: Event) {
-  const input = event.target as HTMLInputElement
-  await syncShare(true, input.checked)
-  input.checked = Boolean(shareWork.value?.scriptPublished)
-}
-
-/** 重新合成后同步广场上的成片地址。 */
-watch(shareVideo, (v) => {
-  if (v && sharePublic.value) void syncShare()
+watch(() => exportedVideo(props.episode), async (video) => {
+  if (!video || props.project.archived) return
+  const project = props.project
+  const episode = props.episode
+  try {
+    const work = await lookupWork(project.id, episode.id)
+    if (work?.visibility === 'public' && work.video !== video) {
+      const updated = await publishEpisode(project, episode, Boolean(work.scriptPublished), work)
+      publishedWorks.value = { ...publishedWorks.value, [episode.id]: updated }
+    }
+  } catch (err) {
+    toast(err instanceof Error ? err.message : t('同步失败'), true)
+  }
 })
 </script>
 
@@ -345,9 +230,11 @@ watch(shareVideo, (v) => {
     :project="project"
     :episode="episode"
     :selected-id="selectedId"
-    :busy="busy || editing"
+    :busy="busy"
+    :merge-active="Boolean(mergeDraft)"
     @select="emit('select', $event)"
     @updated="emit('updated', $event)"
+    @add-merge-music="mergeWorkspace?.addLibraryMusic($event)"
     @job="(kind, input, message) => emit('job', kind, input, message)"
   >
     <template #empty>
@@ -357,79 +244,33 @@ watch(shareVideo, (v) => {
       </div>
     </template>
 
-    <template #tools>
-      <section class="duration-panel" :aria-label="t('片长进度')">
-        <div>
-          <strong>{{ t('片长进度') }}</strong>
-          <span>{{ `目标 ${summary.target} 秒 · 分镜 ${summary.planned} 秒 · 合成预计 ${summary.composed} 秒` }}</span>
-        </div>
-        <p>{{ `视频就绪 ${summary.readyCount}/${summary.count} 镜 · 已有片段计划 ${summary.readySeconds} 秒` }}</p>
-        <p v-if="summary.shortfall > 0.1" class="duration-warning">
-          {{ `距离目标还差 ${summary.shortfall} 秒；请补充镜头内容并生成视频。` }}
-        </p>
-        <p v-if="summary.excess > 0.1">
-          {{ episode.shotTiming?.mode === 'auto'
-            ? `按内容编排为 ${summary.planned} 秒，超过目标 ${summary.excess} 秒；保留完整对白，视频生成前仍逐段报价。`
-            : `当前计划超过目标 ${summary.excess} 秒，可裁剪或调整目标。` }}
-        </p>
-        <small v-if="summary.overlap">{{ `转场重叠减少 ${summary.overlap} 秒。` }}</small>
-        <small>{{ t('片长按镜头计划计算，实际素材长度在合成时校验；不会循环或放慢片段来凑时长。') }}</small>
-        <div class="actions">
-          <button type="button" class="btn small" :disabled="disabled || captionDraft" @click="shotPlanAction">{{ t('时长规划') }}</button>
-          <button v-if="shot" type="button" class="btn small" :disabled="disabled" @click="checkContinuity">{{ t('连续性检查') }}</button>
-          <button v-if="shot && dubbing" type="button" class="btn small" @click="openDubbing">{{ t('角色配音') }}</button>
-        </div>
-      </section>
+    <template #export-script>
+      <a class="btn small" :href="scriptUrl" download>{{ t('导出剧本') }}</a>
+      <button type="button" :disabled="disabled" @click="openShare">{{ t('公开到广场') }}</button>
+    </template>
 
-      <section v-if="shot" class="tm-subtitle-panel">
-        <h3>{{ t('单镜头字幕工具') }}</h3>
-        <p v-if="captionDraft" role="status">{{ t('请先保存字幕和样式修改') }}</p>
-        <div class="actions">
-          <select :value="shot.id" :aria-label="t('选择镜头')" :disabled="disabled" @change="pickToolShot">
-            <option v-for="(entry, index) in shots" :key="entry.id" :value="entry.id">{{ t('镜头 {0}', index + 1) }}</option>
-          </select>
-          <button type="button" class="btn small" :disabled="disabled || captionDraft" @click="shotSubtitleTool('clean-caption-speakers', '已去除人名标签')">{{ t('去除人名标签') }}</button>
-          <button type="button" class="btn small" :disabled="disabled || captionDraft" @click="shotSubtitleTool('split-dialogue', '已按对白分句')">{{ t('按对白分句') }}</button>
-          <button type="button" class="btn small" :disabled="disabled || captionDraft" @click="shotSubtitleTool('reset-subtitle', '已恢复镜头原对白')">{{ t('恢复镜头原对白') }}</button>
-          <button type="button" class="btn small" :disabled="disabled || captionDraft" @click="importSrt">{{ t('导入本集 SRT') }}</button>
-        </div>
-      </section>
+    <template #merge>
+      <button v-if="project.creationMode !== 'canvas' && project.episodes.length > 1" type="button" :disabled="disabled || !!mergeDraft"
+        @click="mergeIds = []; mergeDialog?.showModal()">{{ t('合并视频') }}</button>
+    </template>
+
+    <template #merged-timeline="{ previewTarget, inspectorTarget }">
+      <EpisodeMergeWorkspace v-if="mergeDraft" ref="mergeWorkspace" :project-id="project.id" :draft="mergeDraft" :preview-target="previewTarget" :inspector-target="inspectorTarget" @close="mergeDraft = undefined" />
     </template>
 
     <template #sound>
-      <slot name="dubbing" :busy="disabled || captionDraft" />
       <DeliveryPanel ref="deliveryPanel" :project="project" :episode="episode" :busy="disabled" @updated="emit('updated', $event)" />
-    </template>
-
-    <template #export>
       <section class="tm-export-panel">
         <div>
-          <h3>{{ t('导出作品') }}</h3>
+          <h3>{{ t('成片') }}</h3>
           <p>{{ `${project.ratio} · MP4 / 24fps · 已就绪 ${readyCount}/${shots.length} 个视频 · 字幕：${subtitleModeText}` }}</p>
           <small v-if="!subtitleBurned">
-            {{ t('当前成片不带字幕；需要字幕请到「声音与成片设置」把字幕方式改成「字幕烧进画面」。') }}
+            {{ t('当前成片不带字幕，可在基础设置里改为「字幕烧进画面」。') }}
           </small>
-          <small>{{ t('将生成或上传的片段合成为 MP4，并生成同步字幕文件。') }}</small>
-        </div>
-
-        <div class="tm-share-bar" :class="{ on: sharePublic }">
-          <button type="button" class="tm-share-switch" role="switch"
-            :aria-checked="sharePublic" :aria-label="t('公开到广场')" :disabled="shareBusy || disabled" @click="toggleShare">
-            <span class="tm-share-knob" aria-hidden="true" />
-          </button>
-          <div class="tm-share-copy">
-            <strong>{{ t('公开到广场') }} <em>{{ sharePublic ? t('公开') : t('私密') }}</em></strong>
-            <small>{{ shareHint }}</small>
-            <label v-if="sharePublic && shareWork?.visibility === 'public' && (episode.script?.trim() || shareWork.scriptPublished)">
-              <input type="checkbox" :checked="Boolean(shareWork.scriptPublished)" :disabled="shareBusy || disabled" @change="toggleShareScript" />{{ t('公开本集剧本') }}
-            </label>
-          </div>
-          <router-link v-if="shareWork" class="tm-share-link" to="/gallery">{{ t('去广场看看') }}</router-link>
         </div>
 
         <div class="actions">
           <a class="btn" :href="srtUrl" download>{{ t('下载字幕 SRT') }}</a>
-          <a class="btn" :href="scriptUrl" download>{{ t('导出剧本') }}</a>
           <button class="btn primary" type="button" :disabled="!ready || disabled" @click="renderEpisode">
             {{ exportInfo ? t('重新合成并预览') : t('合成并预览') }}
           </button>
@@ -444,6 +285,48 @@ watch(shareVideo, (v) => {
       </section>
     </template>
   </SegmentSubtitleWorkspace>
+  <dialog ref="mergeDialog" class="episode-action-dialog" aria-labelledby="merge-dialog-title" @cancel="mergeBusy && $event.preventDefault()">
+    <form @submit.prevent="startMerge">
+      <h3 id="merge-dialog-title">{{ t('合并视频') }}</h3>
+      <p>{{ t('选择要导入的分集。优先导入已合成的成片，未合成时导入已完成的镜头视频。') }}</p>
+      <fieldset :disabled="mergeBusy" class="episode-action-list">
+        <legend>{{ t('全部分集') }}</legend>
+        <label v-for="(item, i) in project.episodes" :key="item.id">
+          <input v-model="mergeIds" type="checkbox" :value="item.id" :disabled="!canImport(item)" />
+          <span>{{ i + 1 }}. {{ item.title }}</span>
+          <small v-if="!canImport(item)">{{ t('视频未就绪') }}</small>
+        </label>
+      </fieldset>
+      <div class="actions">
+        <button class="btn" type="button" :disabled="mergeBusy" @click="mergeDialog?.close()">{{ t('取消') }}</button>
+        <button class="btn primary" type="submit" :disabled="mergeBusy || mergeIds.length < 2 || mergeIds.length > 40">{{ t('导入剪辑') }} · {{ mergeIds.length }}</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog ref="shareDialog" class="episode-action-dialog" aria-labelledby="share-dialog-title" @cancel="shareBusy && $event.preventDefault()">
+    <form @submit.prevent="publishSelected">
+      <h3 id="share-dialog-title">{{ t('公开到广场') }}</h3>
+      <fieldset :disabled="shareBusy" class="episode-action-list">
+        <legend>{{ t('选择公开分集') }}</legend>
+        <label v-for="(item, i) in project.episodes" :key="item.id">
+          <input v-model="shareIds" type="checkbox" :value="item.id" :disabled="!exportedVideo(item)" />
+          <span>{{ i + 1 }}. {{ item.title }}</span>
+          <small v-if="!exportedVideo(item)">{{ t('尚未合成成片') }}</small>
+        </label>
+      </fieldset>
+      <fieldset :disabled="shareBusy" class="episode-action-options">
+        <legend>{{ t('公开内容') }}</legend>
+        <label><input v-model="shareScript" type="radio" name="share-mode" :value="false" />{{ t('只公开视频') }}</label>
+        <label><input v-model="shareScript" type="radio" name="share-mode" :value="true" />{{ t('同时公开剧本和视频') }}</label>
+        <small v-if="shareScript && selectedForShare.some((item) => !item.script?.trim())">{{ t('部分所选分集还没有剧本，可取消选择或改为只公开视频。') }}</small>
+      </fieldset>
+      <div class="actions">
+        <button v-if="currentPublished" class="btn" type="button" :disabled="shareBusy" @click="unpublishCurrent">{{ t('撤下本集') }}</button>
+        <button class="btn" type="button" :disabled="shareBusy" @click="shareDialog?.close()">{{ t('取消') }}</button>
+        <button class="btn primary" type="submit" :disabled="shareBusy || !selectedForShare.length || (shareScript && selectedForShare.some((item) => !item.script?.trim()))">{{ t('确认公开') }}</button>
+      </div>
+    </form>
+  </dialog>
 </template>
 
 <style scoped>
@@ -451,4 +334,15 @@ watch(shareVideo, (v) => {
   align-self: start;
   margin: 12px;
 }
+.episode-action-dialog { width: min(480px, calc(100vw - 24px)); max-height: 85dvh; box-sizing: border-box; overflow: auto; padding: 18px; color: var(--text, #eee); background: var(--panel, #181818); border: 1px solid var(--border, #444); border-radius: 12px; }
+.episode-action-dialog::backdrop { background: #0009; }
+.episode-action-dialog form { display: grid; gap: 12px; }
+.episode-action-dialog h3, .episode-action-dialog p { margin: 0; }
+.episode-action-dialog fieldset { border: 1px solid var(--border, #444); min-width: 0; margin: 0; padding: 8px 10px; }
+.episode-action-dialog label { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.episode-action-dialog input { width: auto; flex: none; }
+.episode-action-dialog small { color: var(--dim, #aaa); }
+.episode-action-list { max-height: 42dvh; overflow: auto; }
+.episode-action-list small { margin-left: auto; }
+.episode-action-dialog .actions { justify-content: flex-end; flex-wrap: wrap; }
 </style>

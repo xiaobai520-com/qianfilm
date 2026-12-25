@@ -25,7 +25,7 @@
  * prompt 已包含这段文字而自动去重，不会拼两遍。
  */
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, ref, useId, watch, type CSSProperties } from 'vue'
 import { useVueFlow } from '@vue-flow/core'
 import { LoaderCircle, WandSparkles } from 'lucide-vue-next'
 import { t } from '@/i18n'
@@ -38,26 +38,35 @@ import { alertDialog } from '@/composables/confirm'
 import { promptOptimizationRequest, type PromptOptimizationKind } from '@/canvas3/promptOptimizer'
 import { runBilledCanvasText, useCanvasTextQuote } from '@/canvas3/billedText'
 import { uploadMedia } from '@/api/workspace'
-import { mediaUrl } from '@/utils/media'
+import { mediaFallback, mediaUrl } from '@/utils/media'
 import { useProjectStore } from '@/stores/project'
+import { assetUrl } from '@/assets'
+import type { ManagedCanvasTemplate } from '@/canvas3/managedTemplates'
+import CanvasTemplateDialog from './CanvasTemplateDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import CnIcon from './CnIcon.vue'
 import PromptLibraryDialog from './PromptLibraryDialog.vue'
 import CameraMovementDialog from './CameraMovementDialog.vue'
 import type { PromptPreset } from './promptLibraryPresets'
 import { formatMovementPrompt, type CameraMovementPreset } from './cameraMovements'
-import type { VideoConfig } from './nodeShared'
+import { canvasCharacterCount, type VideoConfig } from './nodeShared'
 import {
   availableVideoResolutions,
   canvasImageModel as imageModel,
+  canvasPromptLimits,
+  canvasPromptMaxChars,
   canvasTextModel as textModel,
   defaultVideoResolution,
   generationCatalog,
   generationPricedModels,
   generationPricingRequired,
-  imageModels,
+  canvasImageModels as imageModels,
+  isSeedAudioModel,
   loadStudioConfig,
+  modelLabel,
   promptOptimizationModel,
+  videoAllowsReference,
+  videoCapability,
   canvasSpeechModel as speechModel,
   canvasSpeechModels,
   textMaxTokens,
@@ -82,6 +91,8 @@ const props = defineProps<{
   kind: LiveKind
   /** 仅图片、视频和音频生成节点开放 DeepSeek 提示词优化。 */
   optimizeKind?: PromptOptimizationKind
+  characterPresets?: boolean
+  characterName?: string
   running: boolean
   /** 缺前端条件（没模型 / 没提示词）时的禁用原因 */
   disabledReason?: string
@@ -102,6 +113,7 @@ const props = defineProps<{
   resolutions?: string[]
   durationMin?: number
   durationMax?: number
+  durationFromPrompt?: boolean
   audio?: boolean
   /** 图片设置浮层用：尺寸档位（比例复用上面的 ratio） */
   size?: string
@@ -119,9 +131,11 @@ const props = defineProps<{
   movements?: CameraMovementPreset[]
   /** 文本节点：当前是否为「提示词反推」模式。 */
   reverse?: boolean
+  pricingFeature?: string
 }>()
 
 const emit = defineEmits<{
+  'character-select': [preset?: ManagedCanvasTemplate]
   'update:modelValue': [value: string]
   'update:model': [value: string]
   'update:ratio': [value: string]
@@ -151,9 +165,19 @@ const mentionMenuEl = ref<HTMLElement | null>(null)
 const moreButtonEl = ref<HTMLButtonElement | null>(null)
 const moreMenuEl = ref<HTMLElement | null>(null)
 const morePosition = ref<CSSProperties>({})
+const settingsButtonEl = ref<HTMLButtonElement | null>(null)
+const settingsMenuEl = ref<HTMLElement | null>(null)
+const videoSettingsScroll = ref<HTMLElement | null>(null)
+const settingsPosition = ref<CSSProperties>({})
+const settingsMenuId = useId()
+const promptCountId = useId()
 const mentionPosition = ref<CSSProperties>({})
 /** 预设提示词库弹窗（对齐参考工作台的三页签提示词库）。 */
 const libraryOpen = ref(false)
+const templateDialog = ref<'character' | 'shot'>()
+const shotTemplateIcon = assetUrl('jt.png')
+const characterTemplateIcon = assetUrl('xx.png')
+const movementIcon = assetUrl('yj.png')
 /** 运镜广场弹窗。 */
 const movementOpen = ref(false)
 /** 打开运镜广场那一刻的光标位置：选中的运镜要插回这里，而不是永远追加到末尾。 */
@@ -168,8 +192,9 @@ const effectiveModel = computed(() => {
   const defaultModel = defaultModels[props.kind].value
   return props.model?.trim() || defaultModel
 })
+const seedAudio = computed(() => props.kind === 'audio' && isSeedAudioModel(effectiveModel.value))
 const supportsMediaMentions = computed(
-  () => props.kind === 'image' || props.kind === 'video' || (props.kind === 'text' && Boolean(props.reverse)),
+  () => props.kind === 'image' || props.kind === 'video' || seedAudio.value || (props.kind === 'text' && Boolean(props.reverse)),
 )
 
 const options = computed<string[]>(() => {
@@ -191,6 +216,11 @@ const options = computed<string[]>(() => {
   return list
 })
 
+/** 下拉文案：有别名显示别名，value 仍是原模型 ID。 */
+function optionLabel(id: string) {
+  return modelLabel(props.kind === 'audio' ? 'speech' : props.kind, id)
+}
+
 /** 提示词反推模式下只开放 qwen4-max，其它模型显示但置灰。 */
 function modelDisabled(name: string): boolean {
   return props.kind === 'text' && Boolean(props.reverse) && name !== promptReverseModel
@@ -210,6 +240,7 @@ function pickModel(name: string) {
 }
 
 const placeholder = computed(() => {
+  if (seedAudio.value) return t('描述要生成的对白、环境声、音效或配乐，可用 @ 指定参考音色')
   if (props.kind === 'audio') return t('输入要朗读的台词或旁白')
   if (props.kind === 'text' && props.reverse) return t('描述你的反推想法，@ 引用左侧的视频或图片')
   if (props.kind === 'text') return t('描述你想生成的画面，@ 引用素材')
@@ -306,6 +337,11 @@ const durationError = computed(() => {
   const min = durationMin.value
   const max = durationMax.value
   if (Number.isInteger(value) && value >= min && value <= max) return ''
+  if (props.durationFromPrompt) {
+    if (!Number.isInteger(value)) return t('提示词中的视频时长为 {0} 秒，请改成整数秒。', String(value))
+    return t('当前模型「{0}」不支持 {1} 秒（支持 {2}–{3} 秒）。请选择支持该时长的模型，或修改提示词中的时长。',
+      modelLabel('video', effectiveModel.value), String(value), String(min), String(max))
+  }
   return t('请将视频时长调到 {0}–{1} 秒的整数', String(min), String(max))
 })
 // generate_audio 只表示「模型返回的视频要不要带声音」，
@@ -383,6 +419,20 @@ const videoConfig = computed<VideoConfig>(() => {
 })
 
 const videoMode = computed(() => videoConfig.value.mode)
+const videoFrameMode = computed(() => props.kind === 'video' && videoMode.value === 'frames')
+const videoAudioMentions = computed(() => promptParts.value.filter((part) => part.mention?.kind === 'audio'))
+const videoSupportsAudioReferences = computed(() => videoAllowsReference(effectiveModel.value, 'audio'))
+const videoCanAddAudioReference = computed(() => !videoFrameMode.value && videoSupportsAudioReferences.value)
+const videoSupportsFrames = computed(() => videoAllowsReference(effectiveModel.value, 'firstFrame'))
+const videoFramesError = computed(() => {
+  if (!videoFrameMode.value) return ''
+  if (!videoSupportsFrames.value) return t('当前视频通道不支持首尾帧，请切换到参考素材模式。')
+  return videoAudioMentions.value.length > 0
+    ? t('首尾帧模式不支持参考音频，请移除提示词中的 @音频引用。')
+    : ''
+})
+const videoAudioReferenceError = computed(() => props.kind === 'video' && !videoSupportsAudioReferences.value &&
+  videoAudioMentions.value.length > 0 ? t('当前视频通道不支持参考音频，请移除提示词中的 @音频引用。') : '')
 
 function patchVideoConfig(patch: Partial<VideoConfig>) {
   emit('update:videoConfig', { ...videoConfig.value, ...patch })
@@ -401,12 +451,16 @@ type RefKind = 'referenceImages' | 'referenceVideos' | 'referenceAudios'
 
 function toggleReference(kind: RefKind, url: string) {
   const current = videoConfig.value[kind]
-  const next = current.includes(url) ? current.filter((item) => item !== url) : [...current, url]
+  const next = referenceOn(kind, url) ? current.filter((item) => canvasMediaKey(item) !== canvasMediaKey(url)) : [...current, url]
   patchVideoConfig({ [kind]: next } as Partial<VideoConfig>)
 }
 
 function referenceOn(kind: RefKind, url: string) {
-  return videoConfig.value[kind].includes(url)
+  return videoConfig.value[kind].some((item) => canvasMediaKey(item) === canvasMediaKey(url))
+}
+
+function canvasMediaKey(url: string) {
+  return mediaFallback(mediaUrl(url)).replace(/^(\/media\/[^?#]+)[?#].*$/, '$1')
 }
 
 const selectedMediaLabel = computed(() => {
@@ -427,7 +481,7 @@ const videoModeOptions = computed(() => [
   },
   {
     value: 'reference' as const,
-    label: t('参考图'),
+    label: t('参考素材'),
   },
 ])
 
@@ -450,7 +504,7 @@ function setAudio(value: boolean) {
 
 function showAudioHelp() {
   void alertDialog(
-    t('开启后，模型生成的视频会带人物声音和环境音；关闭后视频没有原声。参考音频只作为人物音色参考，不影响这个开关。'),
+    t('这个开关控制模型输出的音轨。参考音频用于引导声音，支持的素材组合由所选视频通道决定。'),
     { title: t('生成音频说明'), confirmText: t('知道了') },
   )
 }
@@ -459,10 +513,18 @@ function closePopovers() {
   pop.value = ''
 }
 
+function dismissSettings() {
+  closePopovers()
+  settingsButtonEl.value?.focus({ preventScroll: true })
+}
+
 function togglePop(name: PromptMenu) {
   closeAt()
   pop.value = pop.value === name ? '' : name
   if (pop.value === 'model') void loadStudioConfig(auth.user?.id, { refresh: true })
+  if (pop.value === 'settings' && props.kind === 'video') {
+    void nextTick(() => videoSettingsScroll.value?.focus({ preventScroll: true }))
+  }
 }
 
 function onOutsidePointerDown(event: PointerEvent) {
@@ -470,7 +532,8 @@ function onOutsidePointerDown(event: PointerEvent) {
   if (!(target instanceof Element)) return
   if (pop.value) {
     const menu = target.closest(`[data-prompt-menu="${pop.value}"], [data-prompt-toggle="${pop.value}"]`)
-    if (!moreMenuEl.value?.contains(target) && (!menu || !panelEl.value?.contains(menu))) closePopovers()
+    if (!moreMenuEl.value?.contains(target) && !settingsMenuEl.value?.contains(target) &&
+      (!menu || !panelEl.value?.contains(menu))) closePopovers()
   }
   if (atOpen.value && target !== textareaEl.value && !mentionMenuEl.value?.contains(target)) closeAt()
 }
@@ -502,6 +565,12 @@ function appendPrompt(text: string) {
   const current = props.modelValue.trimEnd()
   const sep = current && !/[，,。；;、\s]$/.test(current) ? '，' : ''
   emit('update:modelValue', `${current}${sep}${text}`)
+  closePopovers()
+  focusPromptAtEnd()
+}
+
+function selectCharacter(preset?: ManagedCanvasTemplate) {
+  emit('character-select', preset)
   closePopovers()
   focusPromptAtEnd()
 }
@@ -632,7 +701,7 @@ function beginMention() {
   atAnchor = head.length + inserted.length - 1
   atQuery.value = ''
   atIndex.value = 0
-  atOpen.value = mentionables.value.length > 0
+  atOpen.value = mentionChoices.value.length > 0
   closePopovers()
   focusPromptAt(head.length + inserted.length)
 }
@@ -648,14 +717,15 @@ const cost = computed(() => {
   const m = effectiveModel.value
   if (!m) return null
   if (props.kind === 'text') {
-    const rate = generationRate(generationCatalog.value, 'rewrite', m, 'canvas')
+    const feature = props.reverse ? 'canvas-prompt-reverse' : 'text'
+    const rate = generationRate(generationCatalog.value, feature, m, 'canvas', '', 'rewrite')
     return estimateTextCredits(rate, props.modelValue.length, textMaxTokens.value)
   }
   if (props.kind === 'image') {
-    return estimateCallCredits(generationRate(generationCatalog.value, 'image', m, 'canvas'), 0)
+    return estimateCallCredits(generationRate(generationCatalog.value, props.pricingFeature || 'image', m, 'canvas', '', 'image'))
   }
   if (props.kind === 'audio') {
-    return estimateCallCredits(generationRate(generationCatalog.value, 'speech', m, 'canvas'), 0)
+    return estimateCallCredits(generationRate(generationCatalog.value, props.pricingFeature || 'speech', m, 'canvas', '', 'speech'))
   }
   const resolution = resolveVideoResolution(m, props.resolution, defaultVideoResolution(m, 'canvas'))
   const rate = videoRate(videoCatalog.value, m, resolution, 'canvas')
@@ -683,19 +753,33 @@ const pricingReason = computed(() => {
   return ''
 })
 
-const canGenerate = computed(() =>
-  !props.running && !optimizingPrompt.value &&
-  (props.kind === 'text' && props.reverse ? true : !!props.modelValue.trim()) &&
-  !pricingReason.value && !durationError.value &&
-  (props.kind !== 'video' || resolutionOptions.value.length > 0) &&
-  (!props.disabledReason || !!props.model),
-)
-
 // ---------------------------------------------------------------------------
 // 上游输入
 // ---------------------------------------------------------------------------
 
 const flow = useVueFlow()
+const inputNode = computed(() => props.nodeId ? flow.findNode(props.nodeId) : undefined)
+// textarea 将旧提示词中的 CRLF 转成 LF，引用与光标须使用相同的字符位置。
+const editorPrompt = computed(() => props.modelValue.replace(/\r\n?/g, '\n'))
+const promptCount = computed(() => canvasCharacterCount(props.modelValue))
+const promptLimit = computed(() => {
+  const configured = canvasPromptLimits.value[props.kind] || canvasPromptMaxChars.value
+  const template = props.characterName ? inputNode.value?.data.characterTemplate?.prompt : ''
+  // 形象模板不计入手写字数，但保存时仍须为模板与分隔换行留出空间。
+  const storageLimit = canvasPromptMaxChars.value - (template ? canvasCharacterCount(template) + 1 : 0)
+  return Math.max(0, Math.min(configured, storageLimit))
+})
+const promptOverLimit = computed(() => promptCount.value > promptLimit.value)
+const promptLimitError = computed(() => promptOverLimit.value ? t('超出字数限制，请缩短至 {0} 字以内', promptLimit.value) : '')
+const canGenerate = computed(() =>
+  !props.running && !optimizingPrompt.value && !promptOverLimit.value &&
+  ((props.kind === 'text' && props.reverse) || !!props.modelValue.trim() || !!props.characterName ||
+    (props.kind === 'audio' && Boolean(upstreamText.value || inputNode.value?.data.voiceCharacter))) &&
+  !pricingReason.value && !durationError.value && !videoFramesError.value && !videoAudioReferenceError.value &&
+  (props.kind !== 'video' || resolutionOptions.value.length > 0) &&
+  (!props.disabledReason || !!props.model),
+)
+const canDisconnectInputs = computed(() => !props.running && !inputNode.value?.data.canvasReadonly && !!inputNode.value?.data.emit?.disconnectInputs)
 const inlinePanelStyle = computed<CSSProperties | undefined>(() => {
   const canvasWidth = flow.dimensions.value.width
   const { x, zoom } = flow.viewport.value
@@ -739,6 +823,7 @@ function focusNodeOnCanvas() {
 }
 
 interface UpstreamItem {
+  edgeId: string
   /** text / image / video / audio / file */
   kind: string
   /** 上游节点名，用于「这行字是从哪个节点来的」 */
@@ -747,6 +832,7 @@ interface UpstreamItem {
   text: string
   /** 媒体地址（只有媒体类才有） */
   url: string
+  voiceCharacter?: string
 }
 
 /**
@@ -768,6 +854,7 @@ interface Mentionable {
   thumb: string
   /** 资产库里的条目：选中时要同时写进 node.refs，后端才认这个 @ */
   source?: 'upstream' | 'upload' | 'asset'
+  edgeId?: string
   /** 资产 id（只用于展示 / 去重，不发给后端） */
   assetId?: string
 }
@@ -797,19 +884,21 @@ const upstream = computed<UpstreamItem[]>(() => {
     // 但存盘后 title 是「图片生成」，后端按名字一条都匹配不上 —— 静默失效。
     const label = String(data.label || defOf(nodeType)?.label || source.id).trim() || source.id
     if (!item) {
-      out.push({ kind: guessKind(port), from: label, text: '', url: '' })
+      out.push({ edgeId: edge.id, kind: guessKind(port), from: label, text: '', url: '' })
       continue
     }
     const type = String(item.dataType || '')
     if (type === 'STRING') {
-      out.push({ kind: 'text', from: label, text: String(item.value ?? ''), url: '' })
+      out.push({ edgeId: edge.id, kind: 'text', from: label, text: String(item.value ?? ''), url: '' })
     } else {
       const value = (item.value || {}) as { url?: string }
       out.push({
+        edgeId: edge.id,
         kind: type === 'IMAGE' ? 'image' : type === 'VIDEO' ? 'video' : type === 'AUDIO' ? 'audio' : guessKind(port),
         from: label,
         text: '',
         url: String(value.url || ''),
+        voiceCharacter: data.voiceCharacter?.trim(),
       })
     }
   }
@@ -832,6 +921,7 @@ const upstreamText = computed(() =>
 )
 
 const upstreamReady = computed(() => upstream.value.filter((u) => u.text.trim() || u.url).length)
+const upstreamMedia = computed(() => upstream.value.filter((item) => item.url && ['image', 'video', 'audio'].includes(item.kind)))
 
 function kindLabel(kind: string): string {
   if (kind === 'image') return t('图片')
@@ -971,18 +1061,12 @@ const assetMentionables = computed<Mentionable[]>(() => {
   return out
 })
 
-/** 上游 + 自己上传 + 项目资产，合成一份可直接 @ 的清单。 */
-const mentionables = computed<Mentionable[]>(() => {
-  // 视频节点现在也能 @ 音频：后端 ResolveRun 会把命中的音频放进
-  // spec.Audios，最终作为 reference_audio 发给视频模型。
-  // 文本/图片节点仍不参与音频 @（模型没有音频槽位）。
-  if (!supportsMediaMentions.value) return []
-  const out: Mentionable[] = []
-  const seen = new Set<string>()
-  const media = upstream.value.filter((u) => u.url && ['image', 'video', 'audio'].includes(u.kind))
-  const reserved = new Set(media.map((u) => u.from))
+function upstreamMentions(media: readonly UpstreamItem[], seen: Set<string>) {
+  const candidates = seedAudio.value ? media.filter((item) => item.kind === 'audio') : media
+  const out: Array<Mentionable & { edgeId: string }> = []
+  const reserved = new Set(candidates.map((u) => u.from))
   const sources = new Set<string>()
-  for (const u of media) {
+  for (const u of candidates) {
     const key = JSON.stringify([u.from, u.url])
     if (sources.has(key)) continue
     sources.add(key)
@@ -995,7 +1079,7 @@ const mentionables = computed<Mentionable[]>(() => {
       }
     }
     seen.add(name)
-    if (u.kind === 'audio' && props.kind !== 'video') continue
+    if (u.kind === 'audio' && props.kind !== 'video' && !seedAudio.value) continue
     out.push({
       name,
       url: u.url,
@@ -1003,11 +1087,41 @@ const mentionables = computed<Mentionable[]>(() => {
       from: t('上游'),
       thumb: u.kind === 'image' ? mediaUrl(u.url) : '',
       source: 'upstream',
+      edgeId: u.edgeId,
     })
   }
+  return out
+}
+
+function openTemplates(kind: 'character' | 'shot') {
+  closePopovers()
+  closeAt()
+  templateDialog.value = kind
+}
+
+function applyTemplate(template: ManagedCanvasTemplate) {
+  const kind = templateDialog.value
+  templateDialog.value = undefined
+  if (kind === 'character') {
+    selectCharacter(template)
+    return
+  }
+  const current = props.modelValue.trimEnd()
+  const prompt = template.prompt.trim()
+  if (prompt && !`\n\n${current}\n\n`.includes(`\n\n${prompt}\n\n`)) {
+    emit('update:modelValue', current ? `${current}\n\n${prompt}` : prompt)
+  }
+  focusPromptAtEnd()
+}
+
+/** 上游 + 自己上传 + 项目资产，合成一份可直接 @ 的清单。 */
+const mentionables = computed<Mentionable[]>(() => {
+  if (!supportsMediaMentions.value) return []
+  const seen = new Set<string>()
+  const out: Mentionable[] = upstreamMentions(upstreamMedia.value, seen)
   for (const r of nodeRefs.value) {
     if (seen.has(r.name)) continue
-    if (r.kind === 'audio' && props.kind !== 'video') continue
+    if (seedAudio.value ? r.kind !== 'audio' : r.kind === 'audio' && props.kind !== 'video') continue
     seen.add(r.name)
     out.push({
       name: r.name,
@@ -1018,7 +1132,7 @@ const mentionables = computed<Mentionable[]>(() => {
       source: 'upload',
     })
   }
-  for (const m of assetMentionables.value) {
+  for (const m of seedAudio.value ? [] : assetMentionables.value) {
     if (seen.has(m.name)) continue
     seen.add(m.name)
     out.push(m)
@@ -1028,19 +1142,21 @@ const mentionables = computed<Mentionable[]>(() => {
 
 /** 可作为视频参考音频的素材：上游音频 + 自己上传的音频。 */
 const audioCandidates = computed(() => {
-  const out: Array<{ name: string; url: string; from: string }> = []
+  const out: Array<{ name: string; url: string; roleSample?: boolean }> = []
   const seen = new Set<string>()
   for (const item of upstream.value) {
     if (item.kind !== 'audio' || !item.url) continue
     const name = item.from.trim() || t('上游音频')
-    if (seen.has(item.url)) continue
-    seen.add(item.url)
-    out.push({ name, url: item.url, from: t('上游') })
+    const key = canvasMediaKey(item.url)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ name: item.voiceCharacter || name, url: item.url, roleSample: !!item.voiceCharacter })
   }
   for (const ref of nodeRefs.value) {
-    if (ref.kind !== 'audio' || seen.has(ref.url)) continue
-    seen.add(ref.url)
-    out.push({ name: ref.name, url: ref.url, from: t('自己上传') })
+    const key = canvasMediaKey(ref.url)
+    if (ref.kind !== 'audio' || seen.has(key)) continue
+    seen.add(key)
+    out.push({ name: ref.name, url: ref.url })
   }
   return out
 })
@@ -1056,10 +1172,14 @@ const atIndex = ref(0)
 let atAnchor = -1
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
+const mentionChoices = computed(() => props.kind === 'video' && !videoCanAddAudioReference.value
+  ? mentionables.value.filter((item) => item.kind !== 'audio')
+  : mentionables.value)
+
 const atFiltered = computed(() => {
   const q = atQuery.value.trim().toLowerCase()
-  if (!q) return mentionables.value
-  return mentionables.value.filter((m) => m.name.toLowerCase().includes(q))
+  if (!q) return mentionChoices.value
+  return mentionChoices.value.filter((m) => m.name.toLowerCase().includes(q))
 })
 
 /**
@@ -1083,7 +1203,7 @@ function syncAtMenu() {
   const at = Math.max(before.lastIndexOf('@'), before.lastIndexOf('＠'))
   if (at < 0) return closeAt()
   const between = before.slice(at + 1)
-  if (!mentionables.value.length) return closeAt()
+  if (!mentionChoices.value.length) return closeAt()
   // 有空白 / 换行时，默认认为这个 @ 已经写完了（`写邮件@qq.com` 这类不该弹）。
   // 但节点标题或文件名里带空格是常事（「红衣 少女」），所以再给一次机会：
   // 只要这段文字仍然是某个已知名字的**前缀**，就继续当成在选素材。
@@ -1091,7 +1211,7 @@ function syncAtMenu() {
   // 否则后端能认的名字，前端却半路把菜单关了，用户根本选不到。
   if (/[\s，。、；：！？]/.test(between)) {
     const q = between.toLowerCase()
-    const stillTyping = mentionables.value.some((m) => m.name.toLowerCase().startsWith(q))
+    const stillTyping = mentionChoices.value.some((m) => m.name.toLowerCase().startsWith(q))
     if (!stillTyping) return closeAt()
   }
   // 筛选条件变化后重新从第一项开始，避免选中项超出新列表。
@@ -1171,7 +1291,7 @@ interface PromptPart {
 }
 
 const promptParts = computed<PromptPart[]>(() => {
-  const text = props.modelValue || ''
+  const text = editorPrompt.value
   const names = mentionNames.value
   if (!text) return [{ text, start: 0 }]
   const out: PromptPart[] = []
@@ -1183,12 +1303,12 @@ const promptParts = computed<PromptPart[]>(() => {
     buffer = ''
   }
   while (i < text.length) {
-    if (text[i] === '@' && names.length) {
+    if ((text[i] === '@' || text[i] === '＠') && names.length) {
       const name = names.find((candidate) => text.startsWith(candidate, i + 1))
       const item = name ? mentionByName.value.get(name) : undefined
       if (name && item) {
         flush()
-        out.push({ text: `@${name}`, mention: item, start: i })
+        out.push({ text: text.slice(i, i + name.length + 1), mention: item, start: i })
         i += name.length + 1
         continue
       }
@@ -1221,41 +1341,84 @@ const promptParts = computed<PromptPart[]>(() => {
   return out
 })
 
+function audioReferenceOn(item: { url: string; roleSample?: boolean }) {
+  if (videoAudioMentions.value.length > 0) {
+    return videoAudioMentions.value.some((part) => canvasMediaKey(part.mention?.url || '') === canvasMediaKey(item.url))
+  }
+  return item.roleSample || referenceOn('referenceAudios', item.url)
+}
+
 function deletePromptRange(start: number, end: number) {
-  const input = textareaEl.value
-  if (!input) return
-  input.setRangeText('', start, end, 'end')
-  emit('update:modelValue', input.value)
+  const text = editorPrompt.value
+  emit('update:modelValue', text.slice(0, start) + text.slice(end))
   closeAt()
   focusPromptAt(start)
 }
 
+function disconnectUpstream(item: UpstreamItem) {
+  const node = inputNode.value
+  if (!node || !canDisconnectInputs.value) return
+  const remaining = upstreamMedia.value.filter((input) => input.edgeId !== item.edgeId)
+  const names = new Map(upstreamMentions(remaining, new Set()).map((item) => [item.edgeId, item.name]))
+  const nextPrompt = promptParts.value.map((part) => {
+    const edgeId = part.mention?.edgeId
+    if (!edgeId) return part.text
+    const name = names.get(edgeId)
+    return name ? `@${name}` : ''
+  }).join('')
+
+  const disconnected = node.data.emit?.disconnectInputs(node.id, new Set([item.edgeId]), () => {
+    if (nextPrompt !== editorPrompt.value) emit('update:modelValue', nextPrompt)
+    if (props.videoConfig) {
+      const removedKey = canvasMediaKey(item.url)
+      if ([...remaining, ...nodeRefs.value].some((ref) => canvasMediaKey(ref.url) === removedKey)) return
+      const keep = (url: string) => canvasMediaKey(url) !== removedKey
+      const cfg = videoConfig.value
+      patchVideoConfig({
+        firstFrame: keep(cfg.firstFrame) ? cfg.firstFrame : '',
+        lastFrame: keep(cfg.lastFrame) ? cfg.lastFrame : '',
+        referenceImages: cfg.referenceImages.filter(keep),
+        referenceVideos: cfg.referenceVideos.filter(keep),
+        referenceAudios: cfg.referenceAudios.filter(keep),
+      })
+    }
+  })
+  if (!disconnected) return
+  if (previewItem.value?.edgeId === item.edgeId) previewItem.value = null
+  closeAt()
+}
+
 function removeMention(part: PromptPart) {
-  if (textareaEl.value?.value.slice(part.start, part.start + part.text.length) === part.text) {
-    deletePromptRange(part.start, part.start + part.text.length)
+  const end = part.start + part.text.length
+  if (textareaEl.value?.value.slice(part.start, end) !== part.text) return
+  deletePromptRange(part.start, end)
+}
+
+function deleteMentionRange(start: number, end: number): boolean {
+  let cutStart = start
+  let cutEnd = end
+  for (const part of promptParts.value) {
+    const partEnd = part.start + part.text.length
+    if (!part.mention || part.start >= end || partEnd <= start) continue
+    cutStart = Math.min(cutStart, part.start)
+    cutEnd = Math.max(cutEnd, partEnd)
   }
+  if (cutStart === start && cutEnd === end) return false
+  deletePromptRange(cutStart, cutEnd)
+  return true
 }
 
 function onBeforePromptInput(event: InputEvent) {
   const input = textareaEl.value
-  if (!input || event.isComposing || !event.cancelable || input.value !== props.modelValue) return
-  const backward = event.inputType === 'deleteContentBackward'
-  if (!backward && event.inputType !== 'deleteContentForward') return
+  if (!input || event.isComposing || !event.cancelable || !event.inputType.startsWith('delete') || input.value !== editorPrompt.value) return
   let start = input.selectionStart
   let end = input.selectionEnd
-  const hitStart = start === end && backward ? start - 1 : start
-  const hitEnd = start === end && !backward ? end + 1 : end
-  let touchedMention = false
-  for (const part of promptParts.value) {
-    const partEnd = part.start + part.text.length
-    if (!part.mention || part.start >= hitEnd || partEnd <= hitStart) continue
-    start = Math.min(start, part.start)
-    end = Math.max(end, partEnd)
-    touchedMention = true
+  if (start === end) {
+    if (event.inputType === 'deleteContentBackward') start--
+    else if (event.inputType === 'deleteContentForward') end++
+    else return
   }
-  if (!touchedMention) return
-  event.preventDefault()
-  deletePromptRange(start, end)
+  if (deleteMentionRange(start, end)) event.preventDefault()
 }
 
 /** textarea 滚动时镜像跟着滚，否则长提示词会上下错位。 */
@@ -1291,7 +1454,12 @@ function anchoredMenuStyle(anchor: HTMLElement | null, width: number, height: nu
 }
 
 function placeMenus() {
-  if (pop.value === 'more') morePosition.value = anchoredMenuStyle(moreButtonEl.value, 190, 116, false)
+  if (pop.value === 'more') {
+    morePosition.value = anchoredMenuStyle(moreButtonEl.value, 190, 116, false)
+  }
+  if (pop.value === 'settings' && props.kind === 'video') {
+    settingsPosition.value = anchoredMenuStyle(settingsButtonEl.value, 404, 500, true)
+  }
   if (atOpen.value) mentionPosition.value = anchoredMenuStyle(textareaEl.value, 320, 280, true)
 }
 
@@ -1313,8 +1481,16 @@ watch(() => Boolean(pop.value) || atOpen.value, (open, _, onCleanup) => {
 /** 输入：先把值写回去，再判断要不要开 @ 菜单。 */
 function onInput(event: Event) {
   const el = event.target as HTMLTextAreaElement
+  const input = event as InputEvent
+  if (!input.isComposing && input.inputType?.startsWith('delete')) {
+    // 删词/删行的实际范围由浏览器决定；beforeinput 有时也不可取消。
+    const previous = editorPrompt.value
+    const start = el.selectionStart
+    const end = start + previous.length - el.value.length
+    if (end > start && el.value === previous.slice(0, start) + previous.slice(end) && deleteMentionRange(start, end)) return
+  }
   emit('update:modelValue', el.value)
-  if (!(event as InputEvent).isComposing) syncAtMenu()
+  if (!input.isComposing) syncAtMenu()
 }
 
 /**
@@ -1354,18 +1530,22 @@ function onInputKey(event: KeyboardEvent) {
 const uploadingRef = ref(false)
 
 /**
- * 从本地传一张图/一段视频进来当参考素材。
+ * 从本地上传参考素材。
  *
  * 存进 data.refs（和后端 nodeRefs() 读的同一个键），并立刻插进提示词 ——
  * 用户点上传的意图就是「这条我要用」，还得让他再打一遍名字是多余的。
  */
 async function uploadRef(file: File | undefined | null) {
   if (!file || uploadingRef.value) return
-  const kind: 'image' | 'video' | 'audio' = file.type.startsWith('audio/')
+  const kind: 'image' | 'video' | 'audio' = file.type.startsWith('audio/') || /\.(wav|mp3)$/i.test(file.name)
     ? 'audio'
-    : file.type.startsWith('video/')
+    : file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name)
       ? 'video'
       : 'image'
+  if (kind === 'audio' && props.kind === 'video' && !videoCanAddAudioReference.value) {
+    toast(videoFrameMode.value ? t('首尾帧模式不使用参考音频，已连接的音频素材会保留。') : t('当前视频通道不支持参考音频。'), true)
+    return
+  }
   uploadingRef.value = true
   try {
     const { url } = await uploadMedia(kind, file)
@@ -1375,6 +1555,9 @@ async function uploadRef(file: File | undefined | null) {
       (kind === 'audio' ? '参考音频' : kind === 'video' ? '参考视频' : '参考图')
     const next: NodeRef[] = [...nodeRefs.value, { name: raw, url, kind }]
     emit('update:refs', next)
+    if (kind === 'audio' && props.kind === 'video' && !videoCanAddAudioReference.value) return
+    // Seed-Audio reads the image/video content parts directly; only audio is named in the prompt.
+    if (seedAudio.value && kind !== 'audio') return
     // 直接插进提示词，光标处没有 @ 就补一个
     const el = textareaEl.value
     const caret = el?.selectionStart ?? props.modelValue.length
@@ -1406,9 +1589,34 @@ async function uploadRef(file: File | undefined | null) {
 }
 
 const refInput = ref<HTMLInputElement | null>(null)
+const seedVideoURL = ref('')
 
-function pickRef() {
-  refInput.value?.click()
+function addSeedVideoURL() {
+  const value = seedVideoURL.value.trim()
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:', 'tos:'].includes(url.protocol) || !url.host || url.username || url.password) throw new Error()
+    if (nodeRefs.value.some((ref) => ref.url === value)) return
+    if (nodeRefs.value.some((ref) => ref.kind === 'video') || upstreamMedia.value.some((item) => item.kind === 'video')) {
+      toast(t('Seed-Audio 只支持一段参考视频，请先移除现有视频'), true)
+      return
+    }
+    emit('update:refs', [...nodeRefs.value, { name: t('参考视频地址'), url: value, kind: 'video' }])
+    seedVideoURL.value = ''
+  } catch {
+    toast(t('请输入有效的 HTTP、HTTPS 或 TOS 视频地址'), true)
+  }
+}
+
+function onPromptFocus() {
+  focusNodeOnCanvas()
+  void loadStudioConfig(auth.user?.id, { refresh: true })
+}
+
+function pickRef(accept = props.kind === 'video' && !videoCanAddAudioReference.value ? 'image/*,video/*' : 'image/*,video/*,audio/*') {
+  if (!refInput.value) return
+  refInput.value.accept = accept
+  refInput.value.click()
 }
 
 function onRefChange(event: Event) {
@@ -1514,9 +1722,21 @@ async function optimizeCurrentPrompt() {
     >
       <section class="cnp-panel">
         <div class="cnp-panel-surface cn-glass" aria-hidden="true" />
+        <div v-if="kind === 'video' || characterPresets" class="cnp-shot-template-bar">
+          <button type="button" :disabled="running || inputNode?.data.canvasReadonly" aria-haspopup="dialog" @click="openTemplates(kind === 'video' ? 'shot' : 'character')">
+            <img :src="kind === 'video' ? shotTemplateIcon : characterTemplateIcon" alt="" draggable="false" />
+            <span>{{ t(kind === 'video' ? '镜头模板' : '新增形象') }}</span>
+          </button>
+          <button v-if="kind === 'video'" type="button" class="cnp-movement-entry"
+            :class="{ 'is-on': movementOpen || Boolean((movements || []).length) }"
+            :disabled="running || inputNode?.data.canvasReadonly" aria-haspopup="dialog" @click="openMovementPicker">
+            <img :src="movementIcon" alt="" draggable="false" />
+            <span>{{ t('运镜') }}</span>
+          </button>
+        </div>
         <header class="cnp-tools">
           <div class="cnp-tools-left">
-            <button type="button" class="cnp-tool" :disabled="uploadingRef" @click="pickRef">
+            <button type="button" class="cnp-tool" :disabled="uploadingRef" @click="pickRef()">
               <CnIcon name="upload" :size="14" />
               <span>{{ uploadingRef ? t('上传中…') : t('上传') }}</span>
             </button>
@@ -1546,16 +1766,6 @@ async function optimizeCurrentPrompt() {
             >
               <CnIcon name="sparkles" :size="14" />
               <span>{{ t('提示词反推') }}</span>
-            </button>
-            <button
-              v-if="kind === 'video'"
-              type="button"
-              class="cnp-tool"
-              :class="{ 'is-on': movementOpen || Boolean((movements || []).length) }"
-              @click="openMovementPicker"
-            >
-              <CnIcon name="camera" :size="14" />
-              <span>{{ t('运镜') }}</span>
             </button>
             <button
               type="button"
@@ -1591,38 +1801,54 @@ async function optimizeCurrentPrompt() {
           </button>
         </header>
 
-        <div v-if="kind === 'video'" class="cnp-input-row">
+        <div v-if="kind === 'video' || seedAudio || upstreamMedia.length" class="cnp-input-row">
           <button
+            v-if="kind === 'video' || seedAudio"
             type="button"
             class="cnp-add-ref nodrag"
+            :class="{ 'is-labeled': seedAudio }"
             data-prompt-toggle="refs"
             :title="t('添加参考素材')"
             :aria-label="t('添加参考素材')"
             @click="togglePop('refs')"
-          >+</button>
+          ><template v-if="seedAudio">{{ t('添加参考') }}</template><template v-else>+</template></button>
           <div class="cnp-input-chips nodrag">
             <div
-              v-for="(item, index) in upstream.filter((entry) => entry.url)"
-              :key="`up-chip-${index}-${item.url}`"
+              v-for="(item, index) in upstreamMedia"
+              :key="item.edgeId"
               class="cnp-input-chip"
               :title="`${item.from} · ${kindLabel(item.kind)}`"
             >
               <img v-if="item.kind === 'image'" :src="mediaUrl(item.url)" alt="" draggable="false" />
               <span v-else class="cnp-chip-glyph">{{ mediaGlyph(item.kind) }}</span>
               <span class="cnp-chip-index">{{ index + 1 }}</span>
+              <button
+                v-if="canDisconnectInputs"
+                type="button"
+                class="cnp-chip-remove"
+                :title="t('断开 {0} 的连线', item.from)"
+                :aria-label="t('断开 {0} 的连线', item.from)"
+                @pointerdown.stop
+                @click.stop="disconnectUpstream(item)"
+              ><CnIcon name="x" :size="12" /></button>
             </div>
             <div
-              v-for="(item, index) in nodeRefs"
+              v-for="(item, index) in kind === 'video' || seedAudio ? nodeRefs : []"
               :key="`ref-chip-${item.name}-${index}`"
               class="cnp-input-chip"
               :title="`${item.name} · ${kindLabel(item.kind)}`"
             >
               <img v-if="item.kind === 'image'" :src="mediaUrl(item.url)" alt="" draggable="false" />
               <span v-else class="cnp-chip-glyph">{{ mediaGlyph(item.kind) }}</span>
-              <span class="cnp-chip-index">{{ upstream.filter((entry) => entry.url).length + index + 1 }}</span>
+              <span class="cnp-chip-index">{{ upstreamMedia.length + index + 1 }}</span>
+              <button v-if="seedAudio && !running" type="button" class="cnp-chip-remove" :title="t('移出参考')"
+                :aria-label="t('移出参考')" @pointerdown.stop @click.stop="removeRef(item.name)"><CnIcon name="x" :size="12" /></button>
             </div>
           </div>
         </div>
+        <p v-if="seedAudio && !modelValue.trim() && !upstreamText && !inputNode?.data.voiceCharacter" class="cnp-ref-empty">
+          {{ t('写下要生成的声音，或接入有正文的文本节点。参考素材不能代替提示词。') }}
+        </p>
 
         <div v-if="(movements || []).length" class="cnp-movement-row">
           <span
@@ -1642,11 +1868,16 @@ async function optimizeCurrentPrompt() {
           </span>
         </div>
 
-        <div class="cnp-editor">
+        <div class="cnp-editor" :class="{ 'has-character': characterName }">
+          <span v-if="characterName" class="cnp-character-tag">
+            {{ t(characterName) }}
+            <button type="button" :aria-label="t('移除形象模板')" :disabled="running || inputNode?.data.canvasReadonly"
+              @click="selectCharacter()"><CnIcon name="x" :size="11" /></button>
+          </span>
           <div class="qps-editor">
             <!-- 文本镜像：高亮 @ 资产 + 点击预览。textarea 在它上面负责输入。 -->
             <div class="qps-mirror" aria-hidden="true">
-              <span v-if="!modelValue.trim()" class="qps-placeholder">{{ placeholder }}</span>
+              <span v-if="!modelValue.trim() && !characterName" class="qps-placeholder">{{ placeholder }}</span>
               <template v-for="(part, i) in promptParts" :key="i">
                 <span
                   v-if="part.mention"
@@ -1656,6 +1887,7 @@ async function optimizeCurrentPrompt() {
                   @mousedown.prevent
                   @click.stop="previewMention(part.mention)"
                 >{{ part.text }}<button
+                    v-if="!inputNode?.data.canvasReadonly"
                     type="button"
                     class="qps-mention-remove"
                     :title="t('移除引用')"
@@ -1676,17 +1908,24 @@ async function optimizeCurrentPrompt() {
             <textarea
               ref="textareaEl"
               class="qps-input nodrag nopan nowheel"
-              :value="modelValue"
+              :value="editorPrompt"
+              :aria-label="t('提示词')"
+              :aria-describedby="promptCountId"
+              :aria-invalid="promptOverLimit"
               spellcheck="false"
               @beforeinput="onBeforePromptInput"
               @input="onInput"
               @compositionend="syncAtMenu"
               @keydown="onInputKey"
               @click="focusNodeOnCanvas(); syncAtMenu()"
-              @focus="focusNodeOnCanvas"
+              @focus="onPromptFocus"
               @scroll="syncEditorScroll"
               @blur="closeAt"
             />
+          </div>
+          <div :id="promptCountId" class="cnp-char-count" :class="{ 'is-over': promptOverLimit }">
+            <span v-if="promptOverLimit">{{ t('超出 {0} 字', promptCount - promptLimit) }}</span>
+            <span>{{ t('{0} / {1} 字', promptCount, promptLimit) }}</span>
           </div>
         </div>
 
@@ -1698,7 +1937,7 @@ async function optimizeCurrentPrompt() {
               :key="option.value"
               type="button"
               :aria-pressed="videoMode === option.value"
-              :disabled="running"
+              :disabled="running || (option.value === 'frames' && !videoSupportsFrames)"
               @click="setVideoMode(option.value)"
             >{{ option.label }}</button>
           </div>
@@ -1709,20 +1948,23 @@ async function optimizeCurrentPrompt() {
             data-prompt-toggle="model"
             :class="{ 'is-on': pop === 'model' }"
             :aria-expanded="pop === 'model'"
-            :title="effectiveModel || t('未配置模型')"
+            :title="effectiveModel ? optionLabel(effectiveModel) : t('未配置模型')"
             @click="togglePop('model')"
           >
-            <span class="cnp-model-name">{{ effectiveModel || t('未配置模型') }}</span>
+            <span class="cnp-model-name">{{ effectiveModel ? optionLabel(effectiveModel) : t('未配置模型') }}</span>
             <CnIcon name="chevron-down" :size="11" />
           </button>
           <span v-if="kind !== 'video'" class="cnp-mode">{{ modeText }}</span>
           <button
             v-if="kind === 'video' || kind === 'image' || showSettings"
+            ref="settingsButtonEl"
             type="button"
             class="cnp-params nodrag"
             data-prompt-toggle="settings"
             :class="{ 'is-on': pop === 'settings' }"
             :title="t('生成参数')"
+            :aria-expanded="pop === 'settings'"
+            :aria-controls="pop === 'settings' ? settingsMenuId : undefined"
             @click="togglePop('settings')"
           >
             <span>{{ paramsSummary }}</span>
@@ -1757,13 +1999,16 @@ async function optimizeCurrentPrompt() {
             class="cnp-gen nodrag"
             :class="{ 'is-video-send': kind === 'video' }"
             :disabled="!canGenerate"
-            :title="durationError || pricingReason || disabledReason || costText || t('生成（Ctrl+Enter）')"
+            :title="promptLimitError || durationError || videoFramesError || videoAudioReferenceError || pricingReason || disabledReason || costText || t('生成（Ctrl+Enter）')"
             @click="generate"
           >
             <CnIcon name="sparkles" :size="14" />
             <span v-if="kind !== 'video'">{{ running ? t('生成中…') : costShort || t('生成') }}</span>
           </button>
         </footer>
+        <p v-if="videoFramesError || videoAudioReferenceError || (kind === 'video' && durationFromPrompt && durationError)" class="cnp-duration-warning" role="status">
+          {{ videoFramesError || videoAudioReferenceError || durationError }}
+        </p>
       </section>
 
       <Transition name="cnp-model-pop">
@@ -1783,7 +2028,7 @@ async function optimizeCurrentPrompt() {
               :title="modelDisabled(m) ? t('提示词反推仅支持 qwen4-max，其它模型灰度中') : m"
               @click="pickModel(m)"
             >
-              <span class="cnp-model-option-name">{{ m }}</span>
+              <span class="cnp-model-option-name">{{ optionLabel(m) }}</span>
               <span v-if="m === effectiveModel" class="cnp-model-check">✓</span>
             </button>
             <p v-if="kind === 'text' && reverse" class="cnp-model-empty">
@@ -1809,12 +2054,12 @@ async function optimizeCurrentPrompt() {
           <div v-if="upstream.length" class="cnp-refs-block">
             <p>{{ t('上游输入') }}</p>
             <button
-              v-for="(u, i) in upstream"
-              :key="`up-${i}`"
+              v-for="u in upstream"
+              :key="u.edgeId"
               type="button"
               class="cnp-ref-row"
               :class="{ 'is-empty': !u.text && !u.url }"
-              @click="u.url && (u.kind === 'image' || u.kind === 'video') && previewMention({ name: u.from, url: u.url, kind: u.kind, from: t('上游'), thumb: u.kind === 'image' ? mediaUrl(u.url) : '', source: 'upstream' })"
+              @click="u.url && (u.kind === 'image' || u.kind === 'video') && previewMention({ name: u.from, url: u.url, kind: u.kind, from: t('上游'), thumb: u.kind === 'image' ? mediaUrl(u.url) : '', source: 'upstream', edgeId: u.edgeId })"
             >
               <span class="cnp-ref-kind">{{ kindLabel(u.kind) }}</span>
               <span class="cnp-ref-name">{{ u.from }}</span>
@@ -1849,9 +2094,19 @@ async function optimizeCurrentPrompt() {
             </button>
           </div>
           <p v-else class="cnp-ref-empty">{{ t('还没有可引用的素材。') }}</p>
+          <p v-if="seedAudio" class="cnp-ref-empty">{{ t('可使用纯文本、文本＋音频、文本＋图片、文本＋视频、文本＋音频＋视频。最多 6 段音频（含音色）、1 段视频，或单独 1 张图片。用 @ 点名音频；图片和视频直接作为参考。') }}</p>
+          <form v-if="seedAudio" class="cnp-seed-video-url" @submit.prevent="addSeedVideoURL" @keydown.stop>
+            <input v-model="seedVideoURL" type="text" :placeholder="t('粘贴公网或 TOS 视频地址')" :aria-label="t('参考视频地址')" />
+            <button type="submit" class="cnp-pop-action" :disabled="!seedVideoURL.trim()">{{ t('添加') }}</button>
+          </form>
         </div>
         <footer>
-          <button type="button" class="cnp-pop-action" :disabled="uploadingRef" @click="pickRef">
+          <template v-if="seedAudio">
+            <button type="button" class="cnp-pop-action" :disabled="uploadingRef" @click="pickRef('.wav,.mp3')">{{ t('上传参考音频') }}</button>
+            <button type="button" class="cnp-pop-action" :disabled="uploadingRef" @click="pickRef('image/png,image/jpeg,image/webp')">{{ t('上传参考图') }}</button>
+            <button type="button" class="cnp-pop-action" :disabled="uploadingRef" @click="pickRef('video/mp4,.mp4')">{{ t('上传参考视频') }}</button>
+          </template>
+          <button v-else type="button" class="cnp-pop-action" :disabled="uploadingRef" @click="pickRef()">
             <CnIcon name="upload" :size="13" />{{ uploadingRef ? t('上传中…') : t('上传参考') }}
           </button>
           <button v-if="upstreamText" type="button" class="cnp-pop-action" @click="fillUpstream">
@@ -1872,13 +2127,27 @@ async function optimizeCurrentPrompt() {
       </div>
 
       <!-- 帧与素材选择、画质、比例等细项放在参数弹层。 -->
+      <Teleport to="body" :disabled="kind !== 'video'">
       <div
         v-if="pop === 'settings' && (kind === 'video' || kind === 'image' || showSettings)"
+        :id="settingsMenuId"
+        ref="settingsMenuEl"
         class="cnp-pop cnp-settings-pop cn-glass nowheel"
+        :class="{ 'is-floating': kind === 'video' }"
+        :style="kind === 'video' ? settingsPosition : undefined"
+        :aria-label="t('生成参数')"
+        role="region"
         data-prompt-menu="settings"
         @pointerdown.stop
+        @dblclick.stop
         @wheel.stop
+        @keydown.esc.stop.prevent="dismissSettings"
       >
+        <header v-if="kind === 'video'" class="cnp-settings-header">
+          <strong>{{ t('生成参数') }}</strong>
+          <button type="button" :aria-label="t('关闭')" @click="dismissSettings"><CnIcon name="x" :size="15" /></button>
+        </header>
+        <div ref="videoSettingsScroll" class="cnp-settings-scroll" :tabindex="kind === 'video' ? 0 : undefined">
         <template v-if="kind === 'video'">
           <section v-if="props.videoConfig && videoMode === 'frames'">
             <h4>{{ t('首尾帧') }}</h4>
@@ -1917,6 +2186,9 @@ async function optimizeCurrentPrompt() {
               </select>
             </label>
             <p class="cnp-setting-note">{{ t('首帧卡死视频开头，尾帧卡死结尾。首尾帧模式不能与参考图混用。') }}</p>
+            <p v-if="upstream.some((item) => item.kind === 'audio') || audioCandidates.length || videoConfig.referenceAudios.length" class="cnp-setting-note">
+              {{ t('首尾帧模式不使用参考音频，已连接的音频素材会保留。') }}
+            </p>
           </section>
 
           <section v-if="props.videoConfig && videoMode === 'reference'">
@@ -1935,7 +2207,8 @@ async function optimizeCurrentPrompt() {
                 @click="toggleReference('referenceImages', url)"
               >{{ mediaName(url) }} ✕</button>
             </div>
-            <p class="cnp-setting-sub">{{ t('参考图（风格 / 形象）') }}</p>
+            <template v-if="videoAllowsReference(effectiveModel, 'image')">
+              <p class="cnp-setting-sub">{{ t('参考图（风格 / 形象）') }}</p>
             <div v-if="imageCandidates.length" class="cnp-ref-pick-grid">
               <button
                 v-for="item in imageCandidates"
@@ -1950,7 +2223,9 @@ async function optimizeCurrentPrompt() {
               </button>
             </div>
             <p v-else class="cnp-setting-note">{{ t('没有可选图片：先在左侧接入图片，或在「画布参考」里上传。') }}</p>
+            </template>
 
+            <template v-if="videoAllowsReference(effectiveModel, 'video')">
             <p class="cnp-setting-sub">{{ t('参考视频（动作 / 运镜）') }}</p>
             <div v-if="videoCandidates.length" class="cnp-ref-pick-grid is-wide">
               <button
@@ -1966,15 +2241,22 @@ async function optimizeCurrentPrompt() {
               </button>
             </div>
             <p v-else class="cnp-setting-note">{{ t('没有可选视频：把视频节点接到本节点左侧。') }}</p>
+            </template>
 
+            <template v-if="videoSupportsAudioReferences">
             <p class="cnp-setting-sub">{{ t('参考音频（音色）') }}</p>
+            <p v-if="videoCapability(effectiveModel)?.audioNeedsVisual" class="cnp-setting-note">
+              {{ t('当前视频通道要求参考音频搭配至少一张参考图或一段参考视频。') }}
+            </p>
             <div v-if="audioCandidates.length" class="cnp-ref-pick-grid is-wide">
               <button
                 v-for="item in audioCandidates"
                 :key="`aud-${item.url}`"
                 type="button"
                 class="cnp-ref-pick"
-                :class="{ 'is-on': referenceOn('referenceAudios', item.url) }"
+                :class="{ 'is-on': audioReferenceOn(item) }"
+                :disabled="item.roleSample || videoAudioMentions.length > 0"
+                :title="item.roleSample && !videoAudioMentions.length ? t('已连线的角色音色会自动作为参考。') : undefined"
                 @click="toggleReference('referenceAudios', item.url)"
               >
                 <span class="cnp-ref-pick-icon">♫</span>
@@ -1982,6 +2264,10 @@ async function optimizeCurrentPrompt() {
               </button>
             </div>
             <p v-else class="cnp-setting-note">{{ t('没有可选音频：把音频节点接到本节点左侧。') }}</p>
+            <p v-if="audioCandidates.length" class="cnp-setting-note">
+              {{ t('勾选音频可作为模型参考。连线的角色音色自动使用；提示词明确 @ 音频时，只使用指定的音频。') }}
+            </p>
+            </template>
           </section>
 
           <section>
@@ -2028,11 +2314,13 @@ async function optimizeCurrentPrompt() {
               :min="durationMin"
               :max="durationMax"
               :aria-label="t('视频时长')"
+              :disabled="durationFromPrompt"
               step="1"
               :value="durationValue"
               @input="setDuration"
             />
             <p v-if="durationError" class="cnp-setting-note">{{ durationError }}</p>
+            <p v-else-if="durationFromPrompt" class="cnp-setting-note">{{ t('时长已从提示词自动匹配；修改提示词即可调整。') }}</p>
           </section>
 
           <section v-if="videoAudioSupported">
@@ -2097,7 +2385,9 @@ async function optimizeCurrentPrompt() {
         </template>
 
         <slot name="settings" />
+        </div>
       </div>
+      </Teleport>
     </div>
   </Teleport>
 
@@ -2187,10 +2477,13 @@ async function optimizeCurrentPrompt() {
     @select="fillLibraryPrompt"
   />
 
+  <CanvasTemplateDialog v-if="templateDialog" :kind="templateDialog" @close="templateDialog = undefined" @select="applyTemplate" />
+
   <input ref="refInput" type="file" accept="image/*,video/*,audio/*" hidden @change="onRefChange" />
 </template>
 
 <style scoped>
+.cnp-duration-warning { margin: 0; padding: 4px 12px 9px; color: #ffbb91; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 /* ==========================================================================
    提示词浮层 —— 按 libtv 选中节点下方那块 panel 复刻：
      快捷卡 48 高 / 间距 6 / 圆角 16
@@ -2288,6 +2581,46 @@ async function optimizeCurrentPrompt() {
 
 /* ---------- 主面板 ---------- */
 
+.cnp-shot-template-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--cn-card-border);
+  border-radius: 22px 22px 0 0;
+  background: color-mix(in srgb, var(--cn-text) 4%, transparent);
+}
+
+.cnp-shot-template-bar button.is-on {
+  border-color: var(--cn-card-border-hover);
+  background: color-mix(in srgb, var(--cn-text) 16%, transparent);
+}
+
+.cnp-shot-template-bar button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 35px;
+  gap: 8px;
+  padding: 4px 12px 4px 5px;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
+  color: var(--cn-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cnp-shot-template-bar button:hover:not(:disabled) {
+  border-color: var(--cn-card-border-hover);
+  background: color-mix(in srgb, var(--cn-text) 14%, transparent);
+}
+
+.cnp-shot-template-bar button:disabled { opacity: .5; cursor: default; }
+.cnp-shot-template-bar img { width: 26px; height: 26px; object-fit: contain; border-radius: 6px; }
+
 .cnp-panel {
   position: relative;
   isolation: isolate;
@@ -2332,15 +2665,9 @@ async function optimizeCurrentPrompt() {
 }
 
 .cnp-lib.is-video:not(.is-expanded) .cnp-editor {
-  height: 156px;
-  min-height: 156px;
+  height: 174px;
+  min-height: 174px;
   max-height: 300px;
-}
-
-.cnp-lib.is-video:not(.is-expanded) .qps-editor,
-.cnp-lib.is-video:not(.is-expanded) .qps-mirror,
-.cnp-lib.is-video:not(.is-expanded) .qps-input {
-  min-height: 132px;
 }
 
 .cnp-lib.is-video .cnp-foot {
@@ -2378,6 +2705,9 @@ async function optimizeCurrentPrompt() {
   border-color: var(--cn-accent);
   color: #fff;
 }
+.cnp-add-ref.is-labeled { width: auto; padding: 0 8px; font-size: 11px; font-weight: 500; white-space: nowrap; }
+.cnp-seed-video-url { display: flex; gap: 6px; padding: 8px; }
+.cnp-seed-video-url input { min-width: 0; flex: 1; color: var(--cn-text); border: 1px solid var(--cn-border); border-radius: 6px; padding: 4px 7px; background: transparent; }
 
 .cnp-input-chips {
   display: flex;
@@ -2408,6 +2738,32 @@ async function optimizeCurrentPrompt() {
   height: 100%;
   object-fit: cover;
 }
+
+.cnp-chip-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: #171d26db;
+  color: #fff;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.cnp-input-chip:hover .cnp-chip-remove,
+.cnp-chip-remove:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cnp-chip-remove:hover { background: #943d45; }
 
 .cnp-chip-glyph {
   color: #d9f1ff;
@@ -2562,8 +2918,11 @@ async function optimizeCurrentPrompt() {
 }
 
 .cnp-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   flex: none;
-  height: 90px;
+  height: 108px;
   min-height: 0;
   padding: 12px 16px 8px;
   box-sizing: border-box;
@@ -2571,8 +2930,8 @@ async function optimizeCurrentPrompt() {
 
 .qps-editor {
   position: relative;
+  flex: 1 1 0;
   width: 100%;
-  height: 100%;
   min-height: 0;
   box-sizing: border-box;
 }
@@ -2657,6 +3016,13 @@ async function optimizeCurrentPrompt() {
   background: color-mix(in srgb, #22c55e 20%, transparent);
   color: #bbf7d0;
 }
+
+.cnp-editor.has-character { gap: 5px; }
+.cnp-char-count { display: flex; flex: none; justify-content: flex-end; gap: 8px; color: var(--cn-muted); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.cnp-char-count.is-over { color: var(--cn-danger, #f0716b); }
+.cnp-character-tag { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; padding: 3px 6px 3px 8px; border: 1px solid #ffffff20; border-radius: 6px; background: #ffffff15; color: #f1f1f1; font-size: 12px; }
+.cnp-character-tag button { display: inline-flex; padding: 1px; border: 0; border-radius: 3px; background: transparent; color: #ddd; cursor: pointer; }
+.cnp-character-tag button:hover:not(:disabled) { background: #ffffff20; color: #fff; }
 
 .qps-mention-remove {
   position: absolute;
@@ -3144,6 +3510,7 @@ async function optimizeCurrentPrompt() {
   flex: none;
 }
 
+
 .cnp-refs-scroll {
   min-height: 0;
   overflow: auto;
@@ -3318,6 +3685,81 @@ async function optimizeCurrentPrompt() {
   padding: 0;
   border-radius: 16px;
   overscroll-behavior: contain;
+}
+
+.cnp-settings-pop.is-floating {
+  --cn-glass-fill: .98;
+  --cn-glass-blur: 22px;
+  --cn-glass-radius: 16px;
+  position: fixed;
+  inset: auto;
+  z-index: 6200;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+}
+
+.cnp-settings-pop .cnp-settings-header {
+  height: auto;
+  min-height: 42px;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--cn-card-border);
+  background: color-mix(in srgb, var(--cn-text) 4%, transparent);
+}
+
+.cnp-settings-header button {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid var(--cn-card-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cn-text) 6%, transparent);
+  color: var(--cn-text);
+  cursor: pointer;
+}
+
+.cnp-settings-header button:hover {
+  background: color-mix(in srgb, var(--cn-text) 15%, transparent);
+}
+
+.cnp-settings-pop.is-floating .cnp-settings-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--cn-text) 35%, transparent) transparent;
+}
+
+.cnp-settings-scroll:focus-visible {
+  outline: 1px solid var(--cn-accent-soft);
+  outline-offset: -1px;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .cnp-settings-pop.is-floating .cnp-settings-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .cnp-settings-pop.is-floating .cnp-settings-scroll::-webkit-scrollbar {
+    display: block;
+    width: 10px;
+  }
+  .cnp-settings-pop.is-floating .cnp-settings-scroll::-webkit-scrollbar-track {
+    margin: 5px 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--cn-text) 6%, transparent);
+  }
+  .cnp-settings-pop.is-floating .cnp-settings-scroll::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--cn-text) 17%, transparent), color-mix(in srgb, var(--cn-text) 49%, transparent)) padding-box;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cn-text) 26%, transparent);
+  }
+  .cnp-settings-pop.is-floating .cnp-settings-scroll::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--cn-accent) 60%, var(--cn-text)) padding-box;
+  }
 }
 
 .cnp-settings-pop section {

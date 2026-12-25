@@ -11,7 +11,11 @@ import (
 
 // Config 对应 providers.mjs 的 providerConfig()：全部由环境变量注入。
 type Config struct {
-	Mode string // demo | live
+	Mode              string // demo | live
+	BeatAPIKey        string
+	beatAPIVideoSpecs map[string]beatAPIVideoSpec
+	ModelRoutes       map[string]ModelPlatformRoutes
+	resumeMediaKind   string
 
 	TextProvider  string // compatible | deepseek
 	TextBase      string
@@ -38,14 +42,21 @@ type Config struct {
 	// false：全部批次成功后才一次性写回，要么全有要么全无。
 	StoryboardStreamPersist bool
 
-	ImageProvider string // compatible | seedream
-	ImageBase     string
-	ImageKey      string
-	ImageModel    string
-	ImageModels   []string
-	ImageSize     string
-	ImageQuality  string
-	ImageHosts    []string
+	ImageProvider       string // compatible | seedream
+	ImageBase           string
+	ImageKey            string
+	ImageModel          string
+	ImageModels         []string
+	ImageSize           string
+	ImageQuality        string
+	ImageHosts          []string
+	ImageTimeoutSeconds int
+	ImageModelTimeouts  map[string]int // model ID -> seconds
+
+	CanvasElementEditModel string
+	CanvasAngleImageModel  string
+	RealESRGANPath         string
+	WorkspaceModels        map[string]map[string]WorkspaceModelPolicy
 
 	VideoProvider   string
 	VideoAPIStyle   string
@@ -59,17 +70,37 @@ type Config struct {
 	VideoResolution string
 	// VideoDefaultResolutions 保存各模型在当前工作区的已计价默认清晰度。
 	VideoDefaultResolutions map[string]string
+	// VideoCapabilities 是后台按模型覆盖的能力表：清晰度、时长区间、
+	// 参考图/视频/音频开关和素材上限。没配的模型走 DefaultVideoCapability。
+	VideoCapabilities map[string]VideoCapability
+	// VideoModelEndpoints 是按模型覆盖的视频服务配置（服务类型/接口格式/
+	// 接口地址/密钥/超时/轮询）。没配的模型沿用上面的全局视频配置。
+	//
+	// 这样同一份启用模型列表里可以同时存在 cdance（Yuanjet）和 HappyWan
+	// （官方 DashScope），任务执行时按模型选自己的服务，而不是整组共用一个
+	// 接口地址。
+	VideoModelEndpoints map[string]VideoEndpoint
+	VideoPlatforms      map[string]VideoPlatformSettings
+	videoRouteModel     string
+	videoRoutePlatform  string
+	videoRouteBound     bool
+	videoRouteResume    bool
 	// 参考视频生成开关（对应 env.VIDEO_REFERENCE_ENABLED）。
 	VideoReferenceEnabled bool
 
-	SpeechBase   string
-	SpeechKey    string
-	SpeechModel  string
-	SpeechModels []string
+	SpeechProvider string
+	SpeechBase     string
+	SpeechKey      string
+	SpeechModel    string
+	SpeechModels   []string
 	// SpeechGatewayModel 对齐原版 speechGatewayModel：真正发给网关的 model 名
 	// （TTS_API_MODEL），为空时回退到 SpeechModel（TTS_MODEL）。
 	SpeechGatewayModel string
 	SpeechVoices       []string
+	savedSpeechVoices  []string
+	SpeechVoiceNames   map[string]string
+	SeedAudioBase      string
+	SeedAudioKey       string
 
 	// ASR 原声字幕识别（本地 faster-whisper），对应原项目 env.ASR_PYTHON / ASR_MODEL_PATH。
 	ASRPython    string
@@ -78,7 +109,6 @@ type Config struct {
 	// 配额相关，对应原项目 access.mjs 用到的 env。
 	// 设置页的「存储空间 / AI 创作服务」直接展示这些值，默认值与旧版保持一致。
 	UserStorageMB        int
-	TotalStorageMB       int
 	UserProjectLimit     int
 	UserDailyAILimit     int
 	TotalDailyAILimit    int
@@ -103,13 +133,10 @@ func envInt(key string, def int) int {
 	return def
 }
 
-// LoadConfig 对应 providerConfig(env)。
-// normalizeVideoAPIStyle 只保留两种现役格式：Seedance 原生（native）和
-// Yuanjet 统一网关（yuanjet）。旧部署里可能存着早已下线的第三种格式，
-// 这里统一回落到 yuanjet，避免升级后因为历史配置启动失败。
+// Keep legacy protocol names readable while new bindings select a platform directly.
 func normalizeVideoAPIStyle(style string) string {
 	style = strings.ToLower(strings.TrimSpace(style))
-	if style == "native" || style == "yuanjet" {
+	if style == "native" || style == "yuanjet" || style == "sand" {
 		return style
 	}
 	return "yuanjet"
@@ -229,7 +256,9 @@ func LoadConfig() (*Config, error) {
 			}
 			return "1024x1024"
 		}(),
-		ImageHosts: splitHosts("IMAGE_DOWNLOAD_HOSTS"),
+		ImageHosts:          splitHosts("IMAGE_DOWNLOAD_HOSTS"),
+		ImageTimeoutSeconds: imageTimeoutOrDefault(envInt("IMAGE_TIMEOUT_SECONDS", DefaultImageTimeoutSeconds)),
+		RealESRGANPath:      envStr("REAL_ESRGAN_PATH", ""),
 
 		VideoProvider: envStr("VIDEO_PROVIDER", "none"),
 		VideoAPIStyle: normalizeVideoAPIStyle(envStr("VIDEO_API_STYLE", "native")),
@@ -282,6 +311,8 @@ func LoadConfig() (*Config, error) {
 		SpeechKey:          os.Getenv("TTS_API_KEY"),
 		SpeechModel:        envStr("TTS_MODEL", "qwen-tts-latest"),
 		SpeechGatewayModel: envStr("TTS_API_MODEL", ""),
+		SeedAudioBase:      envStr("SEED_AUDIO_BASE_URL", ""),
+		SeedAudioKey:       envStr("SEED_AUDIO_API_KEY", ""),
 		// 内置音色库补在后面：AI 按人物资料挑出的音色必须能被校验放行。
 		SpeechVoices: MergeCatalogVoices(voices),
 
@@ -289,7 +320,6 @@ func LoadConfig() (*Config, error) {
 		ASRModelPath: envStr("ASR_MODEL_PATH", ""),
 
 		UserStorageMB:        envInt("USER_STORAGE_MB", 100),
-		TotalStorageMB:       envInt("TOTAL_STORAGE_MB", 4096),
 		UserProjectLimit:     envInt("USER_PROJECT_LIMIT", 30),
 		UserDailyAILimit:     envInt("USER_DAILY_AI_LIMIT", 20),
 		TotalDailyAILimit:    envInt("TOTAL_DAILY_AI_LIMIT", 200),
@@ -301,25 +331,45 @@ func LoadConfig() (*Config, error) {
 
 // TextIssues 对应 providerStatus 的 textIssues。
 func (c *Config) TextIssues() []string {
+	if err := c.CheckModelPlatform("text", c.TextModel); err != nil {
+		return []string{err.Error()}
+	}
+	c = c.ForModelPlatform("text", c.TextModel)
 	issues := []string{}
-	if !validBase(c.TextBase) {
+	base, key := c.TextEndpoint()
+	if !validBase(base) {
 		issues = append(issues, "请配置有效的文本 API 根地址")
 	}
 	if c.TextModel == "" {
-		issues = append(issues, "请配置 TEXT_MODEL")
+		issues = append(issues, "请在模型与密钥中选择文本模型")
 	}
 	if c.TextProvider == "deepseek" && c.TextKey == "" {
-		issues = append(issues, "请在本机 .env 填写 DEEPSEEK_API_KEY（或 TEXT_API_KEY），然后重启服务")
+		issues = append(issues, "请在模型与密钥中配置 DeepSeek 密钥")
 	}
 	// live 模式下没有 key 只会在生成时报 401，这里提前暴露，避免用户以为"生成了但没内容"。
-	if c.Mode == "live" && c.TextKey == "" && c.TextProvider != "deepseek" {
-		issues = append(issues, "请在本机 .env 填写 TEXT_API_KEY，然后重启服务")
+	if c.TextProvider == BeatAPIProvider && key == "" {
+		issues = append(issues, beatAPIKeyRequired)
+	} else if c.Mode == "live" && key == "" && c.TextProvider != "deepseek" {
+		issues = append(issues, "请在模型与密钥中配置文本平台密钥")
 	}
 	return issues
 }
 
 // ImageIssues 对应 providerStatus 的 imageIssues。
 func (c *Config) ImageIssues() []string {
+	if err := c.CheckModelPlatform("image", c.ImageModel); err != nil {
+		return []string{err.Error()}
+	}
+	c = c.ForModelPlatform("image", c.ImageModel)
+	if c.ImageProvider == BeatAPIProvider {
+		if c.BeatAPIKey == "" {
+			return []string{beatAPIKeyRequired}
+		}
+		if _, ok := beatAPIImages[c.ImageModel]; !ok {
+			return []string{"请选择已适配的 BeatAPI 图片模型"}
+		}
+		return nil
+	}
 	issues := []string{}
 	if !validBase(c.ImageBase) || c.ImageModel == "" || c.ImageKey == "" {
 		issues = append(issues, "图片模型尚未配置，可直接上传图片")
@@ -333,32 +383,49 @@ func (c *Config) ImageIssues() []string {
 // VideoIssues 对应 video-provider.mjs 的 videoIssues()。
 func (c *Config) VideoIssues() []string {
 	issues := []string{}
-	if c.VideoAPIStyle != "native" && c.VideoAPIStyle != "yuanjet" {
+	if err := c.CheckVideoPlatform(c.VideoModel); err != nil {
+		return []string{err.Error()}
+	}
+	// 默认模型可能绑定了独立的服务配置；就绪检查必须按它实际会用的
+	// base/key/provider 来算，不能只看全局默认服务。
+	eff := c.ForVideoModel(c.VideoModel)
+	if eff.VideoProvider == BeatAPIProvider {
+		_, resolution := ResolveVideoSelection(nil, c)
+		if err := eff.validateBeatAPIVideo(c.VideoModel, resolution); err != nil {
+			return []string{err.Error()}
+		}
+		return nil
+	}
+	if eff.VideoAPIStyle != "native" && eff.VideoAPIStyle != "yuanjet" && eff.VideoAPIStyle != "sand" {
 		issues = append(issues, "视频接口格式配置无效")
 	}
-	if c.VideoProvider != "dashscope" && c.VideoProvider != "seedance" {
+	if eff.VideoProvider != "dashscope" && eff.VideoProvider != "seedance" {
 		issues = append(issues, "视频生成服务尚未配置，可先上传 MP4")
 		return issues
 	}
-	if !validBase(c.VideoBase) || c.VideoKey == "" {
+	if !validBase(eff.VideoBase) || eff.VideoKey == "" {
 		issues = append(issues, "视频接口配置不完整，请核对服务地址与密钥")
 	}
-	if c.VideoProvider == "seedance" {
+	if eff.VideoProvider == "seedance" {
 		// yuanjet 的 /videos 契约除 cdance 外还提供 minimax-h3 与方舟原生
 		// doubao-seedance-* 系列，模型名不在 cdance 规则里。
 		//
 		// 方舟原生 ID 单独放行：它们的形状是 doubao-seedance-2-5-flash-261115
 		// 这种「版本-能力-日期」，塞进 cdance 的正则只会互相污染
 		// （cdance 那条要求 `-\d{4}` 结尾，方舟这条要求 `-\d{6}`）。
-		okModel := regexp.MustCompile(`^cdance2\.[05](?:-fast|-mini)?-\d{4}$`).MatchString(c.VideoModel) ||
-			isArkSeedance(c.VideoModel)
-		if !okModel && !(c.VideoModel == "minimax-h3" && c.VideoAPIStyle == "yuanjet") {
+		okModel := cdanceVideoModelRe.MatchString(c.VideoModel) ||
+			isArkSeedance(c.VideoModel) ||
+			(eff.VideoAPIStyle == "yuanjet" && (happywanRe.MatchString(c.VideoModel) || museVideoRe.MatchString(c.VideoModel))) ||
+			(eff.VideoAPIStyle == "sand" && museVideoRe.MatchString(c.VideoModel))
+		if !okModel && !(c.VideoModel == "minimax-h3" && eff.VideoAPIStyle == "yuanjet") {
 			issues = append(issues, "Seedance 模型名称无效")
 		}
-	} else if !regexp.MustCompile(`^wan2\.7-t2v(?:-\d{4}-\d{2}-\d{2})?$`).MatchString(c.VideoModel) {
-		issues = append(issues, "当前视频适配器支持万相 2.7 文生视频模型")
+	} else if !regexp.MustCompile(`^wan2\.7-t2v(?:-\d{4}-\d{2}-\d{2})?$`).MatchString(c.VideoModel) &&
+		!happywanRe.MatchString(c.VideoModel) &&
+		!(eff.VideoAPIStyle == "sand" && museVideoRe.MatchString(c.VideoModel)) {
+		issues = append(issues, "当前视频适配器支持万相 2.7 / HappyWan / Sand.ai Muse 模型")
 	}
-	resolutions := videoResolutions(c.VideoModel)
+	resolutions := c.VideoModelResolutions(c.VideoModel)
 	if !containsStr(resolutions, strings.ToLower(c.VideoResolution)) && !containsStr(resolutions, c.VideoResolution) {
 		issues = append(issues, "视频分辨率配置无效")
 	}
@@ -368,6 +435,25 @@ func (c *Config) VideoIssues() []string {
 // SpeechIssues 对应 speech-provider.mjs 的 speechIssues()。
 // 原版校验：base 合法 + key + model + voices 非空，否则提示「独立配音尚未配置，可继续上传声音并混音」。
 func (c *Config) SpeechIssues() []string {
+	if err := c.CheckModelPlatform("speech", c.SpeechModel); err != nil {
+		return []string{err.Error()}
+	}
+	c = c.ForModelPlatform("speech", c.SpeechModel)
+	if c.SpeechProvider == BeatAPIProvider {
+		if c.BeatAPIKey == "" {
+			return []string{beatAPIKeyRequired}
+		}
+		if c.SpeechModel != beatAPISpeechModel {
+			return []string{"请选择 BeatAPI 的 Seed TTS 3.0 配音模型"}
+		}
+		return nil
+	}
+	if IsSeedAudioModel(c.SpeechModel) {
+		if _, _, err := c.seedAudioEndpoint(); err != nil {
+			return []string{err.Error()}
+		}
+		return nil
+	}
 	valid := validBase(c.SpeechBase) && c.SpeechKey != "" && c.SpeechModel != "" && len(c.SpeechVoices) > 0
 	if valid {
 		return []string{}

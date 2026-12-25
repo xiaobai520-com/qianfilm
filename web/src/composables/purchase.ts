@@ -1,5 +1,5 @@
 // 购买/支付流程 composable，对应原 billing-ui.js 的支付方式、下单和查单。
-// 由 BillingView 和 PromotionView（offer 购买按钮）共用。
+// 供账单弹窗、订阅弹窗和推广购买入口共用。
 import { h, onBeforeUnmount, onUnmounted, ref, type VNode } from 'vue'
 import { billingApi, type BillingOverview } from '@/api/billing'
 import { ApiClientError } from '@/api/http'
@@ -81,7 +81,7 @@ export function purchaseSummary(product: ProductData, terms?: { credits?: number
   return h('div', { class: 'membership-purchase-summary' }, [
     h('span', { class: 'membership-eyebrow' }, 'QIANFILM'),
     h('h3', null, t(product.name)),
-    h('strong', null, money(product.amountFen)),
+    h('strong', { class: 'billing-payment-amount' }, money(product.amountFen)),
     h('p', null, bonnie ? t('{0} 积分 · 千影支付，Bonnie 到账', credits) : validity),
     product.membershipDays ? h('p', null, t('{0} 天会员', product.membershipDays)) : null,
     terms?.bonusCredits ? h('p', null, t('含加赠 {0} 积分', terms.bonusCredits)) : null,
@@ -102,7 +102,7 @@ function device() {
 }
 
 export function createPurchaseFlow(overview: { value: BillingOverview | null }, reload: () => Promise<void>,
-  paymentNow: () => number, sampleServerTime: (value?: string) => void) {
+  paymentNow: () => number, sampleServerTime: (value?: string) => void, onOrderUpdated?: () => void) {
   const intents = new Map<string, string>()
   const purchaseOptions = new Map<string, Record<string, any>>()
   const busyOrders = ref(new Set<string>())
@@ -161,6 +161,7 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
       const name = intentName(order.data.productId, order.channel, order.data.product)
       forgetIntent(name, order.request_key)
     }
+    onOrderUpdated?.()
     return order
   }
 
@@ -208,7 +209,7 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
     const isMobile = device().mobile
     openDialog(
       t('选择支付方式'),
-      h('div', null, [
+      h('div', { class: 'billing-payment' }, [
         summary,
         h(
           'div',
@@ -386,9 +387,9 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
           return () => {
             const active = currentOrder.value
             const remaining = orderPaymentCountdown(active, now.value)
-            return h('div', { class: 'billing-qr' }, [
+            return h('div', { class: 'billing-payment billing-qr' }, [
               h('p', null, active.data.product.name),
-              h('p', null, money(active.total_fen)),
+              h('p', { class: 'billing-payment-amount' }, money(active.total_fen)),
               qr ? h('img', { src: qr, width: 256, height: 256, alt: t(order.channel === 'alipay' ? '支付宝支付二维码' : '微信支付二维码') }) : null,
               qr ? h('p', null, t('请在订单有效期内完成付款')) : null,
               remaining ? h('p', { class: 'payment-countdown', role: 'timer' }, t('剩余付款时间 {0}', remaining)) : null,
@@ -418,11 +419,11 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
     watchTimer = setTimeout(poll, qr ? 4000 : 0)
   }
 
-  async function resumePayment(id: string) {
+  async function resumePayment(id: string, isCurrent = () => true) {
     const dialogKey = dialogState.key
     const { data } = await billingApi.getOrder(id)
+    if (!isCurrent() || dialogState.key !== dialogKey) return
     const order = remember(data as OrderRow)
-    if (dialogState.key !== dialogKey) return
     if (orderNeedsPaymentReconciliation(order)) showPaymentStatus(order)
     else await showResult(order, dialogKey)
   }
@@ -531,9 +532,10 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
     if (action === 'refund') {
       const order = (overview.value!.orders as OrderRow[]).find((o) => o.id === id)
       if (!order) return
+      const refundIntents = new Map<string, string>()
       openDialog(
         t('申请退款'),
-        h('form', { class: 'form-stack', onSubmit: (e: Event) => onRefund(e, id) }, [
+        h('form', { class: 'form-stack', onSubmit: (e: Event) => onRefund(e, id, refundIntents) }, [
           h('p', null, order.data.product.refundPolicy ? t(order.data.product.refundPolicy) : ''),
           h('label', null, [
             t('退款金额（元）'),
@@ -557,24 +559,29 @@ export function createPurchaseFlow(overview: { value: BillingOverview | null }, 
     }
   }
 
-  async function onRefund(e: Event, id: string) {
+  async function onRefund(e: Event, id: string, refundIntents: Map<string, string>) {
     e.preventDefault()
-    const form = e.target as HTMLFormElement
-    const values = Object.fromEntries(new FormData(form) as unknown as Array<[string, string]>)
+    const form = e.currentTarget as HTMLFormElement
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+    if (!submit || submit.disabled) return
+    const values = new FormData(form)
+    const amountFen = Math.round(Number(values.get('amount')) * 100)
+    const reason = String(values.get('reason') ?? '').trim()
+    const intent = JSON.stringify([amountFen, reason])
+    const key = refundIntents.get(intent) ?? crypto.randomUUID()
+    refundIntents.set(intent, key)
+    const dialogKey = dialogState.key
+    submit.disabled = true
     try {
-      // 契约对齐原版 billing-ui.js:62 —— 后端要的是 key（幂等标识）+ amountFen（分），
-      // 不是表单里的「元」。少传 key 会被判「退款请求标识无效」，传 amount 则金额为 0。
-      await billingApi.requestRefund(id, {
-        key: crypto.randomUUID(),
-        amountFen: Math.round(Number(values.amount) * 100),
-        reason: values.reason,
-      })
+      await billingApi.requestRefund(id, { key, amountFen, reason })
     } catch (err) {
       toast((err as Error).message, true)
       return
+    } finally {
+      submit.disabled = false
     }
-    closeDialog()
-    await reload()
+    if (dialogState.key === dialogKey) closeDialog()
+    await reload().catch(() => {})
     toast(t('已保存'))
   }
 

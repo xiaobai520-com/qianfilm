@@ -8,12 +8,12 @@ import (
 	"image"
 	"image/color"
 	stddraw "image/draw"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"math/big"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -125,7 +125,10 @@ func (s *smsChallenges) image(id, kind string) ([]byte, bool) {
 // data URL in the JSON response. App image loaders handle short HTTPS URLs
 // more reliably than base64 data URLs.
 func (h *AuthHandler) SMSChallengeImage(c *gin.Context) {
-	data, ok := h.smsChallenges.image(c.Param("id"), c.Param("kind"))
+	// URL 带 .png 后缀：App 原生图片加载器对无扩展名地址不稳定，
+	// 这里只把后缀当展示用的提示，取图仍按 kind 处理。
+	kind := strings.TrimSuffix(c.Param("kind"), ".png")
+	data, ok := h.smsChallenges.image(c.Param("id"), kind)
 	if !ok {
 		apperr.Fail(c, apperr.NotFound("验证图片已过期，请换一张"))
 		return
@@ -148,26 +151,22 @@ func smsChallengeImageURL(c *gin.Context, id, kind string) string {
 	} else if c.Request.TLS == nil && (strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "[::1]")) {
 		scheme = "http"
 	}
-	return scheme + "://" + host + apipath.Join("/auth/sms-challenge/"+id+"/"+kind)
+	return scheme + "://" + host + apipath.Join("/auth/sms-challenge/"+id+"/"+kind+".png")
 }
 
-// WeChat versions use the same page-frame URL with a different version segment.
+// 微信手机版、PC 版和开发者工具的 page-frame 路径并不完全一致：
+// 有的没有 appID 段，有的不是 /page-frame.html。这里只校验 Origin/Referer
+// 确实是 servicewechat.com，不再强绑 appID 和具体页面路径。
 func weChatMiniProgramRequest(c *gin.Context) bool {
 	const weChatOrigin = "https://servicewechat.com"
 	if origin := c.GetHeader("Origin"); origin != "" && origin != weChatOrigin {
-		return false
-	}
-	appID := strings.TrimSpace(os.Getenv("WECHAT_MINI_APP_ID"))
-	if appID == "" {
 		return false
 	}
 	ref, err := url.Parse(c.Request.Referer())
 	if err != nil || ref.Scheme != "https" || ref.Host != "servicewechat.com" || ref.User != nil {
 		return false
 	}
-	frame, ok := strings.CutPrefix(ref.Path, "/"+appID+"/")
-	version, page, hasPage := strings.Cut(frame, "/")
-	return ok && hasPage && version != "" && version != "." && version != ".." && page == "page-frame.html"
+	return true
 }
 
 // Keep the older native SMS request shape. The frame referrer is not an attestation.
@@ -333,7 +332,9 @@ func smsPuzzlePNGs(left, top, seed int) ([]byte, []byte) {
 
 func smsPuzzleImages(left, top, seed int) (string, string) {
 	background, piece := smsPuzzlePNGs(left, top, seed)
-	return smsPuzzleDataURL(background), smsPuzzleDataURL(piece)
+	// 背景是照片，不需要透明：JPEG 的 base64 只有 PNG 的五分之一左右，
+	// 已安装的旧 App 对超长 data URL 不稳定，用小图能直接显示。
+	return smsPuzzleJPEGDataURL(background), smsPuzzleDataURL(piece)
 }
 
 // paintSMSFallback is only used if the embedded photo set cannot be decoded.
@@ -436,4 +437,18 @@ func smsPuzzlePNGBytes(img image.Image) []byte {
 
 func smsPuzzleDataURL(data []byte) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+}
+
+// smsPuzzleJPEGDataURL 把背景 PNG 转成 JPEG data URL。
+// 拼图块仍保留 PNG（需要透明），背景不需要 alpha。
+func smsPuzzleJPEGDataURL(data []byte) string {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return smsPuzzleDataURL(data)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 82}); err != nil {
+		return smsPuzzleDataURL(data)
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }

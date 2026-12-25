@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/storage"
@@ -92,6 +94,11 @@ func AnalyzeSubtitles(ctx context.Context, cfg *Config, ffmpegPath, mediaDir str
 		return nil, apperr.WithStatus(422, "人声识别失败，请核对模型安装和视频音轨；已有字幕保留")
 	}
 
+	// encoding/json would silently replace invalid UTF-8 inside text with �.
+	if !utf8.Valid(out) {
+		return nil, apperr.WithStatus(422, "字幕识别结果编码无效，已有字幕保留")
+	}
+
 	var result struct {
 		Language string `json:"language"`
 		Cues     []struct {
@@ -136,6 +143,33 @@ func AnalyzeSubtitles(ctx context.Context, cfg *Config, ffmpegPath, mediaDir str
 }
 
 var ErrNoSubtitleSpeech = apperr.WithStatus(422, "未识别到清晰人声，原字幕保留；可导入 SRT 或手动校时")
+
+// AnalyzeTimelineSubtitles reads the rendered mix in windows below the WAV size limit.
+func AnalyzeTimelineSubtitles(ctx context.Context, cfg *Config, ffmpegPath, mediaDir, video string, duration float64) ([]map[string]any, error) {
+	const window = 75.0
+	var cues []map[string]any
+	for start := 0.0; start < duration; start += window {
+		result, err := AnalyzeSubtitles(ctx, cfg, ffmpegPath, mediaDir, map[string]any{
+			"video": video, "sourceStart": start, "duration": math.Min(window, duration-start),
+		}, "auto")
+		if err == ErrNoSubtitleSpeech {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		part, _ := result["cues"].([]map[string]any)
+		for _, cue := range part {
+			cue["start"] = floatOf(cue["start"]) + start
+			cue["end"] = floatOf(cue["end"]) + start
+		}
+		cues = append(cues, part...)
+	}
+	if len(cues) == 0 {
+		return nil, ErrNoSubtitleSpeech
+	}
+	return cues, nil
+}
 
 // IsLocalMediaVideo 判断镜头 video 是不是「本项目自己的 mp4 素材」。
 //

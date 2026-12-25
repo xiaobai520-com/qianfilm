@@ -27,7 +27,6 @@ import {
   recognizeShotAssets,
   resolvedAssetIds,
   segmentGroups,
-  videoModelName,
 } from '@/utils/shot-core'
 import {
   continuityAudit,
@@ -36,7 +35,7 @@ import {
   continuityOf,
   inheritContinuity,
 } from '@/utils/continuity'
-import { availableVideoResolutions, defaultVideoResolution, videoPricingRequired } from '@/config/studio'
+import { availableVideoResolutions, defaultVideoResolution, modelLabel, videoPricingRequired } from '@/config/studio'
 import type { Asset, Episode, Project, Shot } from '@/types'
 
 /** 原 reference-selection-core.js REFERENCE_LIMIT */
@@ -193,6 +192,7 @@ function referencePanel(
                 'select',
                 {
                   'data-appearance-for': a.id,
+                  value: shape,
                   onChange: (e: Event) => {
                     const select = e.target as HTMLSelectElement
                     const asset = project.assets?.find((x) => x.id === a.id)
@@ -202,9 +202,7 @@ function referencePanel(
                     if (img && next.image) img.src = mediaUrl(next.image)
                   },
                 },
-                appearances(a).map((look2) =>
-                  h('option', { value: look2.id, selected: look2.id === shape }, look2.name),
-                ),
+              appearances(a).map((look2) => h('option', { value: look2.id }, look2.name)),
               ),
             ])
           : null,
@@ -384,7 +382,6 @@ export function openGenSettingsDialog(draft: GenSettingsDraft): Promise<GenDialo
   const initialMode = (g.mode as string) || 'auto'
   const segment = segmentGroups(episode).find(group => group.shots.some(item => item.id === shot.id))
   const hasStagingImage = (segment?.shots || [shot]).some((item) => {
-    if (item.stagingFusion?.url || item.stagingFusion?.cameraUrl) return true
     const cell = item.sceneCell
     return !!savedSceneCell(cell, project.assets.find(asset => asset.id === cell?.assetId))?.url
   })
@@ -469,7 +466,7 @@ export function openGenSettingsDialog(draft: GenSettingsDraft): Promise<GenDialo
                 },
               },
               models.map((m) => h('option', { value: m, selected: m === model },
-                !m ? t('未配置模型') : draft.videoModels.includes(m) ? videoModelName(m) : `${videoModelName(m)} · ${t('未开放')}`,
+                !m ? t('未配置模型') : draft.videoModels.includes(m) ? modelLabel('video', m) : `${modelLabel('video', m)} · ${t('未开放')}`,
               )),
             ),
           ]),

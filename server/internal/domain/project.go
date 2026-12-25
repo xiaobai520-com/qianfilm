@@ -6,29 +6,36 @@ import "time"
 // 结构变更不需要 DDL。迁移到 MySQL 后保留同样的 Data JSON 列，
 // 但另外抽出高频查询字段单独建列，避免每次列表都要反序列化全量 JSON。
 type Project struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Prompt         string `json:"prompt"`
-	InputMode      string `json:"inputMode"` // idea | novel | adapt | script
-	Style          string `json:"style"`
-	SceneGridCount int    `json:"sceneGridCount,omitempty"`
-	CreationMode   string `json:"creationMode"` // whole | episodic | canvas
-	TextModel      string `json:"textModel,omitempty"`
-	ImageModel     string `json:"imageModel,omitempty"`
-	Language       string `json:"language"`
-	Ratio          string `json:"ratio"`
-	Duration       int    `json:"duration"`
-	EpisodeCount   int    `json:"episodeCount"`
-	Outline        string `json:"outline"`
+	ID                      string `json:"id"`
+	Title                   string `json:"title"`
+	Prompt                  string `json:"prompt"`
+	InputMode               string `json:"inputMode"` // idea | novel | adapt | script
+	Style                   string `json:"style"`
+	SceneGridCount          int    `json:"sceneGridCount,omitempty"`
+	SceneImageTemplateID    string `json:"sceneImageTemplateId,omitempty"`
+	SceneImageTemplateName  string `json:"sceneImageTemplateName,omitempty"`
+	CharacterTemplateID     string `json:"characterTemplateId,omitempty"`
+	CharacterTemplateName   string `json:"characterTemplateName,omitempty"`
+	CharacterTemplatePrompt string `json:"characterTemplatePrompt,omitempty"`
+	CreationMode            string `json:"creationMode"` // whole | episodic | canvas
+	TextModel               string `json:"textModel,omitempty"`
+	ImageModel              string `json:"imageModel,omitempty"`
+	VideoModel              string `json:"videoModel,omitempty"`
+	Language                string `json:"language"`
+	Ratio                   string `json:"ratio"`
+	Duration                int    `json:"duration"`
+	EpisodeCount            int    `json:"episodeCount"`
+	Outline                 string `json:"outline"`
 	// OutlineAnalysis 提炼故事概要的结果（summary 任务写回）。
 	// 原项目 p.outlineAnalysis = {source, model, createdAt}，用于判断「剧本已修改，请重新提炼」。
 	OutlineAnalysis any `json:"outlineAnalysis,omitempty"`
 	// CoverImage 项目封面（原项目 p.coverImage）。没有时列表页退到首个有图的资产。
-	CoverImage       string    `json:"coverImage,omitempty"`
-	OutlineConfirmed bool      `json:"outlineConfirmed"`
-	Episodes         []Episode `json:"episodes"`
-	Canvas           *Canvas   `json:"canvas,omitempty"`
-	Assets           []Asset   `json:"assets"`
+	CoverImage       string                   `json:"coverImage,omitempty"`
+	OutlineConfirmed bool                     `json:"outlineConfirmed"`
+	Episodes         []Episode                `json:"episodes"`
+	Canvas           *Canvas                  `json:"canvas,omitempty"`
+	EpisodeMerges    map[string]*EpisodeMerge `json:"episodeMerges,omitempty"`
+	Assets           []Asset                  `json:"assets"`
 	// TextDrafts AI 创作建议（rewrite 任务产出，最多保留 5 份）。
 	TextDrafts []any `json:"textDrafts,omitempty"`
 	// OriginalScript 全项目原文快照（inputMode=script 时）。
@@ -40,10 +47,27 @@ type Project struct {
 }
 
 const DefaultSceneGridCount = 9
+const SingleSceneImage = 1
+
+const EpisodeMergeTimelineID = "episode-merge-timeline"
+const EpisodeMergeJob = "episode-merge"
+const EpisodeMergePrefix = "merge-"
+
+type EpisodeMerge struct {
+	ID             string  `json:"id"`
+	Revision       int64   `json:"revision"`
+	Board          Canvas  `json:"board"`
+	Export         *Export `json:"export,omitempty"`
+	ExportRevision int64   `json:"exportRevision,omitempty"`
+	ExportRatio    string  `json:"exportRatio,omitempty"`
+	Skipped        int     `json:"skipped"`
+}
 
 func ValidSceneGridCount(count int) bool {
-	return count == 6 || count == DefaultSceneGridCount || count == 12
+	return count == SingleSceneImage || count == 6 || count == DefaultSceneGridCount || count == 12
 }
+
+func IsOneClickCreationMode(mode string) bool { return mode == "whole" || mode == "episodic" }
 
 // Episode 分集。stage 0-4 对应大纲/剧本/资产/镜头/导出。
 type Episode struct {
@@ -61,14 +85,15 @@ type Episode struct {
 	Shots        []Shot    `json:"shots"`
 	// VideoSegments 分段起点划分：每个元素是一段里连续镜头的 id 列表。
 	// 缺它 segmentGroups() 就退化成「一镜一段」，分段标题和按钮全都对不上。
-	VideoSegments        []ShotIDs             `json:"videoSegments,omitempty"`
-	LastAssetReplacement *ShotAssetReplacement `json:"lastAssetReplacement,omitempty"`
-	ShotTiming           *ShotTiming           `json:"shotTiming,omitempty"`
-	Generation           map[string]any        `json:"generation,omitempty"`
-	Export               *Export               `json:"export"`
-	Dubbing              *Dubbing              `json:"dubbing,omitempty"`
-	SubtitleAnalysis     any                   `json:"subtitleAnalysis,omitempty"`
-	Summary              string                `json:"summary,omitempty"`
+	VideoSegments         []ShotIDs              `json:"videoSegments,omitempty"`
+	PreviousSegmentVideos []PreviousSegmentVideo `json:"previousSegmentVideos,omitempty"`
+	LastAssetReplacement  *ShotAssetReplacement  `json:"lastAssetReplacement,omitempty"`
+	ShotTiming            *ShotTiming            `json:"shotTiming,omitempty"`
+	Generation            map[string]any         `json:"generation,omitempty"`
+	Export                *Export                `json:"export"`
+	Dubbing               *Dubbing               `json:"dubbing,omitempty"`
+	SubtitleAnalysis      any                    `json:"subtitleAnalysis,omitempty"`
+	Summary               string                 `json:"summary,omitempty"`
 	// OriginalScript 原文快照（inputMode=script 时保存的原始剧本）。
 	OriginalScript any `json:"originalScript,omitempty"`
 	// NarrationVoice 旁白音色 {voiceId,speed}。
@@ -77,6 +102,12 @@ type Episode struct {
 	Delivery any `json:"delivery,omitempty"`
 	// RemovedAssetIds 本集曾移除的资产，供「恢复资产」使用。
 	RemovedAssetIDs []string `json:"removedAssetIds,omitempty"`
+}
+
+type PreviousSegmentVideo struct {
+	URL        string `json:"url"`
+	Segment    int    `json:"segment"`
+	ArchivedAt string `json:"archivedAt"`
 }
 
 // ShotAssetReplacement points to the two project revisions used for a targeted undo.
@@ -283,17 +314,20 @@ type Asset struct {
 	Personality []string `json:"personality,omitempty"`
 	// Traits 固定辨识特征（标志，如「微凸的小肚腩」「脚边塑料凉鞋」）。
 	// 出图时作为一致性锚点；有参考图的镜头里只保留非面部特征（见 prompt.go）。
-	Traits        []string   `json:"traits,omitempty"`
-	Image         string     `json:"image"`
-	ImageLayout   string     `json:"imageLayout"` // turnaround | portrait
-	Versions      []MediaRef `json:"versions"`
-	Audio         string     `json:"audio,omitempty"`
-	AudioName     string     `json:"audioName,omitempty"`
-	SpeechPreview any        `json:"speechPreview,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	Source        string     `json:"source"`
+	Traits           []string          `json:"traits,omitempty"`
+	Image            string            `json:"image"`
+	ImageAnnotations *ImageAnnotations `json:"imageAnnotations,omitempty"`
+	ImageLayout      string            `json:"imageLayout"` // turnaround | portrait
+	Versions         []MediaRef        `json:"versions"`
+	Audio            string            `json:"audio,omitempty"`
+	AudioName        string            `json:"audioName,omitempty"`
+	SpeechPreview    any               `json:"speechPreview,omitempty"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	Source           string            `json:"source"`
 	// SpeechVoice 角色音色 {voiceId,speed}，配音按它合成。
-	SpeechVoice any `json:"speechVoice,omitempty"`
+	SpeechVoice      any    `json:"speechVoice,omitempty"`
+	SeedAudioVoice   string `json:"seedAudioVoice,omitempty"`
+	SeedAudioPreview any    `json:"seedAudioPreview,omitempty"`
 	// Accent 角色口音（如「非洲口音浓重」「东北口音」）。填了它就以它为准，
 	// 否则从 Description 里识别。视频提示词会把它提升成独立的发音指令 ——
 	// 只写在 Description 里，模型基本当背景资料忽略，成片仍是标准普通话。
@@ -321,6 +355,23 @@ type Asset struct {
 	// Archived 对应原项目资产的软删除标记。镜头工作台的资产栏会过滤掉已归档的资产，
 	// 缺这个字段前端就永远拿不到 false，滤不掉旧形象。
 	Archived bool `json:"archived"`
+}
+
+type ImageAnnotationPosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type ImageAnnotation struct {
+	ImageAnnotationPosition
+	ID   string                   `json:"id"`
+	Name string                   `json:"name"`
+	Tail *ImageAnnotationPosition `json:"tail,omitempty"`
+}
+
+type ImageAnnotations struct {
+	Source string            `json:"source"`
+	Points []ImageAnnotation `json:"points"`
 }
 
 // AssetProfile 结构化角色资料。字段都是「可以直接写进提示词」的短标签，
@@ -365,6 +416,12 @@ type MediaRef struct {
 	CreatedAt time.Time `json:"createdAt,omitempty"`
 	Meta      any       `json:"meta,omitempty"`
 }
+
+// 画布草稿中提示词和文本正文的存储上限，按 Unicode 字符计算。
+const (
+	CanvasPromptMaxChars = 8000
+	CanvasTextMaxChars   = 20000
+)
 
 // Canvas 画布模式的节点图。
 //

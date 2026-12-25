@@ -88,9 +88,29 @@ func applyPatch(p *domain.Project, raw json.RawMessage) error {
 			}
 			var count int
 			if json.Unmarshal(body, &count) != nil || !domain.ValidSceneGridCount(count) {
-				return apperr.New("场景图片版式只能选择 6、9 或 12 宫格")
+				return apperr.New("场景生图规则只能选择默认图、6 宫格、9 宫格或 12 宫格")
 			}
 			p.SceneGridCount = count
+		case "characterTemplateId":
+			if p.Archived || p.CreationMode == "canvas" {
+				return apperr.Conflict("当前项目不可更改形象模板")
+			}
+			var id string
+			if json.Unmarshal(body, &id) != nil || len(id) > 36 {
+				return apperr.New("形象模板无效")
+			}
+			p.CharacterTemplateID = strings.TrimSpace(id)
+			p.CharacterTemplateName, p.CharacterTemplatePrompt = "", ""
+		case "sceneImageTemplateId":
+			if p.Archived || p.CreationMode == "canvas" {
+				return apperr.Conflict("当前项目不可更改场景生图规则")
+			}
+			var id string
+			if json.Unmarshal(body, &id) != nil || len(id) > 36 {
+				return apperr.New("场景生图规则无效")
+			}
+			p.SceneImageTemplateID = strings.TrimSpace(id)
+			p.SceneImageTemplateName = ""
 		case "language":
 			json.Unmarshal(body, &p.Language)
 		case "ratio":

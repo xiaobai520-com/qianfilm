@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -46,8 +47,8 @@ func RequestJSONWithHeader(ctx context.Context, httpc *http.Client, rawURL, key 
 	}
 	resp, err := jobtrace.Do(httpc, req, body, key)
 	if err != nil {
-		if ctx2.Err() != nil {
-			return nil, apperr.WithStatus(502, "模型请求超时，未自动重试。请核查服务商调用记录后再重试。")
+		if errors.Is(ctx2.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, WithGenerationFailure(apperr.WithStatus(502, "模型请求超时，未自动重试。请核查服务商调用记录后再重试。"), "generation_timeout")
 		}
 		return nil, apperr.WithStatus(502, "无法连接模型服务，未自动重试。请检查本机网络；生成请求可能已被接收，重试前请核查调用记录。")
 	}

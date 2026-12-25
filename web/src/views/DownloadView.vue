@@ -9,7 +9,7 @@
  * 数据来自后台「版本管理」里已发布的记录（GET /qianapi/app/latest）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { adminApi, PLATFORM_LABELS, formatBytes, type AppLatestResp, type AppVersion } from '@/api/admin'
+import { getLatestApp, PLATFORM_LABELS, formatBytes, type AppLatestResp, type AppVersion } from '@/api/appDownloads'
 import { t } from '@/i18n'
 
 const platforms = ref<string[]>(['android', 'ios', 'windows', 'macos', 'harmony'])
@@ -29,7 +29,7 @@ async function load(platform: string) {
   loading.value = true
   error.value = ''
   try {
-    const res = await adminApi.appLatest(platform)
+    const res = await getLatestApp(platform)
     data.value = res.data
     if (res.data.platforms?.length) platforms.value = res.data.platforms
   } catch (e: any) {

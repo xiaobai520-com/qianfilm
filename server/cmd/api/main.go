@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"qianfilm/internal/auth"
+	"qianfilm/internal/billing"
 	"qianfilm/internal/cache"
 	"qianfilm/internal/config"
 	"qianfilm/internal/db"
@@ -91,25 +91,31 @@ func main() {
 	if err := gdb.AutoMigrate(
 		&model.Project{}, &model.Revision{}, &model.Job{}, &model.JobTrace{},
 		&model.Library{}, &model.Folder{}, &model.AssetFolder{},
-		&model.User{}, &model.Session{},
+		&model.User{}, &model.Session{}, &model.WechatMiniIdentity{},
+		&model.WechatMediaReview{}, &model.WechatMediaVerdict{},
 		// 手机号验证码（手机号注册/登录/绑定）
 		&model.PhoneCode{},
 		&model.Ownership{}, &model.MediaOwnership{}, &model.WorkspacePreference{},
 		&model.WritingResource{}, &model.WritingHistory{},
 		&model.NovelCatalog{}, &model.NovelCatalogCategory{},
-		&model.GalleryWork{}, &model.GalleryComment{}, &model.GalleryLike{},
+		&model.GalleryWork{}, &model.GalleryComment{}, &model.GalleryLike{}, &model.CanvasMediaGrant{},
 		&model.Follow{},
 		&model.SystemAdmin{}, &model.SystemAdminAudit{}, &model.AccountGrant{}, &model.GuestAccount{},
 		// 客户端版本发布（后台「版本管理」+ 匿名下载）
 		&model.AppVersion{},
 		// 小程序首页轮播图（后台可编辑图片与角标/标题/副标题）
 		&model.MiniAppBanner{},
+		&model.CanvasTemplate{},
+		&model.CanvasSkill{},
 		// 站内法律文本：用户协议 / 隐私协议（后台可编辑，小程序公开读取）
 		&model.SiteDocument{},
 		// 回收站：重新识别替换掉的镜头/分段/视频/分镜图，60 天自动清除
 		&model.RecycleItem{},
 	); err != nil {
 		log.Fatalf("建表失败: %v", err)
+	}
+	if err := repo.WithdrawIncompleteCanvasPublications(gdb); err != nil {
+		log.Fatalf("更新旧画布公开状态失败: %v", err)
 	}
 	log.Println("数据表已就绪")
 
@@ -132,11 +138,11 @@ func main() {
 		}
 	}()
 
-	// 功能开关：读库里的开关到内存（读不到 = 全开，老库升级无感）。
+	// 功能开关：读库里的开关到内存，读不到则沿用默认值。
 	// 必须在注册路由之前完成，否则第一次 /config 会拿到默认值。
 	if sqlDB, e := gdb.DB(); e == nil {
 		if e := features.InitSchema(sqlDB); e != nil {
-			log.Printf("[features] 功能开关表初始化失败（全部按默认开启）: %v", e)
+			log.Printf("[features] 功能开关表初始化失败（沿用默认值）: %v", e)
 		} else if snap, rev := features.Load(sqlDB); true {
 			log.Printf("[features] 功能开关已载入（rev=%d, 选题书目=%v）", rev, snap.NovelCatalog)
 		}
@@ -232,22 +238,31 @@ func main() {
 	}
 	// 模型 / 密钥优先取数据库（后台「模型与密钥」可改，改完即时生效）。
 	// .env 只作为兜底默认值：DB 里留空的字段才回落 .env。
-	if sqlDB, e := gdb.DB(); e == nil {
-		if e := provider.InitSettingsSchema(sqlDB); e != nil {
-			log.Printf("[provider] 模型配置表初始化失败（继续用 .env）: %v", e)
-		} else {
-			// 首次启动把 .env 的现状落库，之后后台就有东西可编辑。
-			if e := provider.SeedSettings(sqlDB, provCfg); e != nil {
-				log.Printf("[provider] 模型配置初始化失败（继续用 .env）: %v", e)
-			} else if data, _ := provider.LoadSettings(sqlDB); len(data) > 0 {
-				provider.ApplySettings(provCfg, data)
-				// 对比 .env 与数据库，启动日志显式警告配置覆盖，便于定位生效来源。
-				envOnly, _ := provider.LoadConfig()
-				provider.WarnSettingsMismatch(sqlDB, envOnly)
-			}
-		}
+	providerDB, err := gdb.DB()
+	if err != nil {
+		log.Fatalf("[provider] 无法连接模型配置数据库: %v", err)
 	}
+	if err := provider.InitSettingsSchema(providerDB); err != nil {
+		log.Fatalf("[provider] 模型配置表初始化失败: %v", err)
+	}
+	if err := features.SeedQuotas(providerDB, features.Quotas{
+		UserStorageMB: provCfg.UserStorageMB, UserProjectLimit: provCfg.UserProjectLimit,
+		UserDailyAILimit: provCfg.UserDailyAILimit, TotalDailyAILimit: provCfg.TotalDailyAILimit,
+		AIUsageLimitsEnabled: provCfg.AIUsageLimitsEnabled,
+	}); err != nil {
+		log.Fatalf("[features] 全局额度初始化失败: %v", err)
+	}
+	if err := provider.SeedSettings(providerDB, provCfg); err != nil {
+		log.Fatalf("[provider] 模型配置初始化失败: %v", err)
+	}
+	providerData, providerRev, err := provider.LoadSettings(context.Background(), providerDB)
+	if err != nil {
+		log.Fatalf("[provider] 无法读取已保存的模型配置，未使用 .env 默认值替代: %v", err)
+	}
+	provider.WarnSettingsMismatch(providerData, providerRev, provCfg)
+	provider.ApplySettings(provCfg, providerData)
 	provRT := provider.NewRuntime(provCfg)
+	provRT.SetSaved(provCfg, providerRev)
 	provCfg = provRT.Get()
 	// 生成模式只由 GENERATION_MODE 是否等于 live 决定，缺配置时静默降级成 demo，
 	// 现象是「生成出来的全是本地演示数据」。启动日志必须把它显式打出来。
@@ -265,6 +280,7 @@ func main() {
 	jobStore := worker.NewStore(gdb)
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	defer workerStop()
+	go provRT.FollowSettings(workerCtx, providerDB)
 	if redisClient != nil {
 		jobStore.SetQueue(queue.New(redisClient))
 	}
@@ -282,6 +298,10 @@ func main() {
 		RT: provRT, Client: provider.HTTPClient,
 		MediaDir: cfg.MediaDir, FFmpeg: cfg.FFmpegPath, FFprobe: cfg.FFprobePath,
 		AnalyzeDirectorImage: handler.AnalyzeDirectorImage,
+		BeforeImageSubmit:    jobStore.BeginImageSubmission,
+		SceneImageRule: func(ctx context.Context, id string) (model.CanvasTemplate, error) {
+			return repo.RequireSceneImageRule(gdb.WithContext(ctx), id)
+		},
 	}
 	// 服务商任务号落库：视频提交成功后立刻写进 job.input.remoteTask。
 	// 没有这一步，「请重试查询原任务」会退化成重新提交、再扣一次积分（r54）。
@@ -374,6 +394,7 @@ func main() {
 	go w.Run(workerCtx)
 	billingH.StartBonnieWallet(workerCtx, jobStore)
 	if bonnieDramaH != nil {
+		bonnieDramaH.SetJobs(jobsH)
 		bonnieDramaH.Start(workerCtx)
 	}
 	if billingH.Enabled() {
@@ -382,61 +403,57 @@ func main() {
 		log.Println("[billing] 收款/计费未启用，任务不扣积分（管理员或 demo 模式属正常）")
 	}
 
-	// 跨域：本地开发放行 vite；线上放行小程序/H5 的独立前端域名。
+	// 跨域：直接放开所有 Origin。
 	//
-	// 小程序走 wx.request，不受浏览器同源策略约束，但开发者工具的「不校验合法域名」
-	// 关闭后仍会发真实 Origin；H5 版（uni-app 的 h5 产物）和独立官网域名则是标准
-	// 跨域请求，必须显式放行，否则预检 OPTIONS 直接 403。
-	// 用 ALLOWED_ORIGINS 逗号分隔配置；留空时线上不放开任何额外来源（保持原状）。
+	// App 原生端、H5、小程序开发者工具、file:// 页面、浏览器扩展、用户自定义域名
+	// 的 Origin 无法穷举；继续维护白名单只会让客户端随机收到 403，前端再把它显示成
+	// 「跨域/网络异常」，非常难排查。这里用 AllowOriginFunc 全放行，gin-contrib/cors
+	// 会把请求自带的 Origin 原样回显到 Access-Control-Allow-Origin。
 	//
-	// 注意：这里只负责算出名单并交给 router.New，**不要**再 engine.Use(cors...)。
+	// 注意：这里只负责把函数交给 router.New，**不要**再 engine.Use(cors...)。
 	// gin 的路由在注册时就固化了当时的中间件链，main.go 拿到 engine 时路由已全部
 	// 注册完，此时再 Use 等于什么都没加（历史 bug：CORS 一直是失效的）。
-	origins := []string{}
-	// 本地开发不能写死端口：创作端是 5199、运营后台是 3006，以前只放了 5173，
-	// 结果浏览器发写请求带着 Origin: http://127.0.0.1:3006 直接被 cors 中间件
-	// 以 403（空 body）挡掉，前端拿不到 error 字段，显示成「网络异常，请检查连接」。
-	// 所以 local 环境改成按「主机」放行，端口随便换。
-	var allowOriginFn func(string) bool
-	if cfg.Env == "local" {
-		allowOriginFn = func(origin string) bool {
-			u, err := url.Parse(origin)
-			if err != nil {
-				return false
-			}
-			if u.Scheme != "http" {
-				return false
-			}
-			h := u.Hostname()
-			return h == "localhost" || h == "127.0.0.1" || h == "::1"
-		}
-	}
-	origins = append(origins, splitEnvList(os.Getenv("ALLOWED_ORIGINS"))...)
+	//
+	// 仍然保留 AllowCredentials=true：网页端/运营后台用 HttpOnly Cookie 会话；
+	// 写请求还有 X-CSRF-Token 校验。Bearer 客户端（App/小程序）不受影响。
+	allowOriginFn := func(origin string) bool { return true }
 
+	miniAppID, miniAppSecret := billing.WechatMiniCredentials(os.Getenv)
+	miniContentSafety := handler.NewMiniContentSafety(gdb, handler.MiniContentOptions{
+		AppID: miniAppID, Secret: miniAppSecret, PushToken: os.Getenv("WECHAT_XPAY_PUSH_TOKEN"),
+		PublicOrigin: cfg.PublicOrigin, SettingsSecret: cfg.JWTSecret,
+		// Existing v288 deployments can still receive encrypted pushes while moving their key to admin.
+		LegacyEncodingAESKey: os.Getenv("WECHAT_MINI_CONTENT_SECURITY_AES_KEY"),
+		DataDir:              cfg.DataDir, MediaDir: cfg.MediaDir, FFmpeg: cfg.FFmpegPath,
+	})
+	go miniContentSafety.Cleanup(workerCtx)
 	engine := router.New(router.Deps{
-		Auth:     authSvc,
-		Bonnie:   bonnieClient,
-		Projects: projects,
-		Secure:   strings.HasPrefix(cfg.PublicOrigin, "https://"),
-		Jobs:     jobsH,
+		MiniAppID: miniAppID, MiniAppSecret: miniAppSecret,
+		MiniContentSafety: miniContentSafety,
+		Auth:              authSvc,
+		Bonnie:            bonnieClient,
+		Projects:          projects,
+		Secure:            strings.HasPrefix(cfg.PublicOrigin, "https://"),
+		Jobs:              jobsH,
 		// /media/* 静态素材（镜头图、片段、成片、SRT）。
 		// 这里以前漏传，router 里 `if d.Media != nil` 直接跳过注册：
 		// 未配 OSS_PUBLIC_BASE 时前端拿到的成片地址就是 /media/xxx.mp4，
 		// 请求落到 Web 服务器的 SPA 兜底 → 预览空白、下载存成 .htm。
-		Media:          &handler.MediaHandler{MediaDir: cfg.MediaDir, DB: gdb},
-		Canvas:         canvasH,
-		Billing:        billingH,
-		BonnieDrama:    bonnieDramaH,
-		RT:             provRT,
-		DB:             gdb,
-		DataDir:        cfg.DataDir,
-		MediaDir:       cfg.MediaDir,
-		FFmpeg:         cfg.FFmpegPath,
-		FFprobe:        cfg.FFprobePath,
-		Drama:          dramaClient,
-		SMS:            smsClient,
-		AllowedOrigins: origins,
-		// local 环境按主机放行任意端口，见上面说明
+		Media:       &handler.MediaHandler{MediaDir: cfg.MediaDir, DB: gdb},
+		Canvas:      canvasH,
+		Billing:     billingH,
+		BonnieDrama: bonnieDramaH,
+		RT:          provRT,
+		DB:          gdb,
+		DataDir:     cfg.DataDir,
+		MediaDir:    cfg.MediaDir,
+		FFmpeg:      cfg.FFmpegPath,
+		FFprobe:     cfg.FFprobePath,
+		Drama:       dramaClient,
+		SMS:         smsClient,
+		// AllowOriginFunc 已全放行，AllowedOrigins 故意留空：
+		// 避免 ALLOWED_ORIGINS 里出现 "*" 时与 AllowCredentials 冲突。
+		AllowedOrigins:  nil,
 		AllowOriginFunc: allowOriginFn,
 	})
 

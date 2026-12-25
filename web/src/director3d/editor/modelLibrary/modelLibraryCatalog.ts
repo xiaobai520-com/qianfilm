@@ -1,3 +1,5 @@
+import kenneyPrevizCatalog from './kenneyPrevizCatalog.json'
+
 export type ModelLibraryCategoryId = "convenience" | "home" | "outdoor" | "tools" | "my-models";
 
 export type ModelLibraryCategory = {
@@ -295,6 +297,28 @@ function createModelThumbnailName(fileName: string) {
   return MODEL_LIBRARY_THUMB_NAME_MAP[fileName] ?? createModelName(fileName);
 }
 
+const toolProps = new Set(['barrel', 'chest', 'bucket', 'axe', 'shovel', 'hammer', 'pickaxe', 'workbench', 'signpost']);
+const outdoorProps = new Set(['traffic-cone', 'tent-closed', 'tent-open', 'campfire-stones', 'campfire-logs', 'paddle']);
+
+const kenneyLibraryItems: ModelLibraryItem[] = kenneyPrevizCatalog.map((entry) => {
+  let categoryId: ModelLibraryCategoryId = 'outdoor';
+  if (entry.group === 'furniture') {
+    categoryId = 'home';
+  } else if (entry.group === 'prop') {
+    const prop = entry.id.slice('prop-'.length);
+    categoryId = toolProps.has(prop) ? 'tools' : outdoorProps.has(prop) ? 'outdoor' : 'convenience';
+  }
+  const base = `/director-models/kenney/v1/${entry.path}`;
+  return {
+    id: `kenney-previz-${entry.id}`,
+    categoryId,
+    name: entry.name,
+    fileName: `${entry.id}.glb`,
+    url: `${base}.glb`,
+    thumbUrl: `${base}.webp`,
+  };
+});
+
 export function getModelLibraryItems() {
   const categoriesByDirectory = new Map(
     MODEL_LIBRARY_CATEGORIES.map((category) => [category.directoryName, category])
@@ -315,7 +339,7 @@ export function getModelLibraryItems() {
     ["tools", createThumbnailsByName(toolsThumbnailModules)],
   ]);
 
-  return Object.entries(modelLibraryModules)
+  const importedLibraryItems = Object.entries(modelLibraryModules)
     .map(([path, url]) => {
       const [, directoryName, fileName] = path.match(/模型库\/([^/]+)\/([^/]+)$/) ?? [];
       const category = categoriesByDirectory.get(directoryName);
@@ -335,7 +359,8 @@ export function getModelLibraryItems() {
         ...(thumbUrl ? { thumbUrl } : {}),
       } satisfies ModelLibraryItem;
     })
-    .filter((item): item is ModelLibraryItem => item !== null)
+    .filter((item): item is ModelLibraryItem => item !== null);
+  return [...importedLibraryItems, ...kenneyLibraryItems]
     .sort((a, b) => {
       const categoryIndexA = MODEL_LIBRARY_CATEGORIES.findIndex((category) => category.id === a.categoryId);
       const categoryIndexB = MODEL_LIBRARY_CATEGORIES.findIndex((category) => category.id === b.categoryId);

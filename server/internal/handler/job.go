@@ -61,23 +61,25 @@ var allowedKinds = map[string]bool{
 	"rewrite": true, "summary": true, "shot-links": true, "next-episode": true,
 	"image": true, "shot-image": true, "speech": true, "video": true,
 	"render": true, "batch": true, "subtitle-align": true,
+	model.JobSegmentEnhance: true,
+	domain.EpisodeMergeJob:  true,
 	// 2 代画布的节点运行：按拓扑顺序逐个跑节点，结果写回节点自身 data。
 	// 单独立一个 kind 而不是复用 batch —— 语义差得远：
 	// batch 是「同一批素材各出一份」，画布是「上游出图后下游拿它当输入」，必须严格串行。
 	"canvas-node":               true,
 	provider.CanvasStructureJob: true, provider.CanvasPromptOptimizeJob: true,
-	provider.DirectorImageJob: true,
-	provider.VoiceDesignJob:   true,
+	provider.CanvasSubtitleTranslateJob: true,
+	provider.DirectorImageJob:           true,
+	provider.VoiceDesignJob:             true,
 }
 
-// JobBilling 入队/重试时的计费钩子，由 BillingHandler 实现。
+// JobBilling 入队时的计费钩子，由 BillingHandler 实现。
 //
 // 抽成接口而不是直接依赖 *BillingHandler：job 包不需要知道账务细节，
 // 也避免 handler 内部互相 import 循环。
 type JobBilling interface {
 	CreateBilledJob(store *worker.Store, user *model.User, job *model.Job, project *domain.Project, input map[string]any) error
 	QuoteForRequest(ctx context.Context, user *model.User, project *domain.Project, input map[string]any) (map[string]any, error)
-	CheckBonnieRetry(jobID string) error
 	// ApplyJobModels 按套餐权限校验模型并写进 input（视频不在授权内直接拒绝）。
 	ApplyJobModels(user *model.User, project map[string]any, kind string, input map[string]any) error
 }
@@ -138,19 +140,19 @@ func (h *JobHandler) Enqueue(c *gin.Context) {
 	}
 	input["kind"] = kind
 	clearJobProgress(input)
-	h.submitProjectJob(c, userID, project, kind, input, body.IdempotencyKey, body.QuoteHash, "")
+	h.submitProjectJob(c, userID, project, kind, input, body.IdempotencyKey, body.QuoteHash)
 }
 
 // Execution progress and provider receipts are written by the worker. Exclude them
 // from new submissions and quotes, including fields that batch execution expands.
 func clearJobProgress(input map[string]any) {
-	for _, key := range []string{"index", "results", "resultText", "outlinePlan", "outlineUsage", "storyboardUsage", "textFailure", "remoteTask", "canvasRun", "retryOf", "quoteHash", "libraryId"} {
+	for _, key := range []string{"index", "results", "resultText", "audioResult", "outlinePlan", "outlineUsage", "storyboardUsage", "textFailure", "remoteTask", "imageSubmitted", "canvasRun", "quoteHash", "libraryId", "mcpWorkspaceQuote", "mcpWorkspaceTarget", "mcpAudioQuote", "mcpAudioTarget", provider.RoleVoiceBindingKey} {
 		delete(input, key)
 	}
 	if targets, ok := input["targets"].([]any); ok {
 		for _, raw := range targets {
 			target, _ := raw.(map[string]any)
-			for _, key := range []string{"done", "status", "error", "index", "results", "remoteTask", "targets", "library", "libraryId", "models", "outlinePlan", "canvasRun", "canvasNodeId", "nodeId", "sceneViewCount", "imageReferenceMode"} {
+			for _, key := range []string{"done", "status", "error", "index", "results", "remoteTask", "imageSubmitted", "targets", "library", "libraryId", "models", "outlinePlan", "canvasRun", "canvasNodeId", "nodeId", "sceneViewCount", "imageReferenceMode"} {
 				delete(target, key)
 			}
 		}
@@ -163,11 +165,25 @@ func clearJobProgress(input map[string]any) {
 // 抽出来的原因：除了 POST /projects/:id/jobs，**资产中心点开「项目里的」角色**
 // 也要走同一套流程（见 enqueueProjectAssetJob）。此前那条入口只查 library 表，
 // 项目资产一律 404「资产不存在」，用户看到的却是「换个音色重新配音，一直生成不了」。
-func (h *JobHandler) submitProjectJob(c *gin.Context, userID string, project *domain.Project, kind string, input map[string]any, clientKey, quoteHash, retryOf string) {
+func (h *JobHandler) submitProjectJob(c *gin.Context, userID string, project *domain.Project, kind string, input map[string]any, clientKey, quoteHash string) {
 	projectID := project.ID
+	if kind == domain.EpisodeMergeJob {
+		input = map[string]any{"mergeId": input["mergeId"], "mergeRevision": input["mergeRevision"], "recognizeTimelineSubtitles": input["recognizeTimelineSubtitles"] == true}
+	}
+	if kind == model.JobSegmentEnhance {
+		if h.billing == nil {
+			apperr.Fail(c, apperr.WithStatus(http.StatusServiceUnavailable, "高清化计费服务暂不可用"))
+			return
+		}
+		input = map[string]any{"revision": input["revision"], "episodeId": input["episodeId"], "segmentId": input["segmentId"], "resolution": input["resolution"]}
+	}
 	delete(input, "library")
 	delete(input, "libraryId")
 	canvasResult := provider.IsCanvasResultJob(kind)
+	if err := pinCanvasSkill(c.Request.Context(), h.db, userID, kind, input); err != nil {
+		apperr.Fail(c, err)
+		return
+	}
 	// kind 必须落到 input 里：计费和 worker 都从
 	// input["kind"] 读任务类型，缺了就会被计价层判成「任务类型无效」，
 	// 表现是任务压根建不出来、也没有任何任务记录。
@@ -187,13 +203,16 @@ func (h *JobHandler) submitProjectJob(c *gin.Context, userID string, project *do
 	if canvasResult {
 		// 结果只写入任务。丢弃客户端提供的执行状态、模型覆盖和结算字段。
 		if kind == provider.DirectorImageJob {
+			enhanced, _ := input["enhanced"].(bool)
 			input = map[string]any{"kind": kind, "image": directorImageKey(strOf(input["image"])),
-				"targetKind": strOf(input["targetKind"]), "targetName": strOf(input["targetName"])}
+				"targetKind": strOf(input["targetKind"]), "targetName": strOf(input["targetName"]),
+				"enhanced": enhanced}
 		} else {
-			input = map[string]any{"kind": kind, "messages": input["messages"]}
-		}
-		if retryOf != "" {
-			input["retryOf"] = retryOf
+			clean := map[string]any{"kind": kind, "messages": input["messages"]}
+			if kind == provider.CanvasStructureJob {
+				clean["model"] = input["model"]
+			}
+			input = clean
 		}
 		if h.billing == nil {
 			apperr.Fail(c, apperr.WithStatus(503, "积分计费服务暂不可用"))
@@ -251,15 +270,21 @@ func (h *JobHandler) submitProjectJob(c *gin.Context, userID string, project *do
 		delete(input, "nodeId")
 	}
 
+	if err := guardProjectSceneImages(h.db, project, kind, input); err != nil {
+		apperr.Fail(c, err)
+		return
+	}
 	// 冻结本次生成使用的模型，再用同一配置校验服务是否就绪。
 	cfg := *h.cfg()
-	if h.billing != nil {
+	if h.billing != nil && kind != model.JobSegmentEnhance {
 		if err := h.billing.ApplyJobModels(middleware.CurrentUser(c), projectToMap(project), kind, input); err != nil {
 			apperr.Fail(c, err)
 			return
 		}
 		models, _ := input["models"].(map[string]any)
 		cfg.ApplyJobModels(models)
+	} else if kind == "canvas-node" {
+		selectCanvasImageModels(input, &cfg)
 	}
 	if err := validateJob(project, &cfg, kind, input); err != nil {
 		apperr.Fail(c, err)
@@ -365,25 +390,57 @@ func (h *JobHandler) submitProjectJob(c *gin.Context, userID string, project *do
 }
 
 func (h *JobHandler) acceptJob(c *gin.Context, job *model.Job, project *domain.Project, input map[string]any) {
-	if job.Kind == provider.VoiceDesignJob && h.billing == nil {
-		apperr.Fail(c, apperr.WithStatus(503, "音色生成的积分计费暂不可用"))
-		return
-	}
-	if err := h.takeGeneration(c.Request.Context(), job.OwnerID); err != nil {
-		if h.respondExistingJob(c, job.OwnerID, job.ProjectID, job.Kind, job.IdempotencyKey) {
+	if job.Kind == provider.VoiceDesignJob {
+		if h.billing == nil {
+			apperr.Fail(c, apperr.WithStatus(503, "音色生成的积分计费暂不可用"))
 			return
 		}
-		apperr.Fail(c, err)
-		return
+		cfg := *h.cfg()
+		models, _ := input["models"].(map[string]any)
+		cfg.ApplyJobModels(models)
+		asset, err := provider.VoiceDesignCharacter(projectToMap(project), strOf(input["assetId"]))
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		voice := provider.BoundRoleVoice(asset, cfg.SpeechModel)
+		input[provider.RoleVoiceBindingKey] = voice.Signature()
+		if voice.ID != "" {
+			delete(input, "voiceDirection")
+			delete(input, "seedAudioPrompt")
+			delete(input, "seedAudioRefs")
+		}
+		raw, err := json.Marshal(input)
+		if err != nil {
+			apperr.Fail(c, apperr.New("音色生成参数无效"))
+			return
+		}
+		job.Input = string(raw)
 	}
-	var err error
-	if h.billing != nil {
-		err = h.billing.CreateBilledJob(h.store, middleware.CurrentUser(c), job, project, input)
-	} else {
-		err = h.store.CreateWithCharge(job, func(tx *sql.Tx) error {
-			return lockJobTarget(tx, job, input["library"] == true)
-		})
+	if job.Kind == provider.VoiceDesignJob && input["seedAudioRefs"] != nil {
+		_, refs, err := provider.SeedAudioJobInputs(input)
+		if err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+		for _, group := range [][]string{refs.Audio, refs.Images, refs.Videos} {
+			for _, ref := range group {
+				key := repo.MediaKey(ref)
+				if key == "" {
+					continue
+				}
+				allowed, err := (&MediaHandler{DB: h.db}).canRead(c, key)
+				if err == nil && !allowed {
+					err = apperr.NotFound("参考素材不存在或不属于当前账号")
+				}
+				if err != nil {
+					apperr.Fail(c, err)
+					return
+				}
+			}
+		}
 	}
+	err := h.commitProjectJob(c.Request.Context(), middleware.CurrentUser(c), job, project, input)
 	if err != nil {
 		if !h.respondExistingJob(c, job.OwnerID, job.ProjectID, job.Kind, job.IdempotencyKey) {
 			apperr.Fail(c, err)
@@ -391,6 +448,16 @@ func (h *JobHandler) acceptJob(c *gin.Context, job *model.Job, project *domain.P
 		return
 	}
 	c.JSON(http.StatusAccepted, worker.Public(job))
+}
+
+func (h *JobHandler) commitProjectJob(ctx context.Context, user *model.User, job *model.Job, project *domain.Project, input map[string]any) error {
+	if err := h.takeGeneration(ctx, job.OwnerID); err != nil {
+		return err
+	}
+	if h.billing != nil {
+		return h.billing.CreateBilledJob(h.store, user, job, project, input)
+	}
+	return h.store.CreateWithCharge(job, func(tx *sql.Tx) error { return lockJobTarget(tx, job, input["library"] == true) })
 }
 
 func (h *JobHandler) takeGeneration(ctx context.Context, ownerID string) error {
@@ -482,7 +549,7 @@ func (h *JobHandler) LibraryEnqueue(c *gin.Context) {
 	}
 	if !library {
 		input["assetId"], input["revision"] = assetID, float64(p.Revision)
-		h.submitProjectJob(c, userID, p, kind, input, body.IdempotencyKey, body.QuoteHash, "")
+		h.submitProjectJob(c, userID, p, kind, input, body.IdempotencyKey, body.QuoteHash)
 		return
 	}
 	h.submitLibraryJob(c, p, kind, input, body.IdempotencyKey, body.QuoteHash)
@@ -792,6 +859,12 @@ func (h *JobHandler) Cancel(c *gin.Context) {
 		apperr.Fail(c, apperr.Conflict("请在画布对话中停止此次生成"))
 		return
 	}
+	// 上游已经接单后，本地取消只能停轮询，停不掉服务商任务；直接拒绝，
+	// 避免用户以为取消成功但服务商仍在扣费/出片。
+	if worker.RemoteSubmitted(job.Input) {
+		apperr.Fail(c, apperr.Conflict("任务已提交到上游服务商，无法取消；请等待它完成"))
+		return
+	}
 	if err := h.workers.Cancel(c.Param("id")); err != nil {
 		apperr.Fail(c, err)
 		return
@@ -802,111 +875,6 @@ func (h *JobHandler) Cancel(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, worker.Public(updated))
-}
-
-// Retry POST /api/jobs/:id/retry —— 失败任务重试（原 retryOf 语义）。
-// 对齐原版：重试时把 input.revision 重置为项目当前版本（项目在任务失败
-// 期间可能被编辑过，保留旧 revision 会让重试立刻被乐观锁打死）。
-func (h *JobHandler) Retry(c *gin.Context) {
-	job, project, input, err := h.retryJob(c.Param("id"), middleware.UserID(c))
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	var body struct {
-		QuoteHash string `json:"quoteHash"`
-	}
-	if c.Request.ContentLength > 0 && c.ShouldBindJSON(&body) != nil {
-		apperr.Fail(c, apperr.New("请求格式不正确"))
-		return
-	}
-	if body.QuoteHash == "" {
-		// Older clients can retry only when the originally confirmed quote still matches.
-		var original map[string]any
-		_ = json.Unmarshal([]byte(job.Input), &original)
-		body.QuoteHash = strOf(original["quoteHash"])
-	}
-	key := "retry:" + job.ID
-	if input["library"] == true {
-		h.submitLibraryJob(c, project, job.Kind, input, key, body.QuoteHash)
-		return
-	}
-	h.submitProjectJob(c, job.OwnerID, project, job.Kind, input, key, body.QuoteHash, job.ID)
-}
-
-func (h *JobHandler) RetryQuote(c *gin.Context) {
-	_, project, input, err := h.retryJob(c.Param("id"), middleware.UserID(c))
-	if err != nil {
-		apperr.Fail(c, err)
-		return
-	}
-	h.writeJobQuote(c, project, input)
-}
-
-func (h *JobHandler) retryJob(id, userID string) (*model.Job, *domain.Project, map[string]any, error) {
-	job, err := h.store.GetOwned(id, userID)
-	if err != nil {
-		return nil, nil, nil, apperr.NotFound("任务不存在")
-	}
-	if job.Status != "failed" && job.Status != "cancelled" {
-		return nil, nil, nil, apperr.Conflict("仅失败或已取消的任务可以重试")
-	}
-	if h.billing != nil {
-		if err := h.billing.CheckBonnieRetry(job.ID); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	input, err := parseJobInput(json.RawMessage(job.Input))
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	var project *domain.Project
-	if input["library"] == true {
-		var library bool
-		project, library, err = h.jobAssetProject(userID, job.ProjectID)
-		if err == nil && !library {
-			err = apperr.NotFound("原素材库资产已不存在")
-		}
-	} else {
-		project, err = h.projects.GetOwned(job.ProjectID, userID)
-	}
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if job.Kind == "batch" || job.Kind == "canvas-node" {
-		targets, _ := input["targets"].([]any)
-		remaining := make([]any, 0, len(targets))
-		var remainingNodeIDs []any
-		for _, raw := range targets {
-			target, _ := raw.(map[string]any)
-			if target["done"] != true && target[canvas.TargetStatus] != "completed" {
-				remaining = append(remaining, raw)
-				if job.Kind == "canvas-node" {
-					nodeID := strOf(target[canvas.TargetNodeID])
-					if nodeID == "" {
-						return nil, nil, nil, apperr.Conflict("原任务缺少画布节点编号，请从画布重新运行")
-					}
-					remainingNodeIDs = append(remainingNodeIDs, nodeID)
-				}
-			}
-		}
-		if len(remaining) == 0 {
-			return nil, nil, nil, apperr.Conflict("此任务没有需要重试的项目")
-		}
-		input["targets"] = remaining
-		if job.Kind == "canvas-node" {
-			delete(input, "targets")
-			delete(input, "canvasNodeId")
-			input["canvasNodeIds"] = remainingNodeIDs
-			input["includeUpstream"] = false
-		}
-	}
-	clearJobProgress(input)
-	delete(input, "models")
-	input["revision"] = float64(project.Revision)
-	input["kind"] = job.Kind
-	input["retryOf"] = job.ID
-	return job, project, input, nil
 }
 
 // noopCanceler 兜底（未装配 worker 时返回 409）。
@@ -939,6 +907,13 @@ func resolveSpeechVoiceInput(p *domain.Project, input map[string]any) error {
 	if preview, _ := input["preview"].(bool); preview {
 		if asset.Kind != "character" || asset.Archived {
 			return apperr.New("请先保存角色音色")
+		}
+		models, _ := input["models"].(map[string]any)
+		requested, _ := input["requestedModels"].(map[string]any)
+		if provider.IsSeedAudioModel(orDefault(strOf(models["speech"]), strOf(requested["speech"]))) {
+			input["voiceId"] = asset.SeedAudioVoice
+			input["speed"], input["pitch"] = 1.0, 0.0
+			return nil
 		}
 		voice, err := dubVoiceSettings(asset.SpeechVoice)
 		if err != nil {

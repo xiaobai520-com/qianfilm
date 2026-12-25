@@ -23,7 +23,18 @@ interface Snapshot {
   nodes: Record<string, unknown>[]
   edges: Record<string, unknown>[]
   key: string
+  inputReferenceChange?: InputReferenceChange
 }
+
+interface InputReferenceChange {
+  nodeId: string
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+}
+
+const INPUT_REFERENCE_FIELDS = [
+  'prompt', 'firstFrame', 'lastFrame', 'referenceImages', 'referenceVideos', 'referenceAudios',
+]
 
 /** 运行时字段：它们由 vue-flow 自己维护，不能进快照，也不能被覆盖。 */
 const NODE_RUNTIME = new Set([
@@ -87,10 +98,11 @@ export function useCanvasHistory(flow: VueFlowStore, binding: () => string) {
     return { nodes, edges, key }
   }
 
-  function commit() {
+  function commit(inputReferenceChange?: InputReferenceChange) {
     if (!binding() || applying.value || grouping.value) return
     const snapshot = capture()
     if (snapshot.key === snapshots.value[cursor.value]?.key) return
+    snapshot.inputReferenceChange = inputReferenceChange
     // 保留 101 条（含当前状态）。再多也没人按得回来，只白占内存。
     snapshots.value = [...snapshots.value.slice(0, cursor.value + 1), snapshot].slice(-101)
     cursor.value = snapshots.value.length - 1
@@ -110,6 +122,34 @@ export function useCanvasHistory(flow: VueFlowStore, binding: () => string) {
     }, 0)
   }
 
+  function inputReferenceSettings(nodeId: string): Record<string, unknown> {
+    const data = flow.findNode(nodeId)?.data
+    return JSON.parse(JSON.stringify(Object.fromEntries(INPUT_REFERENCE_FIELDS.map((key) => [key, data?.[key]]))))
+  }
+
+  /** 断线时只记录受影响的输入，和连线一起撤销，不覆盖产物。 */
+  function changeInputReferences(nodeId: string, update: () => void): boolean {
+    if (!binding() || applying.value || grouping.value) return false
+    commit()
+    const before = inputReferenceSettings(nodeId)
+    update()
+    commit({ nodeId, before, after: inputReferenceSettings(nodeId) })
+    return true
+  }
+
+  function restoreInputReferences(change: InputReferenceChange, undo: boolean) {
+    const data = flow.findNode(change.nodeId)?.data
+    if (!data) return
+    const from = undo ? change.after : change.before
+    const to = undo ? change.before : change.after
+    for (const key of INPUT_REFERENCE_FIELDS) {
+      // 普通提示词编辑不进结构历史；撤销断线时保留后来单独修改过的字段。
+      if (JSON.stringify(data[key]) !== JSON.stringify(from[key])) continue
+      if (!Object.hasOwn(to, key)) delete data[key]
+      else data[key] = Array.isArray(to[key]) ? to[key].slice() : to[key]
+    }
+  }
+
   function restoreFields(element: Node | Edge, snapshot: Record<string, unknown>, runtime: Set<string>) {
     // 先删掉快照里没有的字段（例如撤销「新建」时要真的把节点退回去），
     // 但函数属性和运行时字段不能删，删了画布就不动了。
@@ -127,6 +167,8 @@ export function useCanvasHistory(flow: VueFlowStore, binding: () => string) {
     const target = snapshots.value[index]
     if (!target || !binding() || applying.value || grouping.value) return
     const snapshot = JSON.parse(JSON.stringify(target)) as Snapshot
+    const undo = index < cursor.value
+    const inputChange = undo ? snapshots.value[cursor.value]?.inputReferenceChange : target.inputReferenceChange
     const currentRevision = revision
     const before = capture()
     const nodeIds = new Set(snapshot.nodes.map((node) => node.id as string))
@@ -185,9 +227,10 @@ export function useCanvasHistory(flow: VueFlowStore, binding: () => string) {
           } as Edge
         }),
       )
+      if (inputChange) restoreInputReferences(inputChange, undo)
       await nextTick()
       if (currentRevision !== revision) return
-      snapshots.value[index] = capture()
+      snapshots.value[index] = { ...capture(), inputReferenceChange: target.inputReferenceChange }
       cursor.value = index
     } finally {
       if (currentRevision === revision) {
@@ -290,5 +333,5 @@ export function useCanvasHistory(flow: VueFlowStore, binding: () => string) {
   /** 引用表里的历史节点：复制/恢复时要用它们的完整内容。 */
   const getRetainedNodes = (): Node[] => [...nodeReferences.values(), ...flow.getNodes.value]
 
-  return { canUndo, canRedo, record, commit, undo, redo, batch, getRetainedNodes }
+  return { canUndo, canRedo, record, commit, undo, redo, batch, changeInputReferences, getRetainedNodes }
 }

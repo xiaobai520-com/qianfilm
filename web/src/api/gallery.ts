@@ -1,4 +1,5 @@
 import http from '@/api/http'
+import type { Project } from '@/types'
 
 /** 广场作品：项目某一集的成片被公开后的一条记录 */
 export interface GalleryWork {
@@ -8,6 +9,8 @@ export interface GalleryWork {
   /** 作者头像，空串表示用昵称首字 */
   ownerAvatar?: string
   projectId: string
+  creationMode?: 'whole' | 'episodic' | 'canvas'
+  canvasNodeCount?: number
   episodeId: string
   title: string
   description: string
@@ -52,11 +55,12 @@ export interface PublishInput {
 }
 
 export async function listGallery(
-  params: { scope?: 'all' | 'mine' | 'following'; page?: number; limit?: number } = {},
+  params: { scope?: 'all' | 'mine' | 'following'; page?: number; limit?: number; sort?: 'popular'; q?: string; includeCreationMode?: 1; includeCanvases?: 1 } = {},
+  signal?: AbortSignal,
 ) {
   const { data } = await http.get<{ items: GalleryWork[]; total: number; page: number; limit: number }>(
     '/gallery',
-    { params },
+    { params, signal },
   )
   return data
 }
@@ -77,6 +81,21 @@ export async function getWork(id: string) {
 export async function publishWork(body: PublishInput) {
   const { data } = await http.post<{ work: GalleryWork }>('/gallery/works', body)
   return data.work
+}
+
+export async function lookupCanvasPublication(projectId: string) {
+  const { data } = await http.get<{ work: GalleryWork | null }>('/gallery/lookup', { params: { projectId, kind: 'canvas' } })
+  return data.work
+}
+
+export async function publishCanvas(projectId: string, revision: number, media: { cover: string; video: string }) {
+  const { data } = await http.post<{ work: GalleryWork }>(`/projects/${encodeURIComponent(projectId)}/publish-canvas`, { revision, ...media })
+  return data.work
+}
+
+export async function copyCanvasWork(workId: string) {
+  const { data } = await http.post<Project>(`/gallery/works/${encodeURIComponent(workId)}/copy-canvas`)
+  return data
 }
 
 export async function setVisibility(id: string, visibility: 'public' | 'private') {

@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"qianfilm/internal/apperr"
 	"qianfilm/internal/canvas"
 	"qianfilm/internal/domain"
 	"qianfilm/internal/jobtrace"
 	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/render"
+	"qianfilm/internal/storage"
 )
 
 // canvasNodeID 本项任务指向的画布节点 id（非画布任务返回空串）。
@@ -51,7 +55,9 @@ type Executor struct {
 	// targetIndex：批次任务里是当前项下标，非批次为 -1。快照必须按项落库，
 	// 否则同一批次里第 2 项会继承第 1 项的服务商任务号，指纹校验必挂。
 	OnRemoteTask         func(jobID string, targetIndex int, remote map[string]any)
-	AnalyzeDirectorImage func(context.Context, *provider.Config, string, string, string, string) (map[string]any, error)
+	BeforeImageSubmit    func(context.Context, string, string) error
+	AnalyzeDirectorImage func(context.Context, *provider.Config, string, string, string, string, bool) (map[string]any, error)
+	SceneImageRule       func(context.Context, string) (model.CanvasTemplate, error)
 	// notifyRemote 由 Execute 按单次任务装配（闭包已绑定 jobID 与 input）。
 	notifyRemote func(remote map[string]any)
 }
@@ -96,6 +102,7 @@ func (e *Executor) Execute(ctx context.Context, job *model.Job, project map[stri
 		}
 		kind = k
 	}
+	beatAPIKind := kind
 	// 画布节点走独立分支：判据是「带 canvasNodeId」，而不是 kind。
 	//
 	// 为什么不能用 kind 判：画布图片节点和资产生图的 kind 都是 "image"、
@@ -112,37 +119,42 @@ func (e *Executor) Execute(ctx context.Context, job *model.Job, project map[stri
 	// 保留原始 input 指针：dispatch 内部的 OnCreated 回调要把 remoteTask 写回
 	// 同一个 map，finish 之后的 SetJobInput 才能把它一起落库。
 	jobID := job.ID
-	if local.OnRemoteTask != nil && kind == "canvas-node" {
-		// 画布节点同样可能产生服务商任务（视频），快照按项存。
+	if local.BeforeImageSubmit != nil {
+		ctx = provider.WithImageSubmission(ctx, func(ctx context.Context) error {
+			return local.BeforeImageSubmit(ctx, jobID, job.RunID)
+		})
+	}
+	switch kind {
+	case "canvas-node", "video", "image", "shot-image", "batch-image", "speech", model.JobBonnieAudio:
 		targetIndex := -1
 		if _, isBatch := input["targets"]; isBatch {
 			if v, ok := input["index"].(float64); ok {
 				targetIndex = int(v)
 			}
 		}
-		local.notifyRemote = func(remote map[string]any) {
-			input["remoteTask"] = remote
-			if targetIndex >= 0 {
-				setTargetRemote(input, targetIndex, remote)
+		if local.OnRemoteTask != nil {
+			// 同一执行器可并发使用，任务回调只挂在本次执行副本上。
+			instance := *local
+			persistRemote := local.OnRemoteTask
+			instance.notifyRemote = func(remote map[string]any) {
+				input["remoteTask"] = remote
+				if targetIndex >= 0 {
+					setTargetRemote(input, targetIndex, remote)
+				}
+				persistRemote(jobID, targetIndex, remote)
 			}
-			local.OnRemoteTask(jobID, targetIndex, remote)
+			local = &instance
 		}
-	} else if local.OnRemoteTask != nil && kind == "video" {
-		// 批次任务：input 里带着 targets 与本项 index，快照按项存。
-		targetIndex := -1
-		if _, isBatch := input["targets"]; isBatch {
-			if v, ok := input["index"].(float64); ok {
-				targetIndex = int(v)
-			}
+		switch beatAPIKind {
+		case "speech", model.JobBonnieAudio:
+			beatAPIKind = "audio"
+		case "shot-image", "batch-image":
+			beatAPIKind = "image"
 		}
-		local.notifyRemote = func(remote map[string]any) {
-			// 同时更新内存里的 input，worker 的中间落库/重试路径都能读到。
-			input["remoteTask"] = remote
-			if targetIndex >= 0 {
-				setTargetRemote(input, targetIndex, remote)
-			}
-			local.OnRemoteTask(jobID, targetIndex, remote)
-		}
+		ctx = provider.WithBeatAPIJobOptions(ctx, beatAPIKind, provider.VideoOptions{
+			Resume: provider.RemoteTaskFrom(input), OnCreated: local.notifyRemote,
+			IdempotencyKey: fmt.Sprintf("qianfilm-%s-%d", jobID, targetIndex),
+		})
 	}
 	var result map[string]any
 	var err error
@@ -169,22 +181,57 @@ func (e *Executor) Execute(ctx context.Context, job *model.Job, project map[stri
 
 func (e *Executor) dispatch(ctx context.Context, kind string, project, episode, input map[string]any) (map[string]any, error) {
 	switch kind {
+	case model.JobSegmentEnhance:
+		segment, _ := input["enhanceSegment"].(map[string]any)
+		if segment == nil {
+			return nil, apperr.New("高清化分段参数缺失")
+		}
+		name := provider.NewID() + ".mp4"
+		path := filepath.Join(e.MediaDir, name)
+		if err := render.RenderSegment(ctx, project, segment, e.MediaDir, e.FFmpeg, e.FFprobe, path, true); err != nil {
+			_ = os.Remove(path)
+			return nil, err
+		}
+		key := "/media/" + name
+		storage.Upload(ctx, path, key, "video/mp4")
+		return map[string]any{"video": key}, nil
+	case domain.EpisodeMergeJob:
+		stored, err := canvas.ProjectFromMap(project)
+		if err != nil {
+			return nil, err
+		}
+		draft := stored.EpisodeMerges[str(input["mergeId"])]
+		if stored.Archived || draft == nil || input["mergeRevision"] != float64(draft.Revision) {
+			return nil, apperr.Conflict("合并草稿已更新，请重新导出")
+		}
+		spec, err := canvas.ResolveRun(&domain.Project{Canvas: &draft.Board, Ratio: stored.Ratio}, domain.EpisodeMergeTimelineID)
+		if err != nil {
+			return nil, err
+		}
+		result, err := e.runCanvasMerge(ctx, project, spec, input["recognizeTimelineSubtitles"] == true)
+		if err == nil {
+			result["ratio"] = spec.TimelineAspect
+		}
+		return result, err
 	case "outline", "assets", "shots", "shot-layout", "rewrite", "summary", "shot-links", "next-episode":
 		return e.executeText(ctx, kind, project, episode, input)
-	case provider.CanvasStructureJob, provider.CanvasPromptOptimizeJob:
+	case provider.CanvasStructureJob, provider.CanvasPromptOptimizeJob, provider.CanvasSubtitleTranslateJob:
 		return provider.GenerateCanvasAssistantText(ctx, e.Client, e.cfg(), input)
 	case provider.DirectorImageJob:
 		if e.AnalyzeDirectorImage == nil {
 			return nil, fmt.Errorf("AI 识图服务未配置")
 		}
 		image, _ := input["image"].(string)
-		return e.AnalyzeDirectorImage(ctx, e.cfg(), e.MediaDir, image, strVal(input["targetKind"]), strVal(input["targetName"]))
+		enhanced, _ := input["enhanced"].(bool)
+		return e.AnalyzeDirectorImage(ctx, e.cfg(), e.MediaDir, image, strVal(input["targetKind"]), strVal(input["targetName"]), enhanced)
 	case "image", "shot-image", "batch-image":
 		return e.executeImage(ctx, kind, project, episode, input)
 	case "speech":
-		return e.executeSpeech(ctx, input)
+		return e.executeSpeech(ctx, project, input)
+	case model.JobBonnieAudio:
+		return e.executeBonnieAudio(ctx, input)
 	case provider.VoiceDesignJob:
-		return e.executeVoiceDesign(ctx, project, str(input["assetId"]))
+		return e.executeVoiceDesign(ctx, project, input)
 	case "video":
 		return e.executeVideo(ctx, project, episode, input)
 	case "subtitle-align":
@@ -196,6 +243,24 @@ func (e *Executor) dispatch(ctx context.Context, kind string, project, episode, 
 	default:
 		return nil, fmt.Errorf("未知任务类型 %s", kind)
 	}
+}
+
+func (e *Executor) executeBonnieAudio(ctx context.Context, input map[string]any) (map[string]any, error) {
+	cfg := e.cfg()
+	if cfg.Mode != "live" {
+		return nil, apperr.WithStatus(503, "音频模型尚未连接")
+	}
+	if !provider.IsSeedAudioModel(cfg.SpeechModel) {
+		if input["seedAudioRefs"] != nil {
+			return nil, apperr.Conflict("当前音频模型不支持参考素材")
+		}
+		return e.executeSpeech(ctx, nil, input)
+	}
+	prompt, refs, err := provider.SeedAudioJobInputs(input)
+	if err != nil {
+		return nil, err
+	}
+	return provider.GenerateSeedAudio(ctx, e.Client, cfg, e.MediaDir, prompt, str(input["voiceId"]), floatOf(input["speed"]), floatOf(input["pitch"]), refs)
 }
 
 // 画布节点执行：nodeKind → 底层能力的二次分派。
@@ -216,11 +281,23 @@ func (e *Executor) executeCanvasNode(ctx context.Context, project, input map[str
 	if err != nil {
 		return nil, err
 	}
-	spec, err := canvas.ResolveRun(snapshot, nodeID)
+	// The prompt can still change between submission and execution. Use the
+	// accepted limit, and don't re-check submissions the provider already started.
+	if input["remoteTask"] == nil {
+		if err := canvas.CheckPromptLimit(snapshot, nodeID, intOf(input[canvas.TargetPromptLimit])); err != nil {
+			return nil, err
+		}
+	}
+	selectedModel := str(input[canvas.TargetModel])
+	speechModel := selectedModel
+	if speechModel == "" {
+		speechModel = e.cfg().SpeechModel
+	}
+	spec, err := canvas.ResolveRunWithSpeechModel(snapshot, nodeID, speechModel)
 	if err == nil {
 		// Execute with the model accepted in the quote; prompt and media still follow the graph.
-		if model, ok := input[canvas.TargetModel].(string); ok {
-			spec.Model = model
+		if selectedModel != "" {
+			spec.Model = selectedModel
 		}
 	}
 	if err == nil && spec.TaskKind == "video" {
@@ -242,6 +319,9 @@ func (e *Executor) executeCanvasNode(ctx context.Context, project, input map[str
 	if err != nil {
 		return nil, err
 	}
+	if operation := str(input[canvas.TargetOperation]); operation != "" && operation != spec.Operation {
+		return nil, apperr.Conflict("画布节点的生成方式已改变，请重新确认积分后提交")
+	}
 	switch spec.TaskKind {
 	case "image":
 		return e.runCanvasImage(ctx, spec)
@@ -260,13 +340,19 @@ func (e *Executor) executeCanvasNode(ctx context.Context, project, input map[str
 			})
 		}
 		return e.runCanvasText(ctx, spec)
-	case "merge":
-		return e.runCanvasMerge(ctx, project, spec)
+	case "timeline":
+		return e.runCanvasMerge(ctx, project, spec, input["recognizeTimelineSubtitles"] == true)
 	}
 	return nil, fmt.Errorf("画布节点类型 %s 暂不支持运行", spec.NodeKind)
 }
 
 func (e *Executor) runCanvasImage(ctx context.Context, spec canvas.RunSpec) (map[string]any, error) {
+	if spec.ImageUpscale {
+		if len(spec.Images) != 1 {
+			return nil, apperr.Conflict("高清放大需要一张原图")
+		}
+		return provider.UpscaleCanvasImage(ctx, e.cfg(), spec.Images[0], e.MediaDir)
+	}
 	if spec.Prompt == "" {
 		return nil, fmt.Errorf("这个图片节点还没有提示词")
 	}
@@ -289,17 +375,58 @@ func (e *Executor) runCanvasImage(ctx context.Context, spec canvas.RunSpec) (map
 	// 参考图是上游节点给的真实产出（可能是另一个节点刚生成的图）。
 	// 直接交给 GenerateImage，它会内联成 base64 送给服务商。
 	return provider.GenerateCanvasImage(ctx, e.Client, &cfg, "character", name, spec.Prompt, spec.Images, e.MediaDir, provider.CanvasImageSettings{
-		Aspect: spec.Aspect, Size: spec.ImageSize, Quality: spec.ImageQuality,
+		Aspect: spec.Aspect, Size: spec.ImageSize, Quality: spec.ImageQuality, RequireReference: spec.ImageReferenceRequired,
 	})
 }
 
 func (e *Executor) runCanvasVideo(ctx context.Context, project map[string]any, spec canvas.RunSpec) (map[string]any, error) {
+	tracks, duck, err := e.canvasDubbingTracks(ctx, spec.Dubbing)
+	if err != nil {
+		return nil, err
+	}
 	shot := canvasVideoShot(spec)
 	opts := provider.VideoOptions{
 		Resume:    nil,
 		OnCreated: e.notifyRemote,
 	}
-	return provider.GenerateVideo(ctx, e.Client, e.cfg(), e.FFmpeg, e.MediaDir, project, shot, opts)
+	result, err := provider.GenerateVideo(ctx, e.Client, e.cfg(), e.FFmpeg, e.MediaDir, project, shot, opts)
+	if err != nil || len(tracks) == 0 {
+		return result, err
+	}
+	source, err := provider.MediaFile(str(result["video"]), e.MediaDir)
+	if err != nil {
+		return nil, fmt.Errorf("读取视频成片以合入配音：%w", err)
+	}
+	name := provider.NewID() + ".mp4"
+	output := filepath.Join(e.MediaDir, name)
+	if err := render.MuxDubbing(ctx, e.FFmpeg, e.FFprobe, source, output, tracks, 1, 0, duck); err != nil {
+		return nil, fmt.Errorf("视频配音合成失败：%w", err)
+	}
+	url := "/media/" + name
+	storage.Upload(ctx, output, url, "video/mp4")
+	result["video"] = url
+	result["generatedAudio"] = true
+	return result, nil
+}
+
+func (e *Executor) canvasDubbingTracks(ctx context.Context, sources []string) ([]render.DubTrack, []render.DuckRange, error) {
+	var tracks []render.DubTrack
+	var duck []render.DuckRange
+	start := 0.0
+	for _, url := range sources {
+		path, err := provider.MediaFile(url, e.MediaDir)
+		if err != nil {
+			return nil, nil, fmt.Errorf("无法读取上游配音：%w", err)
+		}
+		duration := provider.ProbeDuration(ctx, e.FFprobe, path)
+		if duration <= 0 {
+			return nil, nil, apperr.Conflict("无法读取上游配音时长，请检查音频节点的产物")
+		}
+		tracks = append(tracks, render.DubTrack{Path: path, Start: start, Volume: 1, Rate: 1})
+		duck = append(duck, render.DuckRange{Start: start, End: start + duration})
+		start += duration
+	}
+	return tracks, duck, nil
 }
 
 // canvasVideoShot 把节点选定的模式、参数与素材转换为视频服务使用的镜头结构。
@@ -321,13 +448,6 @@ func canvasVideoShot(spec canvas.RunSpec) map[string]any {
 	}
 	if len(imageNames) > 0 {
 		shot["canvasImageNames"] = imageNames
-	}
-	// 上游音频节点（配音生成/上传音频）也要进请求体：Seedance 认
-	// reference_audio，只把它当“参考音色”用。以前 spec.Audios 在这里
-	// 完全没被读，用户把音频连到视频节点，节点照样用默认声音生成 ——
-	// 表现就是「音频根本没有被参考」。
-	if len(spec.Audios) > 0 {
-		shot["referenceAudios"] = spec.Audios
 	}
 	if spec.Duration <= 0 {
 		shot["duration"] = float64(5)
@@ -366,6 +486,23 @@ func canvasVideoShot(spec canvas.RunSpec) map[string]any {
 		return shot
 	}
 
+	if len(spec.VoiceReferences) > 0 {
+		voices := make([]map[string]any, 0, len(spec.VoiceReferences))
+		for _, ref := range spec.VoiceReferences {
+			voices = append(voices, map[string]any{"name": ref.Name, "url": ref.URL, "kind": ref.Kind})
+		}
+		shot["canvasVoiceReferences"] = voices
+	}
+	if spec.ExplicitAudioReferences {
+		audioNames := make(map[string]string)
+		for _, ref := range spec.Mentions {
+			if ref.Kind == "audio" {
+				audioNames[ref.Name] = ref.URL
+			}
+		}
+		shot["canvasAudioNames"] = audioNames
+	}
+
 	refImages := spec.Images
 	if len(spec.ReferenceImages) > 0 {
 		// 先保留正文明确 @ 的图，避免手选清单漏掉新引用。
@@ -384,9 +521,6 @@ func canvasVideoShot(spec canvas.RunSpec) map[string]any {
 	if len(refImages) > 0 {
 		shot["referenceImages"] = refImages
 		shot["description"] = spec.Prompt + canvas.StyleReferenceNote(refImages, spec.StyleImages)
-	}
-	if len(spec.ReferenceAudios) > 0 {
-		shot["referenceAudios"] = spec.ReferenceAudios
 	}
 	refVideos := spec.ReferenceVideos
 	if len(refVideos) == 0 {
@@ -418,7 +552,7 @@ func canvasVideoShot(spec canvas.RunSpec) map[string]any {
 			shot["referenceVideos"] = refVideos
 		}
 		gen["mode"] = "video-reference"
-	case len(refImages) > 0:
+	case len(refImages) > 0 || len(spec.VoiceReferences) > 0:
 		gen["mode"] = "reference"
 	default:
 		gen["mode"] = "text"
@@ -457,6 +591,13 @@ func (e *Executor) runCanvasSpeech(ctx context.Context, spec canvas.RunSpec) (ma
 	// pitch / style 来自资产设计音色。旧节点没有这两个字段时 pitch=0 / style="" 保持原行为。
 	cfg := *e.cfg()
 	cfg.SelectSpeechModel(spec.Model)
+	if provider.IsSeedAudioModel(cfg.SpeechModel) {
+		if cfg.Mode != "live" {
+			return nil, apperr.Conflict("Seed-Audio 需要启用正式语音服务，演示模式不会生成音频")
+		}
+		return provider.GenerateSeedAudio(ctx, e.Client, &cfg, e.MediaDir, spec.Text, voice, speed, spec.Pitch,
+			provider.SeedAudioReferences{Audio: spec.Audios, Images: spec.Images, Videos: spec.Videos})
+	}
 	return provider.GenerateSpeech(ctx, e.Client, &cfg, e.FFmpeg, e.MediaDir, spec.Text, voice, speed, spec.Pitch)
 }
 
@@ -479,21 +620,42 @@ func (e *Executor) runCanvasText(ctx context.Context, spec canvas.RunSpec) (map[
 	return provider.GeneratePlainText(ctx, e.Client, &cfg, spec.Prompt)
 }
 
-// runCanvasMerge 合成节点：把上游视频按连线顺序拼成一条成片。
-//
-// 这里不传 project 之外任何东西：合成没有提示词、没有镜头、没有字幕，
-// 唯一的输入就是 spec.Videos（ResolveRun 已按连线顺序排好）。
-// 返回值里的 video 写进节点的 videoUrl，url（首帧）写进 imageUrl 当封面 ——
-// 写回逻辑在 finish.go 里统一做，这里不用管节点结构。
-func (e *Executor) runCanvasMerge(ctx context.Context, project map[string]any, spec canvas.RunSpec) (map[string]any, error) {
+// runCanvasMerge renders the timeline snapshot or a single clip.
+func (e *Executor) runCanvasMerge(ctx context.Context, project map[string]any, spec canvas.RunSpec, recognize bool) (map[string]any, error) {
+	if recognize && spec.NodeKind != "timeline" {
+		return nil, apperr.New("字幕识别只能运行时间线节点")
+	}
+	if recognize && !e.cfg().AsrReady() {
+		return nil, apperr.WithStatus(409, e.cfg().AsrHint())
+	}
 	clips := make([]render.MergeClip, len(spec.JoinClips))
 	for i, clip := range spec.JoinClips {
-		clips[i] = render.MergeClip{Start: clip.Start, End: clip.End, Speed: clip.Speed, Volume: clip.Volume}
+		clips[i] = render.MergeClip{Start: clip.Start, End: clip.End, Speed: clip.Speed, Volume: clip.Volume, HoldStart: clip.HoldStart, HoldEnd: clip.HoldEnd}
 	}
-	return render.MergeVideos(ctx, project, e.MediaDir, e.FFmpeg, e.FFprobe, spec.Videos, render.MergeOptions{
+	audio := make([]render.TimelineAudio, len(spec.TimelineAudio))
+	for i, clip := range spec.TimelineAudio {
+		audio[i] = render.TimelineAudio{URL: clip.URL, At: clip.At, MergeClip: render.MergeClip{Start: clip.Start, End: clip.End, Speed: clip.Speed, Volume: clip.Volume}}
+	}
+	options := render.MergeOptions{
 		Clip: spec.NodeKind == "clip", Start: spec.ClipStart, End: spec.ClipEnd,
-		Transition: spec.Transition, Overlap: spec.TransitionLength, Clips: clips,
-	})
+		Transition: spec.Transition, Overlap: spec.TransitionLength, Clips: clips, Audio: audio,
+		Aspect: spec.TimelineAspect,
+	}
+	var cues []map[string]any
+	if recognize {
+		options.Inspect = func(filename string, duration float64) error {
+			var err error
+			cues, err = provider.AnalyzeTimelineSubtitles(ctx, e.cfg(), e.FFmpeg, e.MediaDir, "/media/"+filename, duration)
+			return err
+		}
+	} else {
+		options.Subtitles = spec.TimelineSubtitles
+	}
+	result, err := render.MergeVideos(ctx, project, e.MediaDir, e.FFmpeg, e.FFprobe, spec.Videos, options)
+	if err == nil && recognize {
+		result["timelineSubtitles"] = cues
+	}
+	return result, err
 }
 
 func (e *Executor) executeText(ctx context.Context, kind string, project, episode, input map[string]any) (map[string]any, error) {
@@ -509,16 +671,19 @@ func (e *Executor) executeText(ctx context.Context, kind string, project, episod
 			input["episodeNumber"] = nextEpisodeNumber(project)
 		}
 	}
-	// 长分镜/长大纲分批：对齐原版 worker.tick 里 storyboardBatch/outlineBatch 分支。
+	// A scoped task must never fall through to whole-episode replacement.
+	if kind == "shot-layout" && input["segmentShotIds"] != nil {
+		scope := provider.ShotLayoutScopeOf(episode, input)
+		if scope == nil || !slices.Equal(scope.ShotIDs, SegmentShotIDs(episode, scope.ShotIDs[0])) {
+			return nil, apperr.Conflict("这一段镜头已经被修改过，请刷新后重试")
+		}
+		if e.cfg().Mode != "live" {
+			return nil, apperr.Conflict("重新识别本段需要启用文字模型")
+		}
+		return provider.GenerateStoryboardSegment(ctx, e.Client, e.cfg(), project, episode, input, scope)
+	}
 	// 长剧本按 token 分批调 AI + wire 紧凑协议 + 对白覆盖校验 + 分镜自动识别 + 时长校准。
 	if e.cfg().Mode == "live" && (kind == "shots" || kind == "shot-layout") {
-		// 「只重新识别某一段」：前端带 segmentShotIds 时，只重排这一段并合并回整集。
-		// 走同一条生成链路，只是进出各收窄一次范围（见 provider/storyboard_segment.go）。
-		if kind == "shot-layout" {
-			if scope := provider.ShotLayoutScopeOf(episode, input); scope != nil {
-				return provider.GenerateStoryboardSegment(ctx, e.Client, e.cfg(), project, episode, input, scope)
-			}
-		}
 		return provider.GenerateStoryboard(ctx, e.Client, e.cfg(), kind, project, episode, input)
 	}
 	if e.cfg().Mode == "live" && kind == "outline" {
@@ -568,6 +733,25 @@ func (e *Executor) imageConfig(input map[string]any) *provider.Config {
 
 func (e *Executor) executeImage(ctx context.Context, kind string, project, episode, input map[string]any) (map[string]any, error) {
 	imageCfg := e.imageConfig(input)
+	var sceneRule string
+	sceneCount := intOf(project["sceneGridCount"])
+	if kind != "shot-image" && !libraryInput(input) && domain.IsOneClickCreationMode(str(project["creationMode"])) {
+		asset := workerFindAsset(project, str(input["assetId"]))
+		if str(asset["kind"]) == "scene" {
+			if e.SceneImageRule == nil {
+				return nil, apperr.WithStatus(503, "场景生图规则暂不可读取")
+			}
+			rule, err := e.SceneImageRule(ctx, str(project["sceneImageTemplateId"]))
+			if err != nil {
+				return nil, err
+			}
+			sceneRule = "\n场景生图规则：" + rule.Prompt
+			sceneCount = rule.SceneGridCount
+		}
+	}
+	if !domain.ValidSceneGridCount(sceneCount) {
+		sceneCount = domain.DefaultSceneGridCount
+	}
 	if kind == "image" && boolFlag(input["sceneOverhead"]) {
 		asset := workerFindAsset(project, str(input["assetId"]))
 		if str(asset["kind"]) != "scene" || boolFlag(asset["archived"]) {
@@ -579,7 +763,7 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 			refs = []string{source}
 		}
 		result, err := provider.GenerateImageSized(ctx, e.Client, imageCfg, "scene", str(asset["name"])+" · 俯视图",
-			provider.SceneOverheadPrompt(asset, project), refs, e.MediaDir, "16:9")
+			provider.SceneOverheadPrompt(asset, project)+sceneRule, refs, e.MediaDir, "16:9")
 		if err == nil {
 			result["overheadSource"] = source
 		}
@@ -603,7 +787,7 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 		name, _ := asset["name"].(string)
 		return provider.GenerateImageSized(
 			ctx, e.Client, imageCfg, "scene", name+" · 场景多视角",
-			sceneViewPrompt(count), []string{image}, e.MediaDir, "",
+			sceneViewPrompt(count)+sceneRule, []string{image}, e.MediaDir, "",
 		)
 	}
 
@@ -611,6 +795,7 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 	var refs []string
 	// assetForRatio 只用来判版式（三视图 → 固定 16:9），出图逻辑仍用上面加工过的 asset。
 	var assetForRatio map[string]any
+	var characterLayout string
 	if kind == "shot-image" {
 		shotID, _ := input["shotId"].(string)
 		shot := workerFindShot(episode, shotID)
@@ -630,18 +815,21 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 			return nil, fmt.Errorf("资产不存在")
 		}
 		name, _ = asset["name"].(string)
+		if str(asset["kind"]) == "character" {
+			characterLayout = provider.ProjectCharacterLayout(project)
+		}
 		// 子形象：任务带 appearanceId 时按那一套造型出图（原版 image-target-core.js
 		// imageTargetAsset(asset,id) → appearanceAsset(asset,id)）。缺这一步，
 		// 批量生成「缺少形象的造型」会把每一套都渲染成当前造型，子形象永远填不满。
 		lookID, _ := input["appearanceId"].(string)
 		if mode := str(input["imageReferenceMode"]); mode != "" {
-			count := intOf(project["sceneGridCount"])
-			if !domain.ValidSceneGridCount(count) {
-				count = domain.DefaultSceneGridCount
-			}
-			prompt := provider.AssetReferencePrompt(asset, lookID, count, mode)
-			return provider.GenerateImageFromReference(ctx, e.Client, imageCfg, str(asset["kind"]), name,
+			prompt := provider.AssetReferencePrompt(asset, lookID, sceneCount, mode, characterLayout, str(project["characterTemplatePrompt"])) + sceneRule
+			result, err := provider.GenerateImageFromReference(ctx, e.Client, imageCfg, str(asset["kind"]), name,
 				prompt, str(input["referenceImage"]), e.MediaDir)
+			if err == nil && characterLayout != "" {
+				result["imageLayout"] = characterLayout
+			}
+			return result, err
 		}
 		if lookID != "" {
 			if lookName := workerLookName(asset, lookID); lookName != "" {
@@ -654,17 +842,12 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 			}
 		}
 		// 角色和场景的图片版式由阶段 2 的统一图片设置决定；道具继续使用单幅资产图。
-		forceFromMain := boolFlag(input["recognizeFromMainImage"])
 		switch str(asset["kind"]) {
 		case "scene":
-			count := intOf(project["sceneGridCount"])
-			if !domain.ValidSceneGridCount(count) {
-				count = domain.DefaultSceneGridCount
-			}
-			prompt = provider.ProjectSceneGridPrompt(asset, project, count)
+			prompt = provider.ProjectSceneGridPrompt(asset, project, sceneCount) + sceneRule
 			refs = provider.AssetImageRefs(asset, lookID)
 		case "character":
-			fromMain := forceFromMain || (lookID != "" && lookID != provider.MainLookID(asset))
+			fromMain := lookID != "" && lookID != provider.MainLookID(asset)
 			if fromMain {
 				if mainRefs := provider.AssetLookFromMainRefs(asset, lookID); len(mainRefs) > 0 {
 					prompt = provider.ProjectCharacterPrompt(asset, project, lookID, true)
@@ -677,7 +860,8 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 			prompt = provider.ProjectCharacterPrompt(asset, project, lookID, false)
 			refs = provider.AssetImageRefs(asset, lookID)
 		default:
-			prompt, refs = assetImagePlan(asset, project, lookID, forceFromMain)
+			prompt = provider.AssetAppearancePrompt(asset, project, lookID)
+			refs = provider.AssetImageRefs(asset, lookID)
 		}
 		assetForRatio = asset
 	}
@@ -698,7 +882,11 @@ func (e *Executor) executeImage(ctx context.Context, kind string, project, episo
 	} else if isTurnaroundAsset(assetForRatio) {
 		ratio = "16:9"
 	}
-	return provider.GenerateImageSized(ctx, e.Client, imageCfg, imageKindOf(kind), name, prompt, refs, e.MediaDir, ratio)
+	result, err := provider.GenerateImageSized(ctx, e.Client, imageCfg, imageKindOf(kind), name, prompt, refs, e.MediaDir, ratio)
+	if err == nil && characterLayout != "" {
+		result["imageLayout"] = characterLayout
+	}
+	return result, err
 }
 
 // isTurnaroundAsset 这套资产是不是「三视图 / 设定表」版式（横版四格）。
@@ -717,38 +905,7 @@ func isTurnaroundAsset(asset map[string]any) bool {
 	return false
 }
 
-// assetImagePlan 决定「资产 / 某套造型」出图用哪段提示词、哪几张参考图。
-//
-// 这里有一条必须守住的规则：**角色的子形象一律以主图定长相**。
-//
-// 原先只有「按主图重画子形象」那个按钮会让任务带上 recognizeFromMainImage，
-// 而编辑弹窗里普通的「生成形象图」走的是 AssetImageRefs —— 对还没有图的子形象
-// 它返回空数组，模型收到的参考图是**零张**，只能按造型说明凭空捏一个人。
-// 线上原话：「又开始没有按照主图参考去生成子形象图了」，截图里主图是个黑人男性，
-// 生成出来的子形象是个完全不相干的中年女人。
-//
-// 所以这里改成服务端兜底，不再依赖调用方记得传开关：只要是角色的子形象，
-// 一律用主图当参考、用「主图定长相」那套提示词（文字只写服装配饰）。
-// 主图本身为空时退回原逻辑，不乱报错。
-func assetImagePlan(asset, project map[string]any, lookID string, forceFromMain bool) (string, []string) {
-	if forceFromMain || isCharacterSubLook(asset, lookID) {
-		if mainRefs := provider.AssetLookFromMainRefs(asset, lookID); len(mainRefs) > 0 {
-			return provider.AssetLookFromMainPrompt(asset, project, lookID), mainRefs
-		}
-	}
-	return provider.AssetAppearancePrompt(asset, project, lookID), provider.AssetImageRefs(asset, lookID)
-}
-
-// isCharacterSubLook 判断 lookID 是不是「角色主形象以外的那几套造型」。
-// lookID 为空表示按当前造型出图（老前端 / 场景 / 道具），不算子形象。
-func isCharacterSubLook(asset map[string]any, lookID string) bool {
-	if lookID == "" || str(asset["kind"]) != "character" {
-		return false
-	}
-	return lookID != provider.MainLookID(asset)
-}
-
-func (e *Executor) executeSpeech(ctx context.Context, input map[string]any) (map[string]any, error) {
+func (e *Executor) executeSpeech(ctx context.Context, project, input map[string]any) (map[string]any, error) {
 	// 对齐原版 index.mjs 入队字段：speechText（不是 text）、voiceId、speed。
 	text, _ := input["speechText"].(string)
 	voice, _ := input["voiceId"].(string)
@@ -762,6 +919,9 @@ func (e *Executor) executeSpeech(ctx context.Context, input map[string]any) (map
 	}
 	if len([]rune(text)) > 1000 {
 		return nil, fmt.Errorf("配音文字不能超过 1000 个字符")
+	}
+	if provider.IsSeedAudioModel(e.cfg().SpeechModel) && input["preview"] == true && str(input["assetId"]) != "" {
+		return e.generateSeedAudioCharacter(ctx, findAsset(project, str(input["assetId"])), "", text, speed, pitch, provider.SeedAudioReferences{}, true)
 	}
 	return provider.GenerateSpeech(ctx, e.Client, e.cfg(), e.FFmpeg, e.MediaDir, text, voice, speed, pitch)
 }
@@ -814,6 +974,7 @@ func (e *Executor) executeVideo(ctx context.Context, project, episode, input map
 	// 人声来源先判一次：台词说话人绑了音色的镜头，模型不许自己出声
 	// （否则成片里是模型编的嗓子，和角色绑定音色完全无关）。
 	shot = cloneMap(shot)
+	shot["generation"] = cloneMap(provider.ShotVideoSettings(project, episode, shot))
 	provider.ApplyVoiceSource(project, episode, shot)
 	res, err := provider.GenerateVideo(ctx, e.Client, e.cfg(), e.FFmpeg, e.MediaDir, project, shot, opts)
 	if err != nil {
@@ -1285,11 +1446,8 @@ func workerSegmentTargetFor(project, episode, first map[string]any, group []map[
 	gen := map[string]any{}
 	gen["mode"] = "auto"
 	gen["audio"] = true
-	if g, ok := first["generation"].(map[string]any); ok {
-		for k, v := range g {
-			if v == nil {
-				continue
-			}
+	for k, v := range provider.ShotVideoSettings(project, episode, first) {
+		if v != nil {
 			gen[k] = v
 		}
 	}
@@ -1314,12 +1472,14 @@ func SegmentTargetForPrompt(project, episode map[string]any, shotID, segmentID s
 	}
 	if segmentID == "" {
 		shot = cloneMap(shot)
+		shot["generation"] = cloneMap(provider.ShotVideoSettings(project, episode, shot))
 		provider.ApplyVoiceSource(project, episode, shot)
 		return shot, 0
 	}
 	group := workerSegmentGroup(episode, segmentID)
 	if len(group) == 0 {
 		shot = cloneMap(shot)
+		shot["generation"] = cloneMap(provider.ShotVideoSettings(project, episode, shot))
 		provider.ApplyVoiceSource(project, episode, shot)
 		return shot, 0
 	}

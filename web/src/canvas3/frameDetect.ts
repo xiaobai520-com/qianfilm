@@ -120,20 +120,16 @@ async function loadVideo(url: string, timeout: number, signal?: AbortSignal): Pr
   }
 }
 
-async function loadFrameSource(url: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
+export function frameSourceUrl(url: string): string {
   const path = mediaFallback(url).split(/[?#]/, 1)[0]
-  const local = /^\/media\/[^/]+\.mp4$/i.test(path)
-    ? `${path}?frameAnalysis=1` : ''
+  return /^\/media\/[^/]+\.mp4$/i.test(path) ? `${path}?frameAnalysis=1` : url
+}
+
+async function loadFrameSource(url: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
+  const source = frameSourceUrl(url)
   // 画布取帧必须保证 canvas 同源。绝对 CDN 地址即使能播放，也可能在
   // drawImage 后污染画布，所以识别出本站媒体键时直接走回源接口。
-  if (local) return loadVideo(local, 65_000, signal)
-  try {
-    return await loadVideo(url, 20_000, signal)
-  } catch (error) {
-    throwIfAborted(signal)
-    if (!local) throw error
-    return loadVideo(local, 65_000, signal)
-  }
+  return loadVideo(source, source.startsWith('/media/') ? 65_000 : 20_000, signal)
 }
 
 async function seek(video: HTMLVideoElement, time: number, signal?: AbortSignal): Promise<void> {

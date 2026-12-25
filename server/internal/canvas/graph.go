@@ -32,7 +32,8 @@ type RunSpec struct {
 	NodeKind string `json:"nodeKind"` // text | image | imageEdit | video | audio | storyboard
 	// TaskKind 是这个节点落到哪种生成能力上：image / video / speech / text。
 	// 画布只有 6 种节点，但底层模型能力只有 4 类，计价和 worker 分派都按它走。
-	TaskKind string `json:"taskKind"`
+	TaskKind  string `json:"taskKind"`
+	Operation string `json:"operation,omitempty"`
 
 	Prompt string `json:"prompt"`
 	Text   string `json:"text"`
@@ -43,15 +44,17 @@ type RunSpec struct {
 	ReverseVideos []string `json:"reverseVideos,omitempty"`
 	ReverseImages []string `json:"reverseImages,omitempty"`
 
-	Duration      int     `json:"duration"`
-	GenerateAudio bool    `json:"generateAudio"`
-	Model         string  `json:"model"`
-	Resolution    string  `json:"resolution"`
-	Aspect        string  `json:"aspect"`
-	ImageSize     string  `json:"imageSize,omitempty"`
-	ImageQuality  string  `json:"imageQuality,omitempty"`
-	VoiceID       string  `json:"voiceId"`
-	Speed         float64 `json:"speed"`
+	Duration               int     `json:"duration"`
+	GenerateAudio          bool    `json:"generateAudio"`
+	Model                  string  `json:"model"`
+	Resolution             string  `json:"resolution"`
+	Aspect                 string  `json:"aspect"`
+	ImageSize              string  `json:"imageSize,omitempty"`
+	ImageQuality           string  `json:"imageQuality,omitempty"`
+	ImageReferenceRequired bool    `json:"imageReferenceRequired,omitempty"`
+	ImageUpscale           bool    `json:"imageUpscale,omitempty"`
+	VoiceID                string  `json:"voiceId"`
+	Speed                  float64 `json:"speed"`
 	// Pitch / Style 来自资产音色（AI 按资料生成声音时写进节点 data）。
 	// 画布配音节点以前只认 voiceId + speed，pitch 写死 0，导致绑定的
 	// 设计音色 pitch 不生效（音调对不上）。这里把 pitch / style 一并带下去。
@@ -59,11 +62,14 @@ type RunSpec struct {
 	Style string  `json:"style"`
 
 	// 上游输入（已按端口类型分好类）。
-	Texts    []string     `json:"texts,omitempty"`
-	Images   []string     `json:"images,omitempty"`
-	Videos   []string     `json:"videos,omitempty"`
-	Audios   []string     `json:"audios,omitempty"`
-	Mentions []NamedMedia `json:"mentions,omitempty"`
+	Texts                   []string     `json:"texts,omitempty"`
+	Images                  []string     `json:"images,omitempty"`
+	Videos                  []string     `json:"videos,omitempty"`
+	Audios                  []string     `json:"audios,omitempty"`
+	Dubbing                 []string     `json:"dubbing,omitempty"`
+	Mentions                []NamedMedia `json:"mentions,omitempty"`
+	VoiceReferences         []NamedMedia `json:"voiceReferences,omitempty"` // all model audio inputs, with role bindings when present
+	ExplicitAudioReferences bool         `json:"explicitAudioReferences,omitempty"`
 
 	// 视频生成模式：
 	//
@@ -76,25 +82,30 @@ type RunSpec struct {
 	ReferenceVideos []string `json:"referenceVideos,omitempty"`
 	ReferenceAudios []string `json:"referenceAudios,omitempty"`
 
-	// Describe 上游**非文本节点**自带的画面文字描述（见 upstreamDescribe）。
-	//
-	// 与 Texts 分开：Texts 是「别人写好的台词/剧情」，Describe 是「上一格在画什么」。
-	// 混在一起会让视频提示词出现「剧情与台词参考：上游图片的画面描述：…」这种
-	// 语义错位的句子，模型容易把描述当台词处理。
-	Describe         string     `json:"describe,omitempty"`
-	StyleImages      []string   `json:"styleImages,omitempty"`
-	ClipStart        float64    `json:"clipStart,omitempty"`
-	ClipEnd          float64    `json:"clipEnd,omitempty"`
-	Transition       string     `json:"transition,omitempty"`
-	TransitionLength float64    `json:"transitionLength,omitempty"`
-	JoinClips        []ClipSpec `json:"joinClips,omitempty"`
+	StyleImages       []string        `json:"styleImages,omitempty"`
+	ClipStart         float64         `json:"clipStart,omitempty"`
+	ClipEnd           float64         `json:"clipEnd,omitempty"`
+	Transition        string          `json:"transition,omitempty"`
+	TransitionLength  float64         `json:"transitionLength,omitempty"`
+	JoinClips         []ClipSpec      `json:"joinClips,omitempty"`
+	TimelineAudio     []TimelineAudio `json:"timelineAudio,omitempty"`
+	TimelineAspect    string          `json:"timelineAspect,omitempty"`
+	TimelineSubtitles []Obj           `json:"timelineSubtitles,omitempty"`
+}
+
+type TimelineAudio struct {
+	URL string
+	At  float64
+	ClipSpec
 }
 
 type ClipSpec struct {
-	Start  float64 `json:"start,omitempty"`
-	End    float64 `json:"end,omitempty"`
-	Speed  float64 `json:"speed,omitempty"`
-	Volume float64 `json:"volume,omitempty"`
+	Start     float64 `json:"start,omitempty"`
+	End       float64 `json:"end,omitempty"`
+	Speed     float64 `json:"speed,omitempty"`
+	Volume    float64 `json:"volume,omitempty"`
+	HoldStart float64 `json:"holdStart,omitempty"`
+	HoldEnd   float64 `json:"holdEnd,omitempty"`
 }
 
 // FromMap 从项目 JSON（worker / billing 侧的 map 形态）里取出画布。
@@ -138,7 +149,7 @@ func FindNode(board domain.Canvas, id string) *domain.CanvasNode {
 // TaskKindOf 节点 kind → 底层生成能力。
 //
 // cover 与 image 同能力（都是出图，只是用途是整集封面）；
-// merge 不是「生成」而是「拼接」，单列一类：它不烧模型、按 0 积分计价，
+// timeline 不是「生成」而是「剪辑」，单列一类：它不烧模型、按 0 积分计价，
 // 但要走 worker 的逐项推进，所以必须有一个非空的 TaskKind，
 // 否则 plan.go 会把它当分组节点直接跳过（用户点「运行」按钮毫无反应）。
 func TaskKindOf(nodeKind string) string {
@@ -151,8 +162,8 @@ func TaskKindOf(nodeKind string) string {
 		return "video"
 	case "audio":
 		return "speech"
-	case "merge", "clip":
-		return "merge"
+	case "timeline", "clip":
+		return "timeline"
 	}
 	return ""
 }
@@ -226,6 +237,7 @@ func Upstream(board domain.Canvas, nodeID string) (texts, images, videos, audios
 	for _, n := range board.Nodes {
 		nodes[n.ID] = n
 	}
+	task := TaskKindOf(nodes[nodeID].Kind)
 	for _, e := range board.Edges {
 		if e.To != nodeID {
 			continue
@@ -239,6 +251,10 @@ func Upstream(board domain.Canvas, nodeID string) (texts, images, videos, audios
 			port = outPortOf(from)
 		}
 		val := connectedOutput(board, from, port, nil)
+		if port == "text" && (task == "image" || task == "video") {
+			// A text connection supplies its output, not the source node's prompt.
+			val = dataStr(from.Data, "text")
+		}
 		if val == "" {
 			continue
 		}
@@ -304,7 +320,7 @@ func nodeRefs(d map[string]any) []NamedMedia {
 // 为什么不能直接用 Upstream()：它只回 URL，而 @ 引用要按名字匹配。
 // 两条路各自维护会漂移，所以这里复用同一套「按边找端口取产物」的判定，
 // 只是额外把节点标题带出来。
-func upstreamNamed(board domain.Canvas, nodeID string) []NamedMedia {
+func upstreamNamed(board domain.Canvas, nodeID string, includePendingAudio bool) []NamedMedia {
 	nodes := map[string]domain.CanvasNode{}
 	for _, n := range board.Nodes {
 		nodes[n.ID] = n
@@ -326,7 +342,7 @@ func upstreamNamed(board domain.Canvas, nodeID string) []NamedMedia {
 			continue
 		}
 		val := connectedOutput(board, from, port, nil)
-		if val == "" {
+		if val == "" && !(includePendingAudio && port == "audio") {
 			continue
 		}
 		name := strings.TrimSpace(from.Title)
@@ -348,7 +364,7 @@ func upstreamNamed(board domain.Canvas, nodeID string) []NamedMedia {
 	unique := out[:0]
 	for _, item := range out {
 		key := [2]string{item.Name, item.URL}
-		if seen[key] {
+		if item.URL != "" && seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -368,7 +384,7 @@ func upstreamNamed(board domain.Canvas, nodeID string) []NamedMedia {
 }
 
 func canvasMaterials(board domain.Canvas, node domain.CanvasNode) []NamedMedia {
-	return append(upstreamNamed(board, node.ID), nodeRefs(node.Data)...)
+	return append(upstreamNamed(board, node.ID, node.Kind == "video" || node.Kind == "audio"), nodeRefs(node.Data)...)
 }
 
 func mergeMediaURLs(ordered, remaining []string) []string {
@@ -413,7 +429,7 @@ func GenerationInput(board domain.Canvas, nodeID string) map[string]any {
 // 按长度降序匹配还顺带解决前缀包含：「人物」和「人物形象图」两个节点都在时，
 // `@人物形象图` 不能被「人物」抢走。
 func mentionedNames(prompt string, known ...string) []string {
-	if !strings.Contains(prompt, "@") {
+	if !strings.ContainsAny(prompt, "@＠") {
 		return nil
 	}
 	// 已知名字按字符数降序 —— 长的优先，避免短的前缀抢走长名字。
@@ -431,7 +447,7 @@ func mentionedNames(prompt string, known ...string) []string {
 	seen := map[string]bool{}
 	runes := []rune(prompt)
 	for i := 0; i < len(runes); i++ {
-		if runes[i] != '@' {
+		if runes[i] != '@' && runes[i] != '＠' {
 			continue
 		}
 		// 1) 优先按已知名字匹配（能吃掉名字里的空格）
@@ -543,73 +559,6 @@ func incomingCount(board domain.Canvas, nodeID, port string) int {
 	return count
 }
 
-// 上游描述文本的固定前缀。
-//
-// 前端「用上游内容填充提示词」按钮用的是同一套前缀（web/src/canvas/kinds.ts
-// 的 UPSTREAM_DESC_LABEL）。两边必须逐字一致 —— 用户点过同步之后，
-// 那段文字会整段出现在本节点提示词里，执行时 upstreamForPrompt 靠
-// 「ownPrompt 是否包含它」来去重；前缀差一个字就变成同一段话拼两遍。
-const (
-	descLabelImage = "上游图片的画面描述"
-	descLabelVideo = "上游镜头的画面描述"
-	descLabelAudio = "上游配音台词"
-	descLabelOther = "上游节点的描述"
-)
-
-// upstreamDescribe 收集**非文本节点**上游自带的画面描述。
-//
-// 为什么必须有这一条：Upstream() 只按端口类型取值，图片端口输出的是
-// imageUrl（那张图本身），图片节点写的「谁、在哪、做什么」全程没被带下去。
-// 用户的实际用法是「文本 → 图片 → 视频」，图片这一格往往是他精修过的
-// 画面描述 —— 到了视频节点却完全丢失，只能靠第一帧图去猜动作。
-// 表现就是他反馈的「文本连图片能用上游提示词，图片连视频就不能了」。
-//
-// 刻意只收非文本节点：文本节点的内容已经由 Upstream 从 text 端口带过来了，
-// 这里再收一遍会让同一段文字出现两次（模型会当成两个不同来源的要求）。
-func upstreamDescribe(board domain.Canvas, nodeID string) []string {
-	nodes := map[string]domain.CanvasNode{}
-	for _, n := range board.Nodes {
-		nodes[n.ID] = n
-	}
-	var out []string
-	for _, e := range board.Edges {
-		if e.To != nodeID {
-			continue
-		}
-		from, ok := nodes[e.From]
-		if !ok || from.Kind == "text" || from.Kind == "script" || from.Kind == "shot-breakdown" || from.Kind == "video-switch" {
-			continue
-		}
-		if from.Kind == "style" {
-			if portType(e.FromPort) != "text" {
-				if notes := outputOf(from, "text"); notes != "" {
-					out = append(out, notes)
-				}
-			}
-			continue
-		}
-		text := dataStr(from.Data, "prompt")
-		if text == "" {
-			// 封面/配音这类节点可能只有 text / 没有 prompt。
-			text = dataStr(from.Data, "text")
-		}
-		if text == "" {
-			continue
-		}
-		label := descLabelOther
-		switch from.Kind {
-		case "image", "imageEdit", "cover", "storyboard":
-			label = descLabelImage
-		case "video":
-			label = descLabelVideo
-		case "audio":
-			label = descLabelAudio
-		}
-		out = append(out, label+"："+text)
-	}
-	return out
-}
-
 // upstreamForPrompt 拼上游文本，并剔除「用户已经手动同步进提示词」的那部分。
 //
 // 为什么需要这一步：画布节点卡片上有「用上游文本填充提示词」按钮，点过之后
@@ -660,6 +609,9 @@ func CheckRunnable(p *domain.Project, nodeID string) error {
 	}
 	switch task {
 	case "image":
+		if dataStr(d, "imageUpscaleSource") != "" {
+			break
+		}
 		// 提示词可以完全来自上游文本节点。
 		//
 		// 用户的实际用法就是「先写文本、把文本连到图片」——这种情况下图片节点自己的
@@ -673,30 +625,18 @@ func CheckRunnable(p *domain.Project, nodeID string) error {
 			if node.Kind == "imageEdit" {
 				return fail("图片编辑节点需要写清楚要改什么", 409)
 			}
-			// 图片 → 图片（换风格 / 重画）时，提示词可以整段来自上游图片的描述。
-			// 和视频分支同理：只数文本连线会把这条合法用法拦死。
-			if incomingCount(*p.Canvas, node.ID, "image") == 0 {
-				return fail("这个图片节点还没有提示词，先写一句画面描述", 409)
-			}
+			return fail("这个图片节点还没有提示词：写一句画面描述，或连接文本节点的输出", 409)
 		}
 	case "video":
-		// 视频节点的提示词可以来自三类上游：
-		//   text  → 台词/剧情（文本节点）
-		//   image → 首帧 + 上游图片自己写的画面描述
-		//   video / audio → 只做参考，不提供文字
-		//
-		// 只数 text 连线是不够的：用户按「文本 → 图片 → 视频」连线时，
-		// 视频节点自己的 prompt 常常是空的（画面描述写在图片那一格），
-		// 而图片连的是 image 端口 —— 这里若只数 text，就会在执行前把他拦住，
-		// 报「还没有提示词」。这条正是「图片连视频用不了上游提示词」的一半原因
-		// （另一半在 ResolveRun 的 Describe 收集上）。
-		if dataStr(d, "prompt") == "" &&
-			incomingCount(*p.Canvas, node.ID, "text") == 0 &&
-			incomingCount(*p.Canvas, node.ID, "image") == 0 {
-			return fail("这个视频节点还没有提示词：写一句画面描述，或把图片/文本节点连到左边", 409)
+		if dataStr(d, "prompt") == "" && incomingCount(*p.Canvas, node.ID, "text") == 0 {
+			return fail("这个视频节点还没有提示词：写一句画面描述，或连接文本节点的输出", 409)
 		}
-		if dur := dataInt(d, "duration", 5); dur < 1 || dur > 30 {
-			return fail("视频时长须在 1–30 秒之间", 409)
+		// 这里只做「有没有填时长」的兜底；上限按模型能力走
+		// cfg.ValidateVideoDuration（HappyWan 可到 45 秒，Muse 30 秒，
+		// 其它模型 15 秒）。写死 30 会把 HappyWan 的 31–45 秒节点
+		// 拦在入队阶段，用户看到的就是「后台配了 45 秒，跑任务只让 1–30」。
+		if dur := dataInt(d, "duration", 5); dur < 1 {
+			return fail("视频时长必须大于 0 秒", 409)
 		}
 	case "speech":
 		// 【2026-11-25 用户要求恢复】配音节点不再停用。
@@ -733,13 +673,13 @@ func CheckRunnable(p *domain.Project, nodeID string) error {
 		if dataStr(d, "prompt") == "" {
 			return fail("文本节点还没有提示词，先写清楚要 AI 写什么", 409)
 		}
-	case "merge":
+	case "timeline", "clip":
 		count := incomingCount(*p.Canvas, node.ID, "video")
 		if node.Kind == "clip" && count != 1 {
 			return fail("视频剪辑节点需要连接一段视频", 409)
 		}
 		if count == 0 || count > 40 {
-			return fail("合成节点需连接 1–40 段视频", 409)
+			return fail("时间线需连接 1–40 段视频", 409)
 		}
 		if node.Kind == "clip" {
 			start, _ := d["clipStart"].(float64)
@@ -758,6 +698,10 @@ func CheckRunnable(p *domain.Project, nodeID string) error {
 // 画布节点可以引用项目资产（从素材面板拖进来），这类节点的 data 里存 assetId。
 // 资产图必须转成 /media 路径，否则 provider 侧内联不到图、模型就按文字凭空画。
 func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
+	return ResolveRunWithSpeechModel(p, nodeID, "")
+}
+
+func ResolveRunWithSpeechModel(p *domain.Project, nodeID, speechModel string) (RunSpec, error) {
 	if err := CheckRunnable(p, nodeID); err != nil {
 		return RunSpec{}, err
 	}
@@ -770,20 +714,41 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 
 	d := node.Data
 	spec := specOf(*node, task)
+	if task == "speech" && speechModel != "" {
+		spec.Model = speechModel
+	}
+
+	if spec.ImageUpscale {
+		reference := dataStr(d, "imageUpscaleSource")
+		if reference == "" {
+			// Old in-place upscale nodes add the selected image to their references.
+			for _, ref := range nodeRefs(d) {
+				if ref.Kind == "image" && ref.Name == "当前图片" {
+					reference = ref.URL
+				}
+			}
+		}
+		if reference == "" {
+			_, images, _, _ := Upstream(board, nodeID)
+			if len(images) > 0 {
+				reference = images[0]
+			}
+		}
+		if reference == "" {
+			return RunSpec{}, fail("高清放大需要连接一张原图", 409)
+		}
+		spec.Images = []string{reference}
+		return spec, nil
+	}
 
 	spec.Texts, spec.Images, spec.Videos, spec.Audios = Upstream(board, nodeID)
-	// 上游非文本节点的描述可能是视频提示词的来源，也要参与 @ 解析。
-	spec.Describe = upstreamForPrompt(spec.Prompt, upstreamDescribe(board, nodeID))
 	upstreamText := upstreamForPrompt(spec.Prompt, spec.Texts)
 	var styleNotes []string
 	if node.Kind == "video" || node.Kind == "image" || node.Kind == "imageEdit" {
 		spec.StyleImages, styleNotes = connectedStyles(board, node.ID)
 		prompt := spec.Prompt
-		if node.Kind == "video" && prompt == "" {
+		if prompt == "" {
 			prompt = upstreamText
-			if prompt == "" {
-				prompt = spec.Describe
-			}
 		}
 		ordered, matched := byMention(prompt, canvasMaterials(board, *node))
 		spec.Mentions = matched
@@ -791,11 +756,16 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 		if len(matched) > 0 || node.Kind == "video" {
 			var images, videos, audios []string
 			for _, it := range ordered {
+				if it.URL == "" {
+					continue
+				}
 				switch it.Kind {
 				case "video":
 					videos = append(videos, it.URL)
 				case "audio":
-					audios = append(audios, it.URL)
+					if task != "video" {
+						audios = append(audios, it.URL)
+					}
 				default:
 					images = append(images, it.URL)
 				}
@@ -818,28 +788,48 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 
 	switch task {
 	case "image":
-		// 提示词整段来自上游文本时，它就**是**正文，不能再当「参考文本」拼一遍
-		// —— composeImagePrompt 会同时输出「正文」和「参考文本：…」两段同样的字，
-		// 模型会理解成两个不同来源的要求。
-		// 图片 → 图片同理：上游图自己写的描述可以整段当正文。
-		if spec.Prompt == "" {
-			spec.Prompt = upstreamText
-			if spec.Prompt == "" {
-				spec.Prompt = spec.Describe
-				spec.Describe = ""
+		if dataStr(d, "aiImageStage") == "scene" {
+			// The character-to-scene edge schedules the scene after its cast is
+			// established. Character images are style references, not subjects.
+			for _, edge := range board.Edges {
+				if edge.To != nodeID || (edge.FromPort != "" && portType(edge.FromPort) != "image") {
+					continue
+				}
+				source := FindNode(board, edge.From)
+				if source != nil && dataStr(source.Data, "aiImageStage") == "character" {
+					spec.StyleImages = appendUniqueURL(spec.StyleImages, connectedOutput(board, *source, "image", nil))
+				}
 			}
+		}
+		// These editors pin the image the user saw, even if an upstream result changes.
+		if source := orStr(dataStr(d, "imageAngleSource"), dataStr(d, "imageElementSource")); source != "" {
+			spec.Images = []string{source}
+			spec.StyleImages = nil
 			upstreamText = ""
 		}
-		if spec.Prompt == "" && node.Kind != "imageEdit" {
-			return RunSpec{}, fail("这个图片节点还没有提示词，先写一句画面描述", 409)
+		if spec.Prompt == "" {
+			spec.Prompt = upstreamText
+		}
+		if spec.Prompt == "" {
+			if node.Kind == "imageEdit" {
+				return RunSpec{}, fail("图片编辑节点需要写清楚要改什么", 409)
+			}
+			return RunSpec{}, fail("这个图片节点还没有提示词：写一句画面描述，或连接文本节点的输出", 409)
 		}
 		if node.Kind == "imageEdit" {
 			if len(spec.Images) == 0 {
 				return RunSpec{}, fail("图片编辑节点需要连一张图片作为编辑对象", 409)
 			}
-			spec.Prompt = composeImageEditPrompt(spec, upstreamText)
-		} else {
-			spec.Prompt = composeImagePrompt(spec, upstreamText)
+			spec.Prompt = composeImageEditPrompt(spec)
+		} else if !spec.ImageReferenceRequired {
+			template, _ := d["characterTemplate"].(map[string]any)
+			custom := dataStr(template, "prompt")
+			customSelected := custom != "" && (spec.Prompt == custom || strings.HasSuffix(spec.Prompt, "\n"+custom))
+			if presetPrompt, ok := referenceSheetPrompt(spec.Prompt); ok && !customSelected {
+				spec.Prompt = presetPrompt
+			} else if !customSelected {
+				spec.Prompt = composeImagePrompt(spec)
+			}
 		}
 		if spec.Aspect != "" {
 			spec.Prompt += "\n画面比例 " + spec.Aspect + "。"
@@ -849,33 +839,71 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 		}
 		spec.Prompt += StyleReferenceNote(spec.Images, spec.StyleImages)
 	case "video":
-		// 参考音频只作为音色/对白参考，是否让模型生成声音由 generateAudio 决定，
-		// 不能被参考音频强制关掉（用户会在参数弹层里自己选开关）。
-		// 提示词整段来自上游时，上游正文优先，其次是上游图片/镜头自己的描述。
-		//
-		// 这一条是「图片 → 视频」链路的核心：用户按「文本 → 图片 → 视频」连线，
-		// 图片节点那一格写着精修过的画面描述，视频节点自己的 prompt 往往是空的。
-		// 只认文本节点的上游正文，就会在这里报「视频节点还没有提示词」——
-		// 用户看到的是「文本连图片能用，图片连视频不能用」。
-		if spec.Prompt == "" {
-			spec.Prompt = upstreamText
-			if spec.Prompt == "" {
-				spec.Prompt = spec.Describe
+		selectedAudio := audioMentions(spec.Mentions)
+		spec.ExplicitAudioReferences = len(selectedAudio) > 0
+		var err error
+		spec.VoiceReferences, err = videoAudioReferences(board, *node, selectedAudio)
+		if err != nil {
+			return RunSpec{}, err
+		}
+		if spec.ExplicitAudioReferences {
+			for i, ref := range spec.Mentions {
+				if ref.Kind == "audio" && ref.URL != "" {
+					key := audioReferenceKey(ref.URL)
+					if index := slices.IndexFunc(spec.VoiceReferences, func(audio NamedMedia) bool { return audioReferenceKey(audio.URL) == key }); index >= 0 {
+						spec.Mentions[i].URL = spec.VoiceReferences[index].URL
+					}
+				}
 			}
-			upstreamText = ""
-			spec.Describe = ""
+		}
+		referenceURLs := make(map[string]bool, len(spec.VoiceReferences))
+		for _, ref := range spec.VoiceReferences {
+			if ref.URL == "" {
+				if spec.ExplicitAudioReferences || ref.Kind == "audio-reference" {
+					label := "参考音频"
+					if ref.Name != "" {
+						label += "「" + ref.Name + "」"
+					}
+					return RunSpec{}, fail(label+"尚未生成或上传", 409)
+				}
+				return RunSpec{}, fail("角色「"+ref.Name+"」的音色样本尚未生成或上传", 409)
+			}
+			referenceURLs[audioReferenceKey(ref.URL)] = true
+		}
+		spec.Audios, spec.ReferenceAudios = nil, nil
+		if !spec.ExplicitAudioReferences {
+			for _, edge := range mediaInputs(board, nodeID, "audio") {
+				source := FindNode(board, edge.From)
+				if !isVideoDubbingSource(source) {
+					continue
+				}
+				if url := connectedOutput(board, *source, "audio", nil); url != "" && !referenceURLs[audioReferenceKey(url)] {
+					spec.Dubbing = appendUniqueURL(spec.Dubbing, url)
+				}
+			}
 		}
 		if spec.Prompt == "" {
-			return RunSpec{}, fail("这个视频节点还没有提示词：写一句画面描述，或把图片/文本节点连到左边", 409)
+			spec.Prompt = upstreamText
+		}
+		if spec.Prompt == "" {
+			return RunSpec{}, fail("这个视频节点还没有提示词：写一句画面描述，或连接文本节点的输出", 409)
 		}
 		if style := upstreamForPrompt(spec.Prompt, styleNotes); style != "" {
 			spec.Prompt += "\n" + style
 		}
 		// 采用 SpecOf 读取的节点时长，报价与执行使用同一个已设置的值。
-		if spec.Duration < 1 || spec.Duration > 30 {
-			return RunSpec{}, fail("视频时长须在 1–30 秒之间", 409)
+		// 模型上限由 provider 侧按 cfg.VideoModelCapability 校验，这里不再
+		// 写死 30 秒 —— 否则 HappyWan 45 秒的节点在入队/执行时都会被误杀。
+		if spec.Duration < 1 {
+			return RunSpec{}, fail("视频时长必须大于 0 秒", 409)
 		}
 	case "speech":
+		if provider.IsSeedAudioModel(spec.Model) && strings.TrimSpace(spec.Prompt) != "" {
+			spec.Text = strings.TrimSpace(spec.Prompt)
+		}
+		if dataStr(d, "voiceCharacter") != "" && spec.Text == "" && spec.Prompt == "" {
+			spec.Text = provider.VoiceSampleText
+		}
 		// 【2026-11-25 修复】台词可能写在 prompt 里，不是 text 里。
 		//
 		// 画布上「音频生成」节点的输入框接的是 `PromptPanel`，它绑的是
@@ -894,7 +922,44 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 			upstreamText = ""
 		}
 		if strings.TrimSpace(spec.Text) == "" {
+			if provider.IsSeedAudioModel(spec.Model) {
+				return RunSpec{}, fail("Seed-Audio 需要生成提示词，例如要生成的对白、环境声、配乐或音效；也可以连接有正文的文本节点", 409)
+			}
 			return RunSpec{}, fail("配音节点需要一段台词，可以自己写，也可以把文本节点连到左边", 409)
+		}
+		if provider.IsSeedAudioModel(spec.Model) {
+			if len([]rune(spec.Text)) > 10000 {
+				return RunSpec{}, fail("Seed-Audio 提示词不能超过 10000 个字符", 409)
+			}
+			for _, ref := range nodeRefs(d) {
+				switch ref.Kind {
+				case "audio":
+					spec.Audios = appendUniqueURL(spec.Audios, ref.URL)
+				case "video":
+					spec.Videos = appendUniqueURL(spec.Videos, ref.URL)
+				case "image":
+					spec.Images = appendUniqueURL(spec.Images, ref.URL)
+				}
+			}
+			_, matched := byMention(spec.Text, canvasMaterials(board, *node))
+			if selected := audioMentions(matched); len(selected) > 0 {
+				spec.Audios = nil
+				numberByName := make(map[string]string, len(selected))
+				for _, ref := range selected {
+					if ref.URL == "" {
+						return RunSpec{}, fail("参考音频「"+ref.Name+"」尚未生成或上传", 409)
+					}
+					spec.Audios = append(spec.Audios, ref.URL)
+					numberByName[ref.Name] = fmt.Sprintf("@音频%d", len(spec.Audios))
+				}
+				sort.SliceStable(selected, func(i, j int) bool { return len(selected[i].Name) > len(selected[j].Name) })
+				aliases := make([]string, 0, len(selected)*2)
+				for _, ref := range selected {
+					aliases = append(aliases, "@"+ref.Name, numberByName[ref.Name])
+				}
+				spec.Text = strings.NewReplacer(aliases...).Replace(spec.Text)
+			}
+			break
 		}
 		// 只念真正要念的台词：有引号时取引号内容，剥掉「男声冷峻…」这类
 		// 导演说明和「角色：」标签；否则 TTS 会把整段说明一起读出来。
@@ -969,7 +1034,27 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 			return RunSpec{}, fail("文本节点还没有提示词，先写清楚要 AI 写什么", 409)
 		}
 		spec.Prompt = composeTextPrompt(spec, upstreamText)
-	case "merge":
+	case "timeline", "clip":
+		if node.Kind == "timeline" {
+			spec.TimelineAspect = dataStr(d, "timelineAspect")
+			if cues, ok := d["timelineSubtitles"].([]any); ok {
+				for _, raw := range cues {
+					if cue, ok := raw.(Obj); ok {
+						spec.TimelineSubtitles = append(spec.TimelineSubtitles, cue)
+					}
+				}
+			}
+		}
+		if tracks, ok := d["timeline"].(map[string]any); node.Kind == "timeline" && ok {
+			// The generic upstream scan includes every connected source once.
+			// An edited timeline uses its own order and can repeat or omit sources.
+			spec.Videos = nil
+			spec.Audios = nil
+			if err := resolveTimeline(board, *node, tracks, &spec); err != nil {
+				return RunSpec{}, err
+			}
+			break
+		}
 		videos, err := editVideoInputs(board, *node)
 		if err != nil {
 			return RunSpec{}, err
@@ -985,17 +1070,44 @@ func ResolveRun(p *domain.Project, nodeID string) (RunSpec, error) {
 	return spec, nil
 }
 
-// composeImagePrompt 保留节点提示词，仅补充实际接入的文字与参考图说明。
-func composeImagePrompt(spec RunSpec, upstreamText string) string {
+const expressionGridPrompt = "将同一角色的九种不同面部表情排成严格的 3 行 × 3 列九宫格，每行 3 格，共 9 个等大的独立格子。每格只放一张正脸特写，保持角色、机位和构图一致。不要排成一横排，不要画全身。"
+const faceBodyBoardPrompt = "生成一张左边正面照，右边三视图，三视图分别是：正面，侧面，后面并且三视图不要带头"
+
+// Reference sheets keep the preset's wording instead of adding general image
+// instructions such as forbidding panels. Recognize previously saved versions.
+func referenceSheetPrompt(prompt string) (string, bool) {
+	for _, preset := range []struct {
+		text   string
+		legacy []string
+	}{
+		{faceBodyBoardPrompt, []string{
+			"展示无面部细节全身三视图与清晰正脸特写",
+			"生成一张脸身分离角色板。左侧是一张清晰的正面头像：",
+			"生成一张脸身分离角色板：左侧是一张清晰的正脸特写，",
+			"生成脸身分离角色板：左侧为独立的正脸特写，",
+		}},
+		{"展示全身三视图及正脸、侧脸、发型、衣物、鞋子特写", []string{"生成专业角色档案卡，展示全身主立绘、正脸头像、背面造型和关键配饰细节。"}},
+		{expressionGridPrompt, []string{"生成同一角色的 3×3 表情九宫格，依次展示"}},
+	} {
+		if strings.HasSuffix(prompt, preset.text) {
+			return prompt, true
+		}
+		if preset.text == expressionGridPrompt && strings.HasSuffix(prompt, "展示九种不同的面部表情") {
+			return strings.TrimSuffix(prompt, "展示九种不同的面部表情") + preset.text, true
+		}
+		for _, prefix := range preset.legacy {
+			before, _, found := strings.Cut(prompt, prefix)
+			if found {
+				return strings.TrimSpace(before + preset.text), true
+			}
+		}
+	}
+	return "", false
+}
+
+// composeImagePrompt 保留节点提示词，仅补充参考图说明。
+func composeImagePrompt(spec RunSpec) string {
 	parts := []string{spec.Prompt}
-	if upstreamText != "" {
-		parts = append(parts, "参考文本（据此理解人物身份、场景与动作，不要照抄文字本身）：\n"+upstreamText)
-	}
-	// 上游图片给的画面描述：图片 → 图片（改风格/换景）时它是「上一版画了什么」，
-	// 是唯一能让下游知道该怎么承接的文字来源。
-	if spec.Describe != "" {
-		parts = append(parts, "上游画面描述（沿用它的场景、人物与构图，按下面的要求重画）：\n"+spec.Describe)
-	}
 	if slices.ContainsFunc(spec.Images, func(url string) bool { return !slices.Contains(spec.StyleImages, url) }) {
 		parts = append(parts, "参考图已经给出的部分：脸型、五官一律照参考图，不要另行发挥；"+
 			"发型、发色、肤色、服饰、配饰、体型、年龄等一切以文字描述为准，描述里没提到的才保持和参考图一致。")
@@ -1011,14 +1123,11 @@ func composeImagePrompt(spec RunSpec, upstreamText string) string {
 // 编辑和生成的区别只有一句——「未提及的部分保持不变」。
 // 少了这句，模型会把整张图重画一遍，用户看到的是「我只想改个背景，
 // 结果人物长相也变了」。
-func composeImageEditPrompt(spec RunSpec, upstreamText string) string {
+func composeImageEditPrompt(spec RunSpec) string {
 	var parts []string
 	parts = append(parts, "以提供的图片为原图进行编辑，只修改下面描述的部分。")
 	parts = append(parts, "画面中未提及的人物长相、服装、构图、光线与背景一律保持原样，不要重绘整张图。")
 	parts = append(parts, "编辑要求："+spec.Prompt)
-	if upstreamText != "" {
-		parts = append(parts, "补充参考："+upstreamText)
-	}
 	return strings.Join(parts, "\n")
 }
 
@@ -1062,6 +1171,8 @@ func SpecOf(p *domain.Project, nodeID string) (RunSpec, error) {
 // specOf 把节点的 data 摊平成执行规格（不含上游素材与最终提示词）。
 func specOf(node domain.CanvasNode, task string) RunSpec {
 	d := node.Data
+	upscale := task == "image" && (dataStr(d, "imageUpscaleSource") != "" ||
+		dataStr(d, "imageEditMode") == "upscale" && dataStr(d, "prompt") == provider.LegacyCanvasUpscalePrompt)
 	aspect := dataStr(d, "aspect")
 	if _, exists := d["ratio"].(string); exists {
 		aspect = dataStr(d, "ratio")
@@ -1077,27 +1188,34 @@ func specOf(node domain.CanvasNode, task string) RunSpec {
 		}
 	}
 	duration := dataInt(d, "duration", 5)
+	if task == "video" {
+		if seconds := VideoPromptDuration(dataStr(d, "prompt")); seconds > 0 && seconds == float64(int(seconds)) {
+			duration = int(seconds)
+		}
+	}
 	if node.Kind == "shot-breakdown" {
 		duration = dataInt(d, "duration", 30)
 	}
 	spec := RunSpec{
-		NodeID:        node.ID,
-		NodeKind:      node.Kind,
-		TaskKind:      task,
-		Prompt:        dataStr(d, "prompt"),
-		Text:          dataStr(d, "text"),
-		PromptReverse: promptReverse(d),
-		Duration:      duration,
-		GenerateAudio: dataBool(d, "generateAudio", true),
-		Model:         dataStr(d, "model"),
-		Resolution:    dataStr(d, "resolution"),
-		Aspect:        aspect,
-		ImageSize:     imageSize,
-		ImageQuality:  dataStr(d, "quality"),
-		VoiceID:       dataStr(d, "voiceId"),
-		Speed:         dataFloat(d, "speed", 1),
-		Pitch:         dataFloat(d, "pitch", 0),
-		Style:         dataStr(d, "style"),
+		NodeID:                 node.ID,
+		NodeKind:               node.Kind,
+		TaskKind:               task,
+		Prompt:                 dataStr(d, "prompt"),
+		Text:                   dataStr(d, "text"),
+		PromptReverse:          promptReverse(d),
+		Duration:               duration,
+		GenerateAudio:          dataBool(d, "generateAudio", true),
+		Model:                  dataStr(d, "model"),
+		Resolution:             dataStr(d, "resolution"),
+		Aspect:                 aspect,
+		ImageSize:              imageSize,
+		ImageQuality:           dataStr(d, "quality"),
+		ImageReferenceRequired: task == "image" && (dataStr(d, "imageAngleSource") != "" || dataStr(d, "imageElementSource") != ""),
+		ImageUpscale:           upscale,
+		VoiceID:                dataStr(d, "voiceId"),
+		Speed:                  dataFloat(d, "speed", 1),
+		Pitch:                  dataFloat(d, "pitch", 0),
+		Style:                  dataStr(d, "style"),
 
 		VideoMode:       dataStr(d, "videoMode"),
 		FirstFrame:      dataStr(d, "firstFrame"),
@@ -1105,6 +1223,13 @@ func specOf(node domain.CanvasNode, task string) RunSpec {
 		ReferenceImages: dataStringList(d, "referenceImages"),
 		ReferenceVideos: dataStringList(d, "referenceVideos"),
 		ReferenceAudios: dataStringList(d, "referenceAudios"),
+	}
+	if upscale {
+		spec.Model = provider.RealESRGANModel
+		spec.Prompt, spec.Aspect, spec.ImageSize, spec.ImageQuality = "", "", "", ""
+	} else if spec.ImageReferenceRequired {
+		// The operation has its own model; inherited quality tiers may be incompatible.
+		spec.ImageQuality = ""
 	}
 	if spec.Speed <= 0 {
 		spec.Speed = 1
@@ -1117,6 +1242,7 @@ func specOf(node domain.CanvasNode, task string) RunSpec {
 		// 未设置和旧版 auto 节点默认使用参考图。
 		spec.VideoMode = "reference"
 	}
+	spec.Operation = nodeOperation(node, spec)
 	return spec
 }
 
@@ -1150,7 +1276,7 @@ func Order(board domain.Canvas, nodeIDs []string) ([]string, error) {
 	seen := map[string]bool{}
 	visiting := map[string]bool{}
 	var ordered []string
-	selectedVideo := switchInputs(board)
+	edges := executionEdges(board)
 	var visit func(id string) error
 	visit = func(id string) error {
 		if visiting[id] {
@@ -1161,8 +1287,8 @@ func Order(board domain.Canvas, nodeIDs []string) ([]string, error) {
 		}
 		visiting[id] = true
 		// 上游必须存在且在画布里才递归；引用了已删除节点的连线忽略。
-		for _, e := range board.Edges {
-			if e.To != id || !usesDependency(selectedVideo, e) {
+		for _, e := range edges {
+			if e.To != id {
 				continue
 			}
 			if _, ok := nodes[e.From]; ok {
@@ -1423,7 +1549,7 @@ func OrderOnly(board domain.Canvas, nodeIDs []string) ([]string, error) {
 	seen := map[string]bool{}
 	visiting := map[string]bool{}
 	var ordered []string
-	selectedVideo := switchInputs(board)
+	edges := executionEdges(board)
 	var visit func(id string) error
 	visit = func(id string) error {
 		if visiting[id] {
@@ -1433,8 +1559,8 @@ func OrderOnly(board domain.Canvas, nodeIDs []string) ([]string, error) {
 			return nil
 		}
 		visiting[id] = true
-		for _, e := range board.Edges {
-			if e.To != id || !selected[e.From] || !usesDependency(selectedVideo, e) {
+		for _, e := range edges {
+			if e.To != id || !selected[e.From] {
 				continue
 			}
 			if err := visit(e.From); err != nil {
@@ -1465,11 +1591,10 @@ func TargetDependencies(project map[string]any, nodeIDs []string) map[string][]s
 	for _, id := range nodeIDs {
 		inSet[id] = true
 	}
-	selectedVideo := switchInputs(board)
 	out := make(map[string][]string)
 	seen := make(map[string]map[string]bool)
-	for _, edge := range board.Edges {
-		if !usesDependency(selectedVideo, edge) || !inSet[edge.To] || !inSet[edge.From] {
+	for _, edge := range executionEdges(board) {
+		if !inSet[edge.To] || !inSet[edge.From] {
 			continue
 		}
 		if seen[edge.To] == nil {
@@ -1494,11 +1619,8 @@ func BlockedBy(board domain.Canvas, nodeID string, failed map[string]bool) bool 
 		return false
 	}
 	incoming := map[string][]string{}
-	selectedVideo := switchInputs(board)
-	for _, e := range board.Edges {
-		if usesDependency(selectedVideo, e) {
-			incoming[e.To] = append(incoming[e.To], e.From)
-		}
+	for _, e := range executionEdges(board) {
+		incoming[e.To] = append(incoming[e.To], e.From)
 	}
 	seen := map[string]bool{}
 	var walk func(id string) bool
@@ -1532,9 +1654,41 @@ func switchInputs(board domain.Canvas) map[string]string {
 	return selected
 }
 
-func usesDependency(selectedVideo map[string]string, edge domain.CanvasEdge) bool {
-	source, switched := selectedVideo[edge.To]
-	return !switched || source == edge.From
+func executionEdges(board domain.Canvas) []domain.CanvasEdge {
+	selectedVideo := switchInputs(board)
+	frames := map[string]bool{}
+	for _, node := range board.Nodes {
+		if node.Kind == "video" && dataStr(node.Data, "videoMode") == "frames" {
+			frames[node.ID] = true
+		}
+	}
+	if len(frames) == 0 && len(selectedVideo) == 0 {
+		return board.Edges
+	}
+	nodes := make(map[string]*domain.CanvasNode, len(board.Nodes))
+	for i := range board.Nodes {
+		nodes[board.Nodes[i].ID] = &board.Nodes[i]
+	}
+	edges := make([]domain.CanvasEdge, 0, len(board.Edges))
+	for _, edge := range board.Edges {
+		if source, switched := selectedVideo[edge.To]; switched && source != edge.From {
+			continue
+		}
+		if frames[edge.To] {
+			source := nodes[edge.From]
+			port := portType(edge.FromPort)
+			if port == "" && source != nil {
+				port = outPortOf(*source)
+			}
+			// Reference audio is dormant in frame mode. Direct dubbing is still
+			// a real dependency because it is mixed into the generated video.
+			if port == "audio" && !isVideoDubbingSource(source) {
+				continue
+			}
+		}
+		edges = append(edges, edge)
+	}
+	return edges
 }
 
 // Descendants 返回 nodeID 的全部下游节点（多层，按发现顺序）。

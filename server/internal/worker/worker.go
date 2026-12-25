@@ -46,14 +46,16 @@ type JobRow struct {
 // retryOf / execution / canvas+canvasSteps / library /
 // completedTargets+totalTargets / generationResults。
 type PublicJob struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"projectId"`
-	Kind      string    `json:"kind"`
-	Status    string    `json:"status"`
-	Progress  int       `json:"progress"`
-	Error     string    `json:"error,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Progress  int    `json:"progress"`
+	// Cancelable 只有还没提交到上游服务商时才能取消；提交后前端隐藏取消入口。
+	Cancelable bool      `json:"cancelable"`
+	Error      string    `json:"error,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 
 	RetryOf           string          `json:"retryOf,omitempty"`
 	Execution         *JobExecution   `json:"execution,omitempty"`
@@ -119,7 +121,47 @@ func Public(j *model.Job) PublicJob {
 		applyTargets(&out, j, detail)
 		applyResults(&out, detail)
 	}
+	// 放在解析块外：input 为空或坏 JSON 时也要按状态给出正确的可取消性，
+	// 不能让「排队中」因为解析失败而默认成不可取消。
+	out.Cancelable = jobCancelable(j.Status, detail)
 	return out
+}
+
+func jobCancelable(status string, detail map[string]any) bool {
+	if status != "queued" && status != "running" && status != model.JobAwaitingBonnie {
+		return false
+	}
+	return detail["imageSubmitted"] != true && !hasRemoteTask(detail)
+}
+
+func hasRemoteTask(detail map[string]any) bool {
+	if detail == nil {
+		return false
+	}
+	if value, ok := detail["remoteTask"]; ok && value != nil {
+		return true
+	}
+	targets, _ := detail["targets"].([]any)
+	for _, item := range targets {
+		target, _ := item.(map[string]any)
+		if target == nil {
+			continue
+		}
+		if value, ok := target["remoteTask"]; ok && value != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// RemoteSubmitted 判断任务是否已经把请求提交给上游服务商。
+// 用于取消接口：上游已接单后本地取消只能停轮询，停不掉上游任务。
+func RemoteSubmitted(input string) bool {
+	detail := map[string]any{}
+	if strings.TrimSpace(input) == "" || json.Unmarshal([]byte(input), &detail) != nil {
+		return false
+	}
+	return detail["imageSubmitted"] == true || hasRemoteTask(detail)
 }
 
 func str(v any) string {
@@ -512,7 +554,7 @@ func (s *Store) Recover() {
 		Where("status = ? AND kind <> ?", "running", model.JobInlineCanvasText).
 		Updates(map[string]any{
 			"status": "failed", "progress": 0,
-			"error": "服务重启导致任务中断；结果未知，请核对服务商调用记录后重试，避免重复计费。",
+			"error": "服务重启导致任务中断；结果未知，请核对服务商调用记录。",
 		})
 	if s.settle != nil {
 		for _, id := range ids {
@@ -612,12 +654,19 @@ func (s *Store) setJobProgress(id, runID string, progress int) error {
 // SetJobTerminal 写终态，同样只在任务还活着时生效。
 // 与 SetJobProgress 的区别：允许写 completed/failed，但仍不允许覆盖 cancelled。
 func (s *Store) SetJobTerminal(id, status string, progress int, errMsg string, input ...json.RawMessage) error {
+	return s.setJobTerminal(id, status, progress, errMsg, "", input...)
+}
+
+func (s *Store) setJobTerminal(id, status string, progress int, errMsg, generationCode string, input ...json.RawMessage) error {
 	updates := map[string]any{"status": status, "progress": progress, "updated_at": time.Now()}
 	if errMsg != "" {
 		updates["error"] = errMsg
 	}
 	if len(input) > 0 {
 		updates["input"] = string(input[0])
+	}
+	if generationCode != "" {
+		updates["generation_error_code"] = generationCode
 	}
 	result := s.db.Model(&model.Job{}).
 		Where("id = ? AND status IN ?", id, []string{"queued", "running"}).
@@ -650,7 +699,37 @@ func (s *Store) RequeueBatch(id string, progress int) error {
 // SetJobInput 对应 setJobInput(id, input)。
 func (s *Store) SetJobInput(id string, input json.RawMessage) error {
 	return s.db.Model(&model.Job{}).Where("id = ?", id).
-		Updates(map[string]any{"input": string(input), "updated_at": time.Now()}).Error
+		Updates(map[string]any{
+			"input":      gorm.Expr("CASE WHEN "+imageSubmittedSQL+" THEN JSON_SET(?, '$.imageSubmitted', JSON_EXTRACT('true', '$')) ELSE ? END", string(input), string(input)),
+			"updated_at": time.Now(),
+		}).Error
+}
+
+const imageSubmittedSQL = "IF(JSON_VALID(input), COALESCE(JSON_UNQUOTE(JSON_EXTRACT(input, '$.imageSubmitted')) = 'true', FALSE), FALSE)"
+
+// BeginImageSubmission and Cancel compete on the same row. Local reference
+// preparation can still be cancelled, but after this write only the job can finish.
+func (s *Store) BeginImageSubmission(ctx context.Context, id, runID string) error {
+	current := s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ? AND status = ? AND run_id = ?", id, "running", runID)
+	result := current.Session(&gorm.Session{}).Where("NOT (" + imageSubmittedSQL + ")").Updates(map[string]any{
+		"input": gorm.Expr("JSON_SET(input, '$.imageSubmitted', JSON_EXTRACT('true', '$'))"), "updated_at": time.Now(),
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected > 0 {
+		s.notifyJob(id)
+		return nil
+	}
+	// Another image in the same running batch may already have locked cancellation.
+	var count int64
+	if err := current.Where(imageSubmittedSQL).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return errJobInactive
+	}
+	return nil
 }
 
 // UpdateJobInput 串行化地读-改-写 job.input。
@@ -930,6 +1009,7 @@ func (s *Store) CreateWithCharge(job *model.Job, charge func(*sql.Tx) error) err
 func (s *Store) Cancel(id string) error {
 	result := s.db.Model(&model.Job{}).
 		Where("id = ? AND status IN ?", id, []string{"queued", "running", model.JobAwaitingBonnie}).
+		Where("NOT (" + imageSubmittedSQL + ")").
 		Updates(map[string]any{
 			"status": "cancelled", "progress": 0,
 			"error": "用户取消", "updated_at": time.Now(),
@@ -939,12 +1019,15 @@ func (s *Store) Cancel(id string) error {
 	}
 	if result.RowsAffected == 0 {
 		// 没有活跃任务被取消：要么不存在，要么已结束。
-		var count int64
-		if err := s.db.Model(&model.Job{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		job, err := s.Get(id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperr.NotFound("任务不存在")
+		}
+		if err != nil {
 			return err
 		}
-		if count == 0 {
-			return apperr.NotFound("任务不存在")
+		if (job.Status == "running" || job.Status == "queued") && RemoteSubmitted(job.Input) {
+			return apperr.Conflict("任务已提交到上游服务商，无法取消；请等待它完成")
 		}
 		return apperr.WithStatus(409, "任务已结束")
 	}
@@ -1133,7 +1216,7 @@ func (w *Worker) launch(ctx context.Context, job *model.Job, release func()) {
 				buf := make([]byte, 8<<10)
 				buf = buf[:runtime.Stack(buf, false)]
 				log.Printf("worker: job %s (%s) panic: %v\n%s", job.ID, job.Kind, r, buf)
-				_ = w.store.SetJobTerminal(job.ID, "failed", 0, "任务执行异常，已停止本次生成。可从任务中心重试。")
+				_ = w.store.SetJobTerminal(job.ID, "failed", 0, "任务执行异常，已停止本次生成。请核查任务记录。")
 			}
 		}()
 		w.runJob(ctx, job)
@@ -1243,7 +1326,9 @@ func (w *Worker) runJob(ctx context.Context, job *model.Job) {
 	// 这类任务必须走合成快照，否则 GetForWorker 一定失败、任务永远报「项目不存在」，
 	// 素材库里点「生成 / 重绘」就永远起不来（finish 侧早已支持 finishLibrary）。
 	var project map[string]any
-	if libraryInput(input) {
+	if job.Kind == model.JobBonnieAudio {
+		project = map[string]any{}
+	} else if libraryInput(input) {
 		synthetic, err := w.libraryProject(job.OwnerID, input)
 		if err != nil {
 			done("failed", 0, err.Error())
@@ -1267,7 +1352,7 @@ func (w *Worker) runJob(ctx context.Context, job *model.Job) {
 			done("failed", 0, "项目已归档")
 			return
 		}
-		if inputRevision, ok := input["revision"].(float64); ok && int64(inputRevision) != revision && kind != "canvas-node" {
+		if inputRevision, ok := input["revision"].(float64); ok && int64(inputRevision) != revision && kind != "canvas-node" && kind != domain.EpisodeMergeJob {
 			done("failed", 0, "排队期间项目已修改，请核对后重试。")
 			return
 		}
@@ -1337,7 +1422,7 @@ func (w *Worker) runJob(ctx context.Context, job *model.Job) {
 	// 分镜分批的中间落库：每完成一批就把「当前累计镜头」写进项目。
 	// 默认关闭（原子入库：全部批次成功才写回，中途失败不残留半成品）。
 	// 需要「边生成边看到分镜逐条出现」时，在 .env 设 STORYBOARD_STREAM_PERSIST=true。
-	if (kind == "shots" || kind == "shot-layout") && !libraryInput(input) && w.cfg().StoryboardStreamPersist {
+	if (kind == "shots" || kind == "shot-layout") && input["segmentShotIds"] == nil && !libraryInput(input) && w.cfg().StoryboardStreamPersist {
 		if epID := str(input["episodeId"]); epID != "" {
 			progressCtx = provider.WithBatchPersist(progressCtx, func(done, total int, shots []map[string]any, videoSegments, shotTiming any) {
 				if w.IsCancelled(job.ID) {
@@ -1352,6 +1437,7 @@ func (w *Worker) runJob(ctx context.Context, job *model.Job) {
 					if ep == nil {
 						return nil
 					}
+					preserveSegmentVideos(ep, arr)
 					ep["shots"] = arr
 					if videoSegments != nil {
 						ep["videoSegments"] = videoSegments
@@ -1403,7 +1489,8 @@ func (w *Worker) runJob(ctx context.Context, job *model.Job) {
 			log.Printf("worker: job %s 画布节点 %s 失败: %v", job.ID, str(input[canvas.TargetNodeID]), execErr)
 			return
 		}
-		done("failed", 0, msg)
+		hb.stop()
+		_ = w.store.setJobTerminal(job.ID, "failed", 0, msg, provider.GenerationFailureCode(execErr))
 		log.Printf("worker: job %s (%s) 失败: %v", job.ID, kind, execErr)
 		return
 	}

@@ -42,13 +42,12 @@ http.interceptors.request.use((config) => {
 // 统一错误处理：后端所有错误体都是 { error: "中文提示" }，
 // 这里转成可直接展示的字符串，避免每个调用点都写一遍 if (!res.ok)。
 //
-// 后端没给 error 字段时（典型：rs/cors 拒绝来源，返回 403 + **空 body**），
+// 后端没给 error 字段时（典型：网关/代理直接拒绝，返回 403 + **空 body**），
 // 必须按状态码回落一句能定位的话。历史上这里一律回落「网络异常，请检查连接」，
-// 于是「站点域名不在 ALLOWED_ORIGINS 白名单」这种配置问题会被显示成网络故障，
-// 排查方向直接跑偏（2026-11-16 资产弹窗保存失败就是这么被误判的）。
+// 于是服务器拒绝会被显示成网络故障，排查方向直接跑偏。
 function fallbackMessage(status?: number, code?: string): string {
   if (status === 403) {
-    return '请求被服务器拒绝（403）。若刚改过域名，请确认该站点来源已加入 ALLOWED_ORIGINS 白名单'
+    return '请求被服务器拒绝（403）。请确认后端已更新到最新版本，且 Nginx/网关没有额外拦截 OPTIONS 或请求头'
   }
   if (status === 404) {
     return '接口不存在（404），请确认前后端版本一致'

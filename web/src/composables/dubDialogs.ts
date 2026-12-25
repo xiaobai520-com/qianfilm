@@ -113,6 +113,11 @@ export interface LineDraft {
   line?: DubLine
   characters: Asset[]
   voices: string[]
+  /**
+   * 这一镜的时长（秒）。HappyWan 等模型可生成 45 秒，台词起点不能仍卡在 30。
+   * 不传时保留旧的 30 秒上限。
+   */
+  maxStart?: number
 }
 
 export interface LineValues {
@@ -128,7 +133,7 @@ export interface LineValues {
 }
 
 export function openLineDialog(draft: LineDraft): Promise<LineValues | null> {
-  const { shotId, line } = draft
+  const { shotId, line, maxStart } = draft
   return openShell<LineValues>(t(line ? '编辑配音台词' : '新增配音台词'), (finish) =>
     h(
       'form',
@@ -184,7 +189,7 @@ export function openLineDialog(draft: LineDraft): Promise<LineValues | null> {
               name: 'start',
               type: 'number',
               min: 0,
-              max: 30,
+              max: maxStart && maxStart > 0 ? Math.ceil(maxStart) : 30,
               step: '0.001',
               value: line?.start || 0,
               required: true,

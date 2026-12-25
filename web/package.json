@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "vite",
     "check:sfc": "node scripts/check-sfc-blocks.mjs",
-    "build:engine": "node scripts/engine/build-engine.mjs",
     "build": "node scripts/check-sfc-blocks.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit"

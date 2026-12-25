@@ -68,6 +68,10 @@ func storyboardPlan(project map[string]any, options map[string]any, boundsMin, b
 	if target < 5 || target > 600 {
 		return ShotPlan{}, failPlan("单集目标时长须为 5–600 秒")
 	}
+	return planStoryboard(target, boundsMin, boundsMax)
+}
+
+func planStoryboard(target, boundsMin, boundsMax int) (ShotPlan, error) {
 	minSeconds := boundsMin
 	if minSeconds < 2 {
 		minSeconds = 2

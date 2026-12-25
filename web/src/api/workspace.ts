@@ -1,5 +1,29 @@
 import http from '@/api/http'
-import type { Cue, Project } from '@/types'
+import type { Canvas, Cue, Project } from '@/types'
+
+export interface EpisodeMergeDraft {
+  id: string
+  revision: number
+  board: Canvas
+  export?: { video: string }
+}
+
+function mergePath(project: string, merge?: string) {
+  const path = `/projects/${encodeURIComponent(project)}/episode-merge`
+  return merge ? `${path}/${encodeURIComponent(merge)}` : path
+}
+
+export async function openEpisodeMerge(project: string, episodeIds: string[]) {
+  return (await http.post<EpisodeMergeDraft>(mergePath(project), { episodeIds })).data
+}
+
+export async function getEpisodeMerge(project: string, merge: string) {
+  return (await http.get<EpisodeMergeDraft>(mergePath(project, merge))).data
+}
+
+export async function saveEpisodeMerge(project: string, draft: EpisodeMergeDraft, board: Canvas) {
+  return (await http.put<EpisodeMergeDraft>(mergePath(project, draft.id), { revision: draft.revision, board })).data
+}
 
 /**
  * 工作台全套 API 封装，对齐后端新迁移的原版路由。
@@ -191,59 +215,24 @@ export interface ShotPromptsResult {
  * （「镜头1（0–3秒），中景：描述」）只会看到 description，
  * 看不到子镜头时间轴、场景锚定、逐秒出场、参考图约束这些真正决定画面的话。
  */
-export async function fetchShotPrompts(projectId: string, episodeId: string) {
+export async function fetchShotPrompts(projectId: string, episodeId: string, signal?: AbortSignal) {
   const { data } = await http.get<ShotPromptsResult>(
     `/projects/${projectId}/episodes/${episodeId}/shot-prompts`,
-  )
-  return data
-}
-
-export interface StagingDraft {
-  entries?: import('@/types').StagingEntry[]
-  sceneViews?: string[]
-  sceneCell?: import('@/types').SceneCellSelection | null
-  /** 相机视角摆位使用的机位格；后端会裁成单张机位图再合成。 */
-  cameraCell?: import('@/types').SceneCellSelection | null
-}
-
-/** 保存站位和机位选择，并根据当前底图合成站位参考。 */
-export async function renderStagingFusion(
-  projectId: string,
-  episodeId: string,
-  shotId: string,
-  revision: number,
-  assetId: string,
-  background: string,
-  entries: import('@/types').StagingEntry[],
-  cameraCell?: import('@/types').SceneCellSelection | null,
-) {
-  const { data } = await http.post<Project>(
-    `/projects/${projectId}/episodes/${episodeId}/shots/${shotId}/staging-fusion`,
-    { revision, assetId, background, entries, ...(cameraCell ? { cameraCell } : {}) },
-    { timeout: 120_000 },
-  )
-  return data
-}
-
-export interface StagingPrompt {
-  prompt: string
-  reference?: PromptRef[] | null
-  draftSceneCell?: import('@/types').ShotSceneCell | null
-  /** 当前保存的人物融合图是否与最新站位/路线一致。 */
-  fusionActive?: boolean
-}
-
-export async function previewStagingPrompt(
-  projectId: string,
-  episodeId: string,
-  shotId: string,
-  draft: StagingDraft,
-  signal: AbortSignal,
-) {
-  const { data } = await http.post<StagingPrompt>(
-    `/projects/${projectId}/episodes/${episodeId}/shots/${shotId}/staging-preview`,
-    draft,
     { signal },
+  )
+  return data
+}
+
+export interface PromptTextReplacement {
+  find: string
+  replace: string
+  scope: 'episode' | 'project'
+}
+
+export async function replacePromptText(projectId: string, revision: number, episodeId: string, replacement: PromptTextReplacement) {
+  const { data } = await http.post<{ project: Project; matches: number; prompts: number }>(
+    `/projects/${projectId}/segment-prompts/replace`,
+    { revision, find: replacement.find, replace: replacement.replace, episodeId: replacement.scope === 'episode' ? episodeId : '' },
   )
   return data
 }
@@ -364,6 +353,8 @@ export interface ShotOperation {
   operation: string
   shotId?: string
   segmentId?: string
+  shotOrder?: string[]
+  audioTracks?: Partial<Record<'voice' | 'music', DeliveryAudioTrack | null>>
   captions?: { shotId: string; cues: Cue[] }[]
   text?: string
   start?: number
@@ -375,6 +366,32 @@ export interface ShotOperation {
   at?: number
   transition?: unknown
   offset?: number
+}
+
+export interface DeliveryAudioTrack {
+  name?: string
+  url: string
+  start?: number
+  sourceStart?: number
+  duration?: number
+  fadeIn?: number
+  fadeOut?: number
+  volume?: number
+  loop?: boolean
+}
+
+export interface TimelineMediaItem {
+  id: string
+  name: string
+  image: string
+  imageUrl?: string
+  cover?: string
+  coverUrl?: string
+}
+
+export async function listTimelineMedia(kind: 'music' | 'subtitle-image') {
+  const { data } = await http.get<{ templates: TimelineMediaItem[] }>('/timeline-media', { params: { kind } })
+  return data.templates
 }
 
 export async function shotOperation(projectId: string, episodeId: string, body: ShotOperation) {
@@ -405,12 +422,12 @@ export async function patchSubtitleStyle(projectId: string, episodeId: string, r
 }
 
 export async function exportSegmentVideo(
-  projectId: string, episodeId: string, segmentId: string, revision: number, resolution: number, enhance: boolean, signal: AbortSignal,
+  projectId: string, episodeId: string, segmentId: string, revision: number, resolution: number, signal: AbortSignal,
 ): Promise<Blob> {
   try {
     const { data } = await http.post<Blob>(
       `/projects/${projectId}/episodes/${episodeId}/segments/${segmentId}/export`,
-      { revision, resolution, enhance },
+      { revision, resolution },
       { responseType: 'blob', timeout: 190_000, signal },
     )
     return data
@@ -431,7 +448,7 @@ export async function uploadMedia(kind: 'image' | 'video' | 'audio', file: File,
     reader.onerror = () => reject(new Error('读取文件失败'))
     reader.readAsDataURL(file)
   })
-  const { data } = await http.post<{ url: string; kind: string }>('/upload', { kind, base64 }, { signal })
+  const { data } = await http.post<{ url: string; kind: string; duration?: number }>('/upload', { kind, base64 }, { signal })
   return data
 }
 
@@ -441,6 +458,10 @@ export function exportUrl(projectId: string, format: string, episodeId?: string)
   const q = new URLSearchParams({ format })
   if (episodeId) q.set('episode', episodeId)
   return `/qianapi/projects/${projectId}/export?${q.toString()}`
+}
+
+export function segmentEnhanceVideoUrl(jobId: string): string {
+  return `/qianapi/jobs/${encodeURIComponent(jobId)}/segment-video`
 }
 
 // ---------- 修订历史 ----------
@@ -612,11 +633,12 @@ export interface JobInfo {
   kind: string
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
   progress: number
+  /** 未提交到上游前可取消；false 时前端隐藏取消入口 */
+  cancelable?: boolean
   input?: Record<string, unknown>
   error?: string
   createdAt: string
   updatedAt: string
-  /** 重试来源任务（原 input.retryOf） */
   retryOf?: string
   /** 图片类任务的执行明细（原 publicExecution） */
   execution?: JobExecutionInfo
@@ -669,11 +691,6 @@ export async function getJob(jobId: string) {
   return data
 }
 
-export async function retryJob(jobId: string, quoteHash?: string) {
-  const { data } = await http.post<JobInfo>(`/jobs/${jobId}/retry`, { quoteHash })
-  return data
-}
-
 // ---------- 备份导入 / 偏好 ----------
 
 /** POST /projects/import：导入文字备份 JSON，返回新项目 */
@@ -689,14 +706,32 @@ export interface VideoCatalogRow {
   resolution?: string
   workspace?: string
   freeUntil?: string
+  flatRate?: boolean
   creditsPerCall?: number
   creditsPerSecond?: number
+  creditsPerInputSecond?: number
 }
 
 export interface VideoQualityOptions {
   resolutions: string[]
   /** 单次视频请求可生成的时长区间（秒），由后端模型能力表决定。 */
   duration?: [number, number]
+}
+
+/** 后台「模型与密钥 → 视频」里配置的单个模型能力。 */
+export interface VideoModelCapability {
+  resolutions: string[]
+  minDuration: number
+  maxDuration: number
+  referenceImages?: boolean
+  referenceVideos?: boolean
+  referenceAudios?: boolean
+  audioNeedsVisual?: boolean
+  firstFrame?: boolean
+  lastFrame?: boolean
+  maxImages?: number
+  maxVideos?: number
+  maxAudios?: number
 }
 
 /**
@@ -710,8 +745,11 @@ export interface GenerationCatalogRow {
   kind: string
   model: string
   workspace?: string
+  basePrice?: boolean
   resolution?: string
   freeUntil?: string
+  exactModel?: boolean
+  flatRate?: boolean
   creditsPerCall?: number
   creditsPerSecond?: number
   inputPerThousand?: number
@@ -723,6 +761,10 @@ export interface ImageQualityOptions {
   values: string[]
 }
 
+export type VideoPricingWorkspace = 'story' | 'whole' | 'episodic' | 'canvas'
+
+export type CanvasPromptLimits = Record<'video' | 'image' | 'audio' | 'text', number>
+
 export interface StudioConfig {
   version: string
   mode: string
@@ -730,7 +772,14 @@ export interface StudioConfig {
   ratios: string[]
   videoModels: string[]
   videoQualityOptions?: Record<string, VideoQualityOptions>
-  videoOptionsByWorkspace?: Record<'story' | 'canvas', Record<string, string[]>>
+  /** 每个视频模型最终生效的能力（后台可覆盖，后端校验同源）。 */
+  videoCapabilities?: Record<string, VideoModelCapability>
+  videoOptionsByWorkspace?: Partial<Record<VideoPricingWorkspace, Record<string, string[]>>>
+  videoDefaultsByWorkspace?: Partial<Record<VideoPricingWorkspace, {
+    model: string
+    resolution: string
+    resolutions?: Record<string, string> | null
+  }>>
   videoSupportedResolutions?: Record<string, string[]>
   videoModel: string
   videoResolution: string
@@ -755,9 +804,15 @@ export interface StudioConfig {
   speechModel?: string
   canvasSpeechModel?: string
   canvasSpeechModels?: string[]
+  canvasAgentModels?: Record<'text' | 'image' | 'video' | 'speech', string[]>
   /** 画布节点「自选模型」的候选清单（后端按能力分类，见 handler.ModelCandidates） */
   textModels?: string[]
   imageModels?: string[]
+  /**
+   * 后台配置的模型显示别名，key 形如 "video:wan2.7-t2v"。
+   * 只用于界面文案；模型 ID、套餐权限和计费仍按原名。
+   */
+  modelAliases?: Record<string, string>
   imageQualityOptions?: Record<string, ImageQualityOptions>
   textReady: boolean
   imageReady: boolean
@@ -767,6 +822,11 @@ export interface StudioConfig {
   imageReferenceReady?: boolean
   voiceReady?: boolean
   speechVoices?: string[]
+  speechVoiceLabels?: Record<string, string>
+  seedAudioVoices?: string[]
+  speechModelReady?: Record<string, boolean>
+  speechVoicesByModel?: Record<string, string[]>
+  storySpeechModels?: string[]
   /**
    * 视频单价表（原 /config 的 videoCatalog，服务端由计价规则生成）。
    * 清晰度下拉的「· N 积分/秒」和「当前分段预计 N 积分」都从这里算。
@@ -800,6 +860,9 @@ export interface StudioConfig {
    * false 时前端连页签都不渲染，后端 /novels/catalog/* 同时 404。
    */
   novelCatalogReady?: boolean
+  canvasPromptLimits?: CanvasPromptLimits
+  canvasPromptMaxChars?: number
+  canvasTextMaxChars?: number
   cloud: boolean
   usage?: {
     unlimited?: boolean
@@ -811,6 +874,8 @@ export interface StudioConfig {
     aiLimitsEnabled?: boolean
     aiLimit?: number | null
     aiRemaining?: number | null
+    siteAiLimit?: number | null
+    siteAiRemaining?: number | null
   }
 }
 
@@ -829,6 +894,25 @@ export async function updateProfile(displayName: string) {
 }
 
 /** GET /preferences：服务端偏好（自定义风格等） */
+export interface PCHomeBanner {
+  id: string
+  image: string
+  badge: string
+  title: string
+  subtitle: string
+  link?: string
+}
+
+export async function getHomeStyles() {
+  const { data } = await http.get<{ templates: Array<{ name: string; description: string; imageUrl: string }> }>('/home/styles')
+  return data.templates
+}
+
+export async function getPCHomeBanners() {
+  const { data } = await http.get<{ configured: boolean; banners: PCHomeBanner[] }>('/pc/banners')
+  return data
+}
+
 export async function getPreferences() {
   const { data } = await http.get<{ styles?: string[]; [k: string]: unknown }>('/preferences')
   return data

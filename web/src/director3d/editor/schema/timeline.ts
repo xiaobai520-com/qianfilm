@@ -51,14 +51,10 @@ function nearestPoseKeyframe(
 ): DirectorTimelineKeyframe | undefined {
   let previous: DirectorTimelineKeyframe | undefined;
   for (const keyframe of keyframes) {
-    if (keyframe.time <= time) previous = keyframe;
-    else break;
+    if (keyframe.time > time) break;
+    if (keyframe.posePresetId !== undefined || keyframe.poseControls !== undefined) previous = keyframe;
   }
-  if (previous?.posePresetId !== undefined || previous?.poseControls !== undefined) return previous;
-  return keyframes.find(
-    (keyframe) =>
-      keyframe.posePresetId !== undefined || keyframe.poseControls !== undefined
-  );
+  return previous ?? keyframes.find((keyframe) => keyframe.posePresetId !== undefined || keyframe.poseControls !== undefined);
 }
 
 function sameTuple(a: readonly number[], b: readonly number[]) {
@@ -140,7 +136,7 @@ function applyPose(
       rigType: object.characterRig?.rigType ?? "mannequin",
       posePresetId:
         posePresetId ?? object.characterRig?.posePresetId ?? "stand",
-      controls: moving
+      controls: moving && (object.characterLook || object.characterRig?.rigType !== 'ue4-mannequin')
         ? addLocomotionCycle(controls, posePresetId, time)
         : controls,
     },

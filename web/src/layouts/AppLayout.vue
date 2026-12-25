@@ -24,6 +24,8 @@ import { billingApi } from '@/api/billing'
 import { listJobsPage } from '@/api/workspace'
 import { onJobEvent } from '@/composables/useJobEvents'
 import { openDialog, closeDialog } from '@/composables/dialog'
+import { openBilling } from '@/composables/billingSheet'
+import { openPricing } from '@/composables/pricingDialog'
 import AppIcon from '@/components/AppIcon.vue'
 import NavLangSwitch from '@/components/NavLangSwitch.vue'
 import NavThemeSwitch from '@/components/NavThemeSwitch.vue'
@@ -31,7 +33,6 @@ import { assetUrl } from '@/assets'
 import { mediaUrl } from '@/utils/media'
 import { APP_VERSION, liveMode, dramaReady } from '@/config/studio'
 import {
-  ADMIN_ENTRY_ENABLED,
   DOWNLOAD_ENTRY_ENABLED,
   PROMOTION_ENTRY_ENABLED,
 } from '@/config/features'
@@ -46,13 +47,6 @@ const draftStore = useDraftStore()
 //          ['books','小说库'],['templates','创作模板'],['promotion','推广中心']]
 // 短剧是 v2 新增栏目，排在小说库之后（同样属于「内容源」这一档）。
 // 广场同样新增，跟在创作模板之后 —— 它消费的是「导出后的成片」，是创作链路的下游。
-//
-// 【白模预演入口已下线】2026-11-25 用户要求去掉。
-// 它的能力（81,326 素材 / 13 层天气 / 13 种地形 / 机位分镜 / 8 项导出）
-// 已经全部并进画布里的「3D 导演台」节点，侧边栏再留一个独立入口
-// 会让用户以为这是两个不同的东西、不知道该用哪个。
-// 路由 /truman-map 与 /truman-studio 仍然保留（老链接、书签不报 404），
-// 只是不再出现在导航里。
 const links = [
   { key: 'home', label: '首页', to: '/home' },
   { key: 'projects', label: '项目中心', to: '/projects' },
@@ -60,7 +54,6 @@ const links = [
   { key: 'books', label: '小说库', to: '/books' },
   { key: 'dramas', label: '短剧', to: '/dramas' },
   { key: 'templates', label: '创作模板', to: '/templates' },
-  { key: 'gallery', label: '广场', to: '/gallery' },
   { key: 'promotion', label: '推广中心', to: '/promotion' },
 ] as const
 
@@ -143,6 +136,12 @@ function chooseSpace(id: string) {
 function go(to: string) {
   closeMenus()
   router.push(to)
+}
+
+function openAccountBilling() {
+  closeMenus()
+  accountMenuEl.value?.querySelector('summary')?.focus({ preventScroll: true })
+  openBilling()
 }
 
 function onDocumentPointerDown(e: PointerEvent) {
@@ -326,7 +325,7 @@ onBeforeUnmount(() => {
 
       <div class="tago-main-links">
         <!-- 只在窄屏显示的「购买积分」，原项目挂在 links 前面 -->
-        <a class="membership-mobile-entry" href="/billing" @click.prevent="go('/billing')">
+        <a class="membership-mobile-entry" href="#/billing" aria-haspopup="dialog" @click.prevent="openPricing()">
           {{ t('购买积分') }}
         </a>
         <a
@@ -341,7 +340,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="tago-account">
-        <a class="membership-entry" href="/billing" @click.prevent="go('/billing')">
+        <a class="membership-entry" href="#/billing" aria-haspopup="dialog" @click.prevent="openPricing()">
           <AppIcon name="spark" />
           <span>{{ t('购买积分') }}</span>
         </a>
@@ -431,9 +430,6 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
-            <!-- 与原项目逐项对应：isAdmin / isCloud 分支在新工程恒为真，
-                 所以保留「管理后台」「积分与订单」，顺序不能动 -->
-            <!-- 运营后台是独立构建产物 art-design-pro，部署在 /admin-pro/ -->
             <div class="account-lang">
               <span>{{ t('界面语言') }}</span>
               <NavLangSwitch />
@@ -443,17 +439,9 @@ onBeforeUnmount(() => {
               <a href="/profile" @click.prevent="go('/profile')">
                 <AppIcon name="user" />{{ t('个人中心') }}
               </a>
-              <a
-                v-if="ADMIN_ENTRY_ENABLED && auth.user?.isAdmin"
-                href="/admin-pro/"
-                target="_blank"
-                rel="noopener"
-              >
-                <AppIcon name="settings" />{{ t('管理后台') }}
-              </a>
-              <a href="/billing" @click.prevent="go('/billing')">
+              <button type="button" aria-haspopup="dialog" @click="openAccountBilling">
                 <AppIcon name="spark" />{{ t('积分与订单') }}
-              </a>
+              </button>
               <a href="/teams" @click.prevent="go('/teams')">
                 <AppIcon name="user" />{{ t('团队空间') }}
               </a>

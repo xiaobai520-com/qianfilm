@@ -38,6 +38,7 @@ import (
 	"gorm.io/gorm"
 
 	"qianfilm/internal/apperr"
+	"qianfilm/internal/billing"
 	"qianfilm/internal/middleware"
 	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
@@ -694,12 +695,13 @@ func (h *SingleAgentHandler) streamStep(
 	tools []map[string]any,
 	write func(map[string]any),
 ) (*provider.StreamResult, error) {
-	if cfg == nil || strings.TrimSpace(cfg.TextBase) == "" {
+	base, _ := cfg.TextEndpoint()
+	if strings.TrimSpace(base) == "" {
 		return nil, errors.New("文本模型未配置，请到后台「服务商配置」填写文本模型")
 	}
 	ctx, cancel := context.WithTimeout(run.ctx, 5*time.Minute)
 	defer cancel()
-	finish, err := h.ai.beginTextCall(ctx, user, cfg, messages, tools, 0)
+	finish, err := h.ai.beginTextCall(ctx, user, cfg, billing.CanvasAgentPricing, messages, tools, 0)
 	if err != nil {
 		return nil, err
 	}

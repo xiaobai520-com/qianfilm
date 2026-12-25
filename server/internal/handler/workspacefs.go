@@ -30,6 +30,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -43,6 +44,9 @@ const (
 	// 单文件写入上限，白模预演的场景 JSON 与贴图都在这个量级内。
 	workspaceMaxFileBytes = 256 << 20
 	workspaceMaxReadBytes = 512 << 20
+	// 文本快照会同时变成 string、JSON 响应和客户端字符串，必须单独设一个
+	// 小得多的上限；二进制文件走流式下载，不受这个限制。
+	workspaceMaxSnapshotBytes = 8 << 20
 )
 
 // WorkspaceFS 负责把「工作目录 + 相对路径」映射到真实文件系统，并做越界校验。
@@ -244,6 +248,10 @@ func (h *WorkspaceFSHandler) Read(c *gin.Context) {
 	}
 
 	if c.Query("snapshot") == "1" || c.Query("snapshot") == "true" {
+		if info.Size() > workspaceMaxSnapshotBytes {
+			apperr.Fail(c, apperr.New("文本快照超过 8MB，请改用二进制下载"))
+			return
+		}
 		content, err := os.ReadFile(full)
 		if err != nil {
 			apperr.Fail(c, apperr.New("文件读取失败"))
@@ -270,37 +278,92 @@ func (h *WorkspaceFSHandler) Read(c *gin.Context) {
 }
 
 // Write PUT /workspaces/files/write
+//
+// 请求体直接流式落盘，不再先读进 []byte：单文件上限是 256MB，多个用户
+// 同时上传时把整份内容留在 Go 堆里足以把 API 进程打爆。摘要用 MultiWriter
+// 边写边算，所以返回值仍是内容哈希，不需要为了算 revision 再读一遍。
 func (h *WorkspaceFSHandler) Write(c *gin.Context) {
 	full, err := h.fs.FilePath(h.user(c), c.Query("directory"), c.Query("path"))
 	if err != nil {
 		apperr.Fail(c, err)
 		return
 	}
-	exclusive := c.Query("exclusive") == "1" || c.Query("exclusive") == "true"
-	if exclusive {
-		if _, statErr := os.Stat(full); statErr == nil {
-			apperr.Fail(c, apperr.WithCode(http.StatusConflict, "EEXIST", "文件已存在"))
-			return
-		}
-	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		apperr.Fail(c, apperr.New("目录创建失败"))
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, workspaceMaxFileBytes+1))
+	exclusive := c.Query("exclusive") == "1" || c.Query("exclusive") == "true"
+	body := io.LimitReader(c.Request.Body, workspaceMaxFileBytes+1)
+	digest := sha1.New()
+
+	if exclusive {
+		dst, openErr := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrExist) {
+				apperr.Fail(c, apperr.WithCode(http.StatusConflict, "EEXIST", "文件已存在"))
+			} else {
+				apperr.Fail(c, apperr.New("文件写入失败"))
+			}
+			return
+		}
+		written, copyErr := io.Copy(io.MultiWriter(dst, digest), body)
+		closeErr := dst.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(full)
+			apperr.Fail(c, apperr.New("文件写入失败"))
+			return
+		}
+		if written > workspaceMaxFileBytes {
+			_ = os.Remove(full)
+			apperr.Fail(c, apperr.New("文件超过 256MB 上限"))
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": gin.H{
+			"revision": hex.EncodeToString(digest.Sum(nil)),
+		}})
+		return
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".workspace-*")
 	if err != nil {
 		apperr.Fail(c, apperr.New("文件写入失败"))
 		return
 	}
-	if int64(len(body)) > workspaceMaxFileBytes {
-		apperr.Fail(c, apperr.New("文件超过 256MB 上限"))
-		return
-	}
-	if err := os.WriteFile(full, body, 0o644); err != nil {
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	written, copyErr := io.Copy(io.MultiWriter(tmp, digest), body)
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil {
 		apperr.Fail(c, apperr.New("文件写入失败"))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": gin.H{"revision": Revision(body)}})
+	if written > workspaceMaxFileBytes {
+		apperr.Fail(c, apperr.New("文件超过 256MB 上限"))
+		return
+	}
+	if err := replaceWorkspaceFile(tmpName, full); err != nil {
+		apperr.Fail(c, apperr.New("文件写入失败"))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "ok", "data": gin.H{
+		"revision": hex.EncodeToString(digest.Sum(nil)),
+	}})
+}
+
+// replaceWorkspaceFile 用临时文件替换目标文件。Windows 的 os.Rename 不能
+// 覆盖已存在的文件，需要先删目标；其它平台直接 rename 即可（原子替换）。
+func replaceWorkspaceFile(tmp, full string) error {
+	firstErr := os.Rename(tmp, full)
+	if firstErr == nil {
+		return nil
+	}
+	if runtime.GOOS != "windows" {
+		return firstErr
+	}
+	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return firstErr
+	}
+	return os.Rename(tmp, full)
 }
 
 type renameReq struct {

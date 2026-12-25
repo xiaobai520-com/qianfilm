@@ -118,7 +118,7 @@ func (h *BonnieDramaHandler) validateMCPSchemas() (err error) {
 			err = fmt.Errorf("Bonnie MCP 工具定义无效: %v", recovered)
 		}
 	}()
-	h.newMCPServer(&bonnieMCPPrincipal{})
+	h.newMCPServer(&bonnieMCPPrincipal{User: &model.User{}})
 	return nil
 }
 

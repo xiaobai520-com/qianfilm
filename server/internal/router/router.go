@@ -20,6 +20,7 @@ import (
 	"qianfilm/internal/drama"
 	"qianfilm/internal/handler"
 	"qianfilm/internal/middleware"
+	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/repo"
 	"qianfilm/internal/sms"
@@ -113,12 +114,14 @@ type Deps struct {
 	// Drama 短剧数据源客户端（nil = 未启用，接口回 503）
 	Drama *drama.Client
 	// SMS 腾讯云短信客户端（nil 或未配置 = 发码接口回 503，并说明未配置）
-	SMS    *sms.Client
-	Bonnie *bonnie.Client
-	// AllowedOrigins 额外放行的跨域来源（逗号分隔已切好）。
-	// 小程序/H5 独立域名部署时必须给，否则预检 OPTIONS 直接 403。
+	SMS                      *sms.Client
+	Bonnie                   *bonnie.Client
+	MiniAppID, MiniAppSecret string
+	MiniContentSafety        *handler.MiniContentSafety
+	// AllowedOrigins 额外放行的跨域来源。
+	// 现在默认由 AllowOriginFunc 全放行，这里保留给需要白名单的特殊部署。
 	AllowedOrigins []string
-	// AllowOriginFunc 按来源动态判定（local 环境用：放行任意 localhost 端口）。
+	// AllowOriginFunc 按来源动态判定。默认返回 true，直接放开所有 Origin；
 	// 设置后优先于 AllowedOrigins，见 gin-contrib/cors 的 validOrigin。
 	AllowOriginFunc func(origin string) bool
 }
@@ -159,7 +162,12 @@ func New(d Deps) *gin.Engine {
 	})
 
 	// An in-flight authorization can still send a code to the retired callback URL.
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{apipath.Join("/auth/bonnie/callback")}}), gin.Recovery())
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{apipath.Join("/auth/bonnie/callback")},
+		Skip: func(c *gin.Context) bool {
+			return strings.HasPrefix(c.Request.URL.Path, apipath.Join(provider.SeedAudioReferencePath))
+		},
+	}), gin.Recovery())
 	r.Use(apperr.Recovery()) // 必须在 gin.Recovery 之后，保证错误体格式统一
 
 	// 跨域必须在这里注册，不能放到 main.go 里 engine.Use()。
@@ -171,10 +179,8 @@ func New(d Deps) *gin.Engine {
 	if len(d.AllowedOrigins) > 0 || d.AllowOriginFunc != nil {
 		r.Use(cors.New(cors.Config{
 			AllowOrigins: d.AllowedOrigins,
-			// local 环境按主机放行任意端口（创作端 5199 / 运营后台 3006 / 5173 都过）。
-			// 不设这个时，浏览器带 Origin: http://127.0.0.1:3006 的写请求会被 cors
-			// 直接 AbortWithStatus(403) 且响应体为空 —— 前端拿不到 error 字段，
-			// 只能显示兜底文案「网络异常，请检查连接」，非常难查。
+			// 默认全放行：App / H5 / 小程序 / file:// / 自定义域名的 Origin
+			// 不可穷举，白名单漏一个就会 403，前端通常显示成「网络异常」。
 			AllowOriginFunc: d.AllowOriginFunc,
 			// 小程序 wx.request 不支持 PATCH，见下方 MethodOverride；
 			// 这里仍放行 PATCH，给 H5/直连 HTTP 客户端留正常通道。
@@ -186,7 +192,7 @@ func New(d Deps) *gin.Engine {
 			// 会被 cors 直接 AbortWithStatus(403) 且响应体为空。
 			AllowHeaders: []string{
 				"Content-Type", "Authorization", "X-CSRF-Token", "X-Qianfilm-Workspace",
-				"X-Qianfilm-Token-Auth", "X-Toonflow-Workspace",
+				"X-Qianfilm-Token-Auth", "X-Qianfilm-Client", "X-Toonflow-Workspace",
 				// Bonnie direct MCP (Streamable HTTP).
 				"Mcp-Session-Id", "MCP-Protocol-Version", "Last-Event-ID", "Idempotency-Key",
 			},
@@ -213,7 +219,10 @@ func New(d Deps) *gin.Engine {
 	authH := handler.NewAuthHandler(d.Auth, d.Secure)
 	authH.SetSMS(d.SMS)
 	authH.SetBonnie(d.Bonnie)
+	authH.SetMiniPhone(d.MiniAppID, d.MiniAppSecret)
+	authH.SetMiniContentSafety(d.MiniContentSafety)
 	adminH := handler.NewAdminHandler(d.DB, d.Auth, d.RT)
+	canvasSkills := handler.CanvasSkillHandler{DB: d.DB}
 	adminH.SetJobs(d.Jobs)
 	// 客户端安装包落盘目录（DATA_DIR/apps），为空时上传接口会明确报错
 	adminH.SetDataDir(d.DataDir)
@@ -236,6 +245,7 @@ func New(d Deps) *gin.Engine {
 	editorH := handler.NewEditorHandler(d.Projects)
 	exportH := handler.NewExportHandler(d.Projects, d.FFmpeg, d.FFprobe)
 	workspaceH := handler.NewWorkspaceHandler(d.RT, d.DB, d.FFprobe)
+	workspaceH.SetMiniContentSafety(d.MiniContentSafety)
 	// 白模预演（TrumanMap）节点需要一套真实文件系统读写的宿主接口
 	wsFSH := handler.NewWorkspaceFSHandler(d.DataDir)
 	// 以及一组 /ai/* 模型与生成兼容接口
@@ -262,8 +272,9 @@ func New(d Deps) *gin.Engine {
 	writingH := handler.NewWritingHandler(d.DB, d.Projects)
 	novelCatH := handler.NewNovelCatalogHandler(d.DB, novelCoverDir(d.MediaDir))
 	// 功能开关（后台可关「选题书目」等入口）+ 书目数据集状态/手动导入
-	featH := handler.NewFeaturesHandler(d.DB, d.DataDir, d.Billing)
-	galH := handler.NewGalleryHandler(d.DB, d.DataDir, d.MediaDir, d.FFmpeg)
+	featH := handler.NewFeaturesHandler(d.DB, d.DataDir, d.Billing, d.MiniContentSafety)
+	galH := handler.NewGalleryHandler(d.DB, d.Projects, d.DataDir, d.MediaDir, d.FFmpeg, d.FFprobe)
+	galH.SetMiniContentSafety(d.MiniContentSafety)
 	profileH := handler.NewProfileHandler(d.DB)
 	dramaH := handler.NewDramaHandler(d.Drama)
 	if d.MediaDir != "" {
@@ -279,6 +290,9 @@ func New(d Deps) *gin.Engine {
 	}
 
 	api := r.Group(apipath.Prefix)
+	serveSeedAudioReference := func(c *gin.Context) { provider.ServeSeedAudioReference(c.Writer, c.Request, c.Param("token")) }
+	api.GET(provider.SeedAudioReferencePath+":token", serveSeedAudioReference)
+	api.HEAD(provider.SeedAudioReferencePath+":token", serveSeedAudioReference)
 	api.Use(middleware.Auth(d.Auth))
 	// 媒体地址出网关时统一改写为 OSS/CDN（本地模式为空操作）。
 	api.Use(middleware.MediaPublicURL())
@@ -301,6 +315,7 @@ func New(d Deps) *gin.Engine {
 		a.POST("/phone/code", authH.PhoneCode)
 		a.POST("/register-phone", authH.RegisterWithPhone)
 		a.POST("/login-phone", authH.LoginWithPhone)
+		a.POST("/wechat/mini", authH.WechatPhoneLogin)
 		// 绑定/换绑手机号需要已登录 + CSRF。
 		a.POST("/bind-phone", middleware.RequireUser(), middleware.CSRF(), authH.BindPhone)
 		a.POST("/guest", authH.Guest)
@@ -320,12 +335,27 @@ func New(d Deps) *gin.Engine {
 			mcpGroup := api.Group("/integrations/bonnie/v1")
 			mcpGroup.Use(d.BonnieDrama.MCPAuth())
 			mcpGroup.Any("/mcp", gin.WrapH(d.BonnieDrama.MCPHandler()))
+			mcpGroup.GET(handler.BonnieAudioArtifactPath+":id", d.BonnieDrama.DownloadAudio)
+			mcpGroup.HEAD(handler.BonnieAudioArtifactPath+":id", d.BonnieDrama.DownloadAudio)
 		}
 
 		// 用户协议 / 隐私协议：登录页未登录也要能读，所以放在 RequireUser 之前。
 		api.GET("/legal/:slug", adminH.LegalDoc)
-		// 小程序首页轮播图：匿名可读，只返回已启用的条目。
-		api.GET("/miniapp/banners", adminH.MiniAppBannersPublic)
+		// 首页轮播图：PC 和小程序分开，匿名只读启用条目。
+		api.GET("/miniapp/banners", adminH.BannersPublic(model.BannerMiniApp))
+		if d.MiniContentSafety != nil {
+			api.GET(handler.MiniMediaReviewPath+":file", d.MiniContentSafety.AuditMedia)
+			api.HEAD(handler.MiniMediaReviewPath+":file", d.MiniContentSafety.AuditMedia)
+		}
+		api.GET("/pc/banners", adminH.BannersPublic(model.BannerPC))
+		api.GET("/home/styles", adminH.HomeStyles)
+		api.GET("/timeline-media", adminH.TimelineMedia)
+		api.GET("/home/styles/image/:id", adminH.HomeStyleImage)
+		// Public homepage previews. Private works and personalized feeds still require a session.
+		api.GET("/gallery", galH.Feed)
+		api.GET("/gallery/works/:id", galH.Get)
+		api.GET("/gallery/works/:id/cover", galH.Cover)
+		api.GET("/gallery/works/:id/video", galH.Video)
 
 		// 需要登录 + CSRF 的业务接口
 		s := api.Group("")
@@ -336,6 +366,10 @@ func New(d Deps) *gin.Engine {
 		})
 		{
 			s.GET("/config", workspaceH.Config)
+			s.GET("/canvas/templates", adminH.CanvasTemplates)
+			s.GET("/canvas/skills", canvasSkills.List)
+			s.POST("/canvas/skills", canvasSkills.CreatePersonal)
+			s.DELETE("/canvas/skills/:id", canvasSkills.DeletePersonal)
 			s.GET("/diagnostics", diagH.Inspect)
 			s.GET("/preferences", workspaceH.GetPreferences)
 			s.PATCH("/preferences/locale", workspaceH.PatchLocale)
@@ -433,6 +467,9 @@ func New(d Deps) *gin.Engine {
 			s.PATCH("/projects/:id/episodes/:eid/delivery", wfH.PatchDelivery)
 			s.POST("/projects/:id/episodes/:eid/editor", editorH.Execute)
 			s.POST("/projects/:id/episodes/:eid/segments/:segment/export", exportH.ExportSegment)
+			s.POST("/projects/:id/episode-merge", projH.EpisodeMerge)
+			s.GET("/projects/:id/episode-merge/:mergeId", projH.GetEpisodeMerge)
+			s.PUT("/projects/:id/episode-merge/:mergeId", projH.SaveEpisodeMerge)
 			s.PATCH("/projects/:id/episodes/:eid/dubbing", dubH.Patch)
 
 			// 镜头（capture 需要 ffmpeg）
@@ -442,14 +479,13 @@ func New(d Deps) *gin.Engine {
 			s.POST("/projects/:id/episodes/:eid/shot-asset-replacement", shotH.ReplaceShotAssets)
 			s.POST("/projects/:id/episodes/:eid/shot-asset-replacement/undo", shotH.UndoShotAssetReplacement)
 			s.PATCH("/projects/:id/episodes/:eid/shots/:sid", shotH.Patch)
-			s.POST("/projects/:id/episodes/:eid/shots/:sid/staging-preview", shotH.StagingPreview)
-			s.POST("/projects/:id/episodes/:eid/shots/:sid/staging-fusion", shotH.StagingFusion)
 			s.POST("/projects/:id/episodes/:eid/shots/:sid/capture", shotH.Capture)
 			// 镜头卡片「完整提示词」：返回本集每个镜头/每个分段**真正发给视频模型**的提示词。
 			// 必须是 GET（纯读取，不写库、不烧模型、不生成计费）。
 			s.GET("/projects/:id/episodes/:eid/shot-prompts", shotH.Prompts)
 			// 保存用户在「分段提示词」面板里手改的整段提示词（写 direction.promptOverride）。
 			s.PATCH("/projects/:id/episodes/:eid/segment-prompts", shotH.PatchSegmentPrompts)
+			s.POST("/projects/:id/segment-prompts/replace", shotH.ReplacePromptText)
 			// 批量补封面：给「有视频但没有封面图」的镜头抽帧，写回 generatedLastFrame。
 			// 真实库里大多数镜头只有视频、没跑过分镜图，列表卡片就是一片灰块。
 			s.POST("/projects/:id/episodes/:eid/covers", shotH.SyncCovers)
@@ -494,15 +530,14 @@ func New(d Deps) *gin.Engine {
 			s.POST("/projects/:id/episode-actions", wfH.EpisodeActions)
 			s.POST("/projects/:id/text-drafts", wfH.TextDrafts)
 
-			// 任务队列：创建/列表/详情/取消/重试 + SSE 实时推送
+			// 任务队列：创建/列表/详情/取消 + SSE 实时推送
 			if d.Jobs != nil {
 				s.POST("/projects/:id/jobs", d.Jobs.Enqueue)
 				s.GET("/jobs", d.Jobs.List)
 				s.GET("/jobs/events", d.Jobs.Events)
 				s.GET("/jobs/:id", d.Jobs.Get)
+				s.GET("/jobs/:id/segment-video", d.Jobs.SegmentVideo)
 				s.POST("/jobs/:id/cancel", d.Jobs.Cancel)
-				s.POST("/jobs/:id/retry", d.Jobs.Retry)
-				s.GET("/jobs/:id/retry/quote", d.Jobs.RetryQuote)
 			}
 
 			// 小说库 + 创作模板（对应原 writing-store.mjs）
@@ -538,12 +573,10 @@ func New(d Deps) *gin.Engine {
 			// 广场：导出的成片公开后在这里展示，可评论 / 点赞。
 			// 注意 gin 同一层不能混静态段（lookup / works）与裸参数段，
 			// 所以详情一律挂在 /gallery/works/:id 下，不写 /gallery/:id。
-			s.GET("/gallery", galH.Feed)
 			s.GET("/gallery/lookup", galH.Lookup)
 			s.POST("/gallery/works", galH.Publish)
-			s.GET("/gallery/works/:id", galH.Get)
-			s.GET("/gallery/works/:id/cover", galH.Cover)
-			s.GET("/gallery/works/:id/video", galH.Video)
+			s.POST("/projects/:id/publish-canvas", galH.PublishCanvas)
+			s.POST("/gallery/works/:id/copy-canvas", galH.CopyCanvas)
 			s.POST("/gallery/works/:id/visibility", galH.SetVisibility)
 			s.POST("/gallery/works/:id/remove", galH.Remove)
 			s.POST("/gallery/works/:id/like", galH.Like)
@@ -597,7 +630,9 @@ func New(d Deps) *gin.Engine {
 				b.POST("/admin/promotion/:action/:subid", d.Billing.AdminPromotionAction)
 				b.GET("/admin/credit-policy", d.Billing.AdminCreditPolicy)
 				b.POST("/admin/credit-policy", d.Billing.AdminCreditPolicy)
+				b.GET("/admin/pricing", d.Billing.AdminPricing)
 				b.POST("/admin/pricing", d.Billing.AdminPricingSave)
+				b.POST("/admin/pricing/preview", d.Billing.AdminPricingPreview)
 				b.GET("/admin/pricing/history", d.Billing.AdminPricingHistory)
 				b.POST("/admin/reference-pricing", d.Billing.AdminReferencePricing)
 				// 模型 / 密钥：后台可改、保存即生效（不用改 .env 也不用重启）
@@ -610,6 +645,10 @@ func New(d Deps) *gin.Engine {
 				b.GET("/admin/features", featH.Get)
 				b.POST("/admin/features", featH.Save)
 				b.POST("/admin/features/import", featH.Import)
+				b.GET("/admin/features/storage", featH.GetSiteStorage)
+				b.POST("/admin/features/storage", featH.SaveSiteStorage)
+				b.GET("/admin/subtitles/enhance-prices", featH.GetSegmentEnhancePrices)
+				b.POST("/admin/subtitles/enhance-prices", featH.SaveSegmentEnhancePrices)
 
 				// 系统管理员控制台（对应原 admin.mjs）
 				g := s.Group("/admin")
@@ -650,11 +689,20 @@ func New(d Deps) *gin.Engine {
 			av.POST("/app-versions", adminH.AppVersionSave)
 			av.POST("/app-versions/upload", adminH.AppVersionUpload)
 			av.POST("/app-versions/action", adminH.AppVersionAction)
-			// 小程序首页轮播图：图片 + 角标 / 标题 / 副标题。
-			av.GET("/miniapp-banners", adminH.MiniAppBanners)
-			av.POST("/miniapp-banners", adminH.MiniAppBannerSave)
-			av.POST("/miniapp-banners/upload", adminH.MiniAppBannerUpload)
-			av.POST("/miniapp-banners/action", adminH.MiniAppBannerAction)
+			for _, platform := range []string{model.BannerMiniApp, model.BannerPC} {
+				path := "/" + platform + "-banners"
+				av.GET(path, adminH.Banners(platform))
+				av.POST(path, adminH.BannerSave(platform))
+				av.POST(path+"/upload", adminH.BannerUpload)
+				av.POST(path+"/action", adminH.BannerAction(platform))
+			}
+			av.GET("/canvas-templates", adminH.AdminCanvasTemplates)
+			av.GET("/canvas-skills", canvasSkills.ListOfficial)
+			av.POST("/canvas-skills", canvasSkills.SaveOfficial)
+			av.DELETE("/canvas-skills/:id", canvasSkills.DeleteOfficial)
+			av.POST("/canvas-templates", adminH.SaveCanvasTemplate)
+			av.POST("/canvas-templates/upload", adminH.BannerUpload)
+			av.DELETE("/canvas-templates/:id", adminH.DeleteCanvasTemplate)
 
 			// 客户端下载入口（匿名）：安装包链接要能直接发给外部用户，
 			// 所以不挂 RequireUser，只挂在带 Auth 的 api 组下（Auth 只解析、不强制）。
@@ -667,11 +715,16 @@ func New(d Deps) *gin.Engine {
 			api.POST("/billing/notify/:channel", d.Billing.Notify)
 			api.GET("/billing/alipay-return", d.Billing.AlipayReturn)
 			api.GET("/billing/wechat-callback", d.Billing.WechatCallback)
-			// 小程序虚拟支付的消息推送（MP「开发管理 → 消息推送」填这个地址）。
-			// 微信用 URL 上的 signature/timestamp/nonce + 后台 Token 校验，不依赖登录态。
+			verifyNotifyRoutes(r)
+		}
+		// 同一个小程序只能配置一个消息推送 URL。继续用原有的回调地址，
+		// 同时分发虚拟支付发货和多媒体审核结果。
+		if d.MiniContentSafety != nil {
+			api.GET(billing.XpayNotifyRoute, d.MiniContentSafety.VerifyPush)
+			api.POST(billing.XpayNotifyRoute, func(c *gin.Context) { d.MiniContentSafety.Notify(c, d.Billing) })
+		} else if d.Billing != nil {
 			api.GET(billing.XpayNotifyRoute, d.Billing.XpayVerifyNotify)
 			api.POST(billing.XpayNotifyRoute, d.Billing.XpayNotify)
-			verifyNotifyRoutes(r)
 		}
 	}
 	return r

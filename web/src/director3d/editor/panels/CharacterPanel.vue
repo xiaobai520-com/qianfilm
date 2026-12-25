@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { getCrowdAnchorTransform, useDirectorStore } from '../store/directorStore'
-import { MANNEQUIN_POSE_PRESETS } from '../presets/mannequinPosePresets'
+import { posesForCharacter } from '../presets/mannequinPosePresets'
 import type { PosePresetId } from '../schema/poseSchema'
 import InspectorPanel from '../ui/InspectorPanel.vue'
 import InspectorTextField from '../ui/InspectorTextField.vue'
@@ -235,7 +235,7 @@ function axesFor(group: 'position' | 'rotation' | 'scale') {
       <template v-if="selection.role.characterRig">
         <div class="preset-grid">
           <button
-            v-for="preset in MANNEQUIN_POSE_PRESETS"
+            v-for="preset in posesForCharacter(selection.role)"
             :key="preset.id"
             :class="{ 'is-active': selection.role.characterRig?.posePresetId === preset.id }"
             type="button"

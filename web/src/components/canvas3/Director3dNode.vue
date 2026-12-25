@@ -153,7 +153,7 @@ function onSnapshot(dataUrl: string) {
 
     <DirectorOverlay
       v-if="editing"
-      :instance-id="props.id"
+      :instance-id="props.data.directorSceneId || props.id"
       :project-id="projectId"
       :panorama="panoramaSource"
       @close="close"

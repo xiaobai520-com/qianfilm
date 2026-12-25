@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import type { PromptRef } from '@/api/workspace'
-import type { ShotSceneCell } from '@/types'
 import { t } from '@/i18n'
 import { mediaFallback, mediaUrl } from '@/utils/media'
-import { sceneCellBackground } from '@/utils/scene-grid'
 
 const props = defineProps<{
   text?: string
   textClass?: string
   references?: PromptRef[] | null
-  draftSceneCell?: ShotSceneCell | null
 }>()
 
 const labels = { image: '参考图{0}', video: '参考视频{0}', audio: '参考音频{0}' }
@@ -57,33 +54,14 @@ const dialog = ref<HTMLDialogElement>()
 const preview = ref<Reference>()
 const previewURL = ref('')
 const previewError = ref(false)
-const showFootings = ref(true)
-const gridSize = ref<{ width: number; height: number }>()
-const pendingCrop = computed(() => {
-  const cell = props.draftSceneCell
-  return cell?.url && preview.value?.mediaType === 'image' && mediaFallback(preview.value.url) === mediaFallback(cell.url) ? cell : null
-})
-const cropStyle = computed(() => {
-  const cell = pendingCrop.value
-  if (!cell || !gridSize.value) return undefined
-  const style = sceneCellBackground(previewURL.value, cell.count, cell.index, gridSize.value)
-  return { ...style, '--crop-aspect': style.aspectRatio }
-})
 
 async function openPreview(item: Reference) {
   if (!item.url) return
   preview.value = item
-  previewURL.value = mediaUrl(pendingCrop.value?.gridUrl ?? item.url)
+  previewURL.value = mediaUrl(item.url)
   previewError.value = false
-  showFootings.value = true
-  gridSize.value = undefined
   await nextTick()
   if (dialog.value && !dialog.value.open) dialog.value.showModal()
-}
-
-function captureGridSize(event: Event) {
-  const image = event.currentTarget as HTMLImageElement
-  gridSize.value = { width: image.naturalWidth, height: image.naturalHeight }
 }
 
 function handleMediaError() {
@@ -128,39 +106,9 @@ function handleMediaError() {
           <button type="button" :aria-label="t('关闭预览')" @click="dialog?.close()">✕</button>
         </header>
         <p v-if="previewError" role="alert">{{ t('素材无法加载') }}</p>
-        <template v-else-if="preview.mediaType === 'image'">
-          <img v-if="pendingCrop" class="shot-prompt-grid-source" :src="previewURL" alt="" @load="captureGridSize" @error="handleMediaError" />
-          <div
-            v-if="!pendingCrop || cropStyle"
-            class="shot-prompt-image"
-            :class="{ 'shot-prompt-crop': pendingCrop }"
-            :style="cropStyle"
-            :role="pendingCrop ? 'img' : undefined"
-            :aria-label="pendingCrop ? titledReference(preview) : undefined"
-          >
-            <img v-if="!pendingCrop" :src="previewURL" :alt="titledReference(preview)" @error="handleMediaError" />
-            <template v-if="showFootings">
-              <span
-                v-for="(footing, index) in preview.footings" :key="index"
-                class="shot-prompt-footing"
-                :class="{ 'is-right': footing.x > 50, 'is-top': footing.y < 14 }"
-                :style="{ left: `${footing.x}%`, top: `${footing.y}%`, '--footing-color': footing.color }"
-                aria-hidden="true"
-              ><span>{{ footing.name }}</span></span>
-            </template>
-          </div>
-        </template>
+        <img v-else-if="preview.mediaType === 'image'" :src="previewURL" :alt="titledReference(preview)" @error="handleMediaError" />
         <video v-else-if="preview.mediaType === 'video'" :src="previewURL" controls playsinline preload="metadata" @error="handleMediaError" />
         <audio v-else :src="previewURL" controls preload="metadata" @error="handleMediaError" />
-        <div v-if="!previewError && preview.footings?.length" class="shot-prompt-guide">
-          <label><input v-model="showFootings" type="checkbox" /> {{ t('显示人物站位') }}</label>
-          <span>{{ t('彩点和姓名仅用于预览。发送给视频模型的是干净场景图、人物落脚说明和俯视调度图。') }}</span>
-          <ul v-if="showFootings" class="shot-prompt-footings" :aria-label="t('落脚点')">
-            <li v-for="(footing, index) in preview.footings" :key="index">
-              <i :style="{ backgroundColor: footing.color }" /> {{ footing.name }}<span v-if="footing.note"> · {{ footing.note }}</span>
-            </li>
-          </ul>
-        </div>
       </div>
     </dialog>
   </Teleport>
@@ -219,55 +167,4 @@ button.shot-prompt-ref:focus-visible { outline: 1px solid currentColor; }
 .shot-prompt-preview img,
 .shot-prompt-preview video { display: block; max-width: 100%; max-height: 76dvh; object-fit: contain; }
 .shot-prompt-preview audio { width: min(100%, 600px); }
-.shot-prompt-preview img.shot-prompt-grid-source { display: none; }
-.shot-prompt-image { position: relative; overflow: hidden; max-width: 100%; }
-.shot-prompt-crop { width: min(100%, calc(var(--crop-aspect) * 74dvh)); background-repeat: no-repeat; }
-.shot-prompt-footing {
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  transform: translate(-50%, -50%);
-  border: 2px solid #fff;
-  border-radius: 50%;
-  background: var(--footing-color);
-  box-shadow: 0 0 0 1px #16191f;
-  pointer-events: none;
-}
-.shot-prompt-footing > span {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 0;
-  max-width: min(28vw, 140px);
-  padding: 2px 5px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: rgb(12 16 22 / 92%);
-  color: white;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.shot-prompt-footing.is-right > span { right: 0; left: auto; }
-.shot-prompt-footing.is-top > span { top: calc(100% + 4px); bottom: auto; }
-.shot-prompt-guide {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  width: 100%;
-  gap: 6px 12px;
-  font-size: 12px;
-}
-.shot-prompt-guide label { display: inline-flex; flex: none; align-items: center; gap: 4px; font-weight: 600; white-space: nowrap; }
-.shot-prompt-guide input[type='checkbox'] { flex: none; width: 14px; height: 14px; min-width: 0; margin: 0; padding: 0; }
-.shot-prompt-footings {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 12px;
-}
-.shot-prompt-footings i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
 </style>

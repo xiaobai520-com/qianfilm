@@ -1,154 +1,14 @@
 package provider
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
-	"os"
+	"qianfilm/internal/storage"
 	"regexp"
 	"strings"
-	"time"
-
-	"qianfilm/internal/apperr"
-	"qianfilm/internal/blockingmap"
-	"qianfilm/internal/domain"
-	"qianfilm/internal/storage"
 )
-
-func RenderShotStagingFusion(ctx context.Context, project *domain.Project, shot *domain.Shot, background, cameraBackground, mediaDir, ffmpeg string) (domain.ShotStagingFusion, error) {
-	var result domain.ShotStagingFusion
-	duration := shot.Duration
-	if duration <= 0 || duration > 60 {
-		return result, apperr.New("可融合的镜头时长为 0–60 秒")
-	}
-	var projectMap, shotMap map[string]any
-	projectJSON, err := json.Marshal(project)
-	if err != nil {
-		return result, err
-	}
-	if err := json.Unmarshal(projectJSON, &projectMap); err != nil {
-		return result, err
-	}
-	shotJSON, err := json.Marshal(shot)
-	if err != nil {
-		return result, err
-	}
-	if err := json.Unmarshal(shotJSON, &shotMap); err != nil {
-		return result, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	staging, _ := currentStaging(shotMap)
-	var actors, cameraActors []blockingmap.FusionActor
-	actorIndex := 0
-	for _, entry := range stagingRows(staging, "entries") {
-		assetID := strOf(entry["assetId"])
-		asset := lookAssetByID(projectMap, assetID)
-		if strOf(asset["kind"]) != "character" || boolOf(asset["archived"]) {
-			continue
-		}
-		color := footingColors[actorIndex%len(footingColors)].fill
-		actorIndex++
-		path := sceneEntryPath(entry)
-		camPath := posePath(entry["cameraPath"])
-		hasOverhead := background != "" && (len(path) >= 2 || (entry["x"] != nil && entry["y"] != nil))
-		hasCamera := cameraBackground != "" && (len(camPath) >= 2 || (entry["cameraX"] != nil && entry["cameraY"] != nil))
-		if hasOverhead {
-			look := appearanceAsset(asset, EffectiveLookID(projectMap, shotMap, assetID))
-			url := strOf(look["image"])
-			if url == "" {
-				return result, apperr.Conflict(fmt.Sprintf("请先为「%s」准备角色图", strOf(asset["name"])))
-			}
-			local, err := localFusionImage(ctx, mediaDir, url)
-			if err != nil {
-				return result, apperr.Conflict(fmt.Sprintf("无法读取「%s」的角色图，请检查角色图后重试", strOf(asset["name"])))
-			}
-			actor := blockingmap.FusionActor{
-				Image: local, Turnaround: strOf(look["imageLayout"]) == "turnaround",
-				Position: blockingmap.Point{X: floatOf(entry["x"]), Y: floatOf(entry["y"])},
-				Start:    floatOf(entry["start"]), End: floatOf(entry["end"]),
-				Color: color, HeightRatio: 0.16,
-			}
-			for _, point := range path {
-				actor.Path = append(actor.Path, blockingmap.Waypoint{Point: blockingmap.Point{X: point.X, Y: point.Y}, Time: point.Time})
-			}
-			result.Animated = result.Animated || len(actor.Path) >= 2
-			actors = append(actors, actor)
-		}
-		if hasCamera {
-			actor := blockingmap.FusionActor{
-				Marker:   true,
-				Position: blockingmap.Point{X: floatOf(entry["cameraX"]), Y: floatOf(entry["cameraY"])},
-				Start:    floatOf(entry["start"]), End: floatOf(entry["end"]),
-				Color: color, HeightRatio: 0.42,
-			}
-			for _, point := range camPath {
-				actor.Path = append(actor.Path, blockingmap.Waypoint{Point: blockingmap.Point{X: point.X, Y: point.Y}, Time: point.Time})
-			}
-			result.CameraAnimated = result.CameraAnimated || len(actor.Path) >= 2
-			cameraActors = append(cameraActors, actor)
-		}
-	}
-	if len(actors) == 0 && cameraBackground == "" {
-		return result, apperr.New("请先在草图里放置至少一位人物")
-	}
-	if len(actors) > 0 {
-		source, err := localFusionImage(ctx, mediaDir, background)
-		if err != nil {
-			return result, apperr.Conflict("无法读取场景俯视图，请重新生成")
-		}
-		key := "/media/" + NewID() + ".webp"
-		dst, err := MediaPath(key, mediaDir)
-		if err != nil {
-			return result, err
-		}
-		if err := blockingmap.RenderFusion(ctx, ffmpeg, source, actors, duration, dst); err != nil {
-			_ = os.Remove(dst)
-			log.Printf("[staging] 俯视融合失败: %v", err)
-			return result, apperr.WithStatus(422, "无法合成俯视参考图，请检查角色图片和 FFmpeg 的 WebP 支持后重试")
-		}
-		if storage.Publish(ctx, dst, key, "image/webp") == key && storage.Default().Remote() {
-			_ = os.Remove(dst)
-			return result, apperr.WithStatus(502, "俯视参考图上传失败，请重试")
-		}
-		result.URL = key
-		result.Background = storage.Canonical(background)
-	}
-	if len(cameraActors) > 0 {
-		source, err := localFusionImage(ctx, mediaDir, cameraBackground)
-		if err != nil {
-			return result, apperr.Conflict("无法读取当前机位场景图，请重新选择机位")
-		}
-		key := "/media/" + NewID() + ".webp"
-		dst, err := MediaPath(key, mediaDir)
-		if err != nil {
-			return result, err
-		}
-		if err := blockingmap.RenderFusion(ctx, ffmpeg, source, cameraActors, duration, dst); err != nil {
-			_ = os.Remove(dst)
-			log.Printf("[staging] 机位合成失败: %v", err)
-			return result, apperr.WithStatus(422, "无法合成当前机位站位图，请检查角色图片和 FFmpeg 的 WebP 支持后重试")
-		}
-		if storage.Publish(ctx, dst, key, "image/webp") == key && storage.Default().Remote() {
-			_ = os.Remove(dst)
-			return result, apperr.WithStatus(502, "当前机位站位图上传失败，请重试")
-		}
-		result.CameraURL = key
-	}
-	result.Signature = stagingFusionSignature(shotMap)
-	return result, nil
-}
-
-func localFusionImage(ctx context.Context, mediaDir, url string) (string, error) {
-	if _, err := MediaPath(url, mediaDir); err != nil {
-		return "", err
-	}
-	return storage.LocalizeFile(ctx, mediaDir, storage.Canonical(url))
-}
 
 func stagingFusionSignature(shot map[string]any) string {
 	stage, _ := currentStaging(shot)
@@ -197,12 +57,6 @@ func stagingCameraURL(shot map[string]any) string {
 		return ""
 	}
 	return storage.Canonical(strOf(fusion["cameraUrl"]))
-}
-
-// ShotStagingFusionActive reports whether the saved fusion matches the current
-// staging/duration and can therefore be sent as a reference.
-func ShotStagingFusionActive(shot map[string]any) bool {
-	return hasStagingFusion(shot)
 }
 
 func hasStagingFusion(shot map[string]any) bool {

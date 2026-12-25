@@ -1,4 +1,4 @@
-// Package features 功能开关：运营后台可一键关掉某个前端入口，
+// Package features 功能开关：运营后台可启停全站功能，
 // 不用回滚版本、不用改 .env、不用重启。
 //
 // 与 entitlements（套餐权限）的区别：
@@ -6,7 +6,7 @@
 //   - features 是**全站**开关，管的是「这个功能现在要不要露出来」，
 //     典型场景：某个数据源还没灌数据（点了是空列表）、某个模块要先下线整改。
 //
-// 存储：app_features 单行表，data 是 JSON。读不到记录 = 全用默认值（都开着），
+// 存储：app_features 单行表，data 是 JSON。读不到记录时沿用各项默认值，
 // 所以老库升级上来不用手工建数据。
 package features
 
@@ -21,18 +21,60 @@ import (
 
 	"qianfilm/internal/apperr"
 	"qianfilm/internal/cache"
+	"qianfilm/internal/domain"
 )
 
 const slot = 1
+
+// CanvasPromptLimits 限制各类节点自己填写的提示词。0 表示沿用原有上限。
+type CanvasPromptLimits struct {
+	Video int `json:"video"`
+	Image int `json:"image"`
+	Audio int `json:"audio"`
+	Text  int `json:"text"`
+}
+
+func (l CanvasPromptLimits) Valid() bool {
+	for _, n := range []int{l.Video, l.Image, l.Audio, l.Text} {
+		if n < 0 || n > domain.CanvasPromptMaxChars {
+			return false
+		}
+	}
+	return true
+}
+
+func (l CanvasPromptLimits) ForTask(kind string) int {
+	switch kind {
+	case "video":
+		return l.Video
+	case "image":
+		return l.Image
+	case "speech":
+		return l.Audio
+	case "text":
+		return l.Text
+	default:
+		return 0
+	}
+}
 
 // Snapshot 是一份不可变的开关快照，运行时整体替换指针（无锁读）。
 type Snapshot struct {
 	// NovelCatalog 小说库「选题书目」页签。
 	// false = 前端不显示该页签，后端 /novels/catalog/* 直接 404（"选题书目已在后台关闭"）。
-	NovelCatalog bool `json:"novelCatalog"`
+	NovelCatalog             bool               `json:"novelCatalog"`
+	CanvasPromptLimits       CanvasPromptLimits `json:"canvasPromptLimits"`
+	MiniContentSecurity      bool               `json:"miniContentSecurity"`
+	MiniContentKeyCiphertext string             `json:"-"`
 }
 
-// Default 全部开启：老行为不变，避免升级后功能凭空消失。
+// storedSnapshot includes server-only settings that never go in API responses.
+type storedSnapshot struct {
+	Snapshot
+	MiniContentKeyCiphertext string `json:"miniContentKeyCiphertext,omitempty"`
+}
+
+// Default 保留原有入口；小程序内容安全审核由运营开启。
 func Default() Snapshot { return Snapshot{NovelCatalog: true} }
 
 var current atomic.Pointer[Snapshot]
@@ -75,17 +117,14 @@ func Load(db *sql.DB) (Snapshot, int) {
 		Set(out)
 		return out, 0
 	}
-	// 只认识的字段才覆盖；库里没有 novelCatalog 时保持默认 true。
-	var parsed Snapshot
+	// 新字段未写入旧数据时沿用默认值。
+	parsed := storedSnapshot{Snapshot: Default()}
 	if json.Unmarshal([]byte(raw), &parsed) == nil {
-		// 用指针区分「字段缺失」与「显式 false」：
-		// 缺失（老数据）→ 保持默认 true；显式 false → 关掉。
-		var probe map[string]any
-		if json.Unmarshal([]byte(raw), &probe) == nil {
-			if _, ok := probe["novelCatalog"]; ok {
-				out.NovelCatalog = parsed.NovelCatalog
-			}
+		if !parsed.CanvasPromptLimits.Valid() {
+			parsed.CanvasPromptLimits = CanvasPromptLimits{}
 		}
+		out = parsed.Snapshot
+		out.MiniContentKeyCiphertext = parsed.MiniContentKeyCiphertext
 	}
 	Set(out)
 	return out, rev
@@ -96,7 +135,7 @@ func Save(db *sql.DB, actor string, in Snapshot) (int, error) {
 	if db == nil {
 		return 0, apperr.New("数据库不可用")
 	}
-	raw, err := json.Marshal(in)
+	raw, err := json.Marshal(storedSnapshot{Snapshot: in, MiniContentKeyCiphertext: in.MiniContentKeyCiphertext})
 	if err != nil {
 		return 0, apperr.New("功能开关序列化失败")
 	}

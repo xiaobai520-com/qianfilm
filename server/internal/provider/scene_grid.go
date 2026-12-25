@@ -73,6 +73,40 @@ func withoutMainImageSceneCrops(project, target map[string]any) map[string]any {
 	return target
 }
 
+// Strip retired sketch inputs from new video requests without changing saved
+// shots or the inputs used to resume previously submitted provider tasks.
+func withoutStagingSketch(shot map[string]any) map[string]any {
+	clean := maps.Clone(shot)
+	delete(clean, "stagingFusion")
+	if staging, ok := shot["staging"].(map[string]any); ok {
+		if entries, ok := staging["entries"].([]any); ok {
+			stage := maps.Clone(staging)
+			rows := slices.Clone(entries)
+			for i, raw := range rows {
+				if entry, ok := raw.(map[string]any); ok {
+					row := maps.Clone(entry)
+					for _, key := range []string{"x", "y", "path", "cameraX", "cameraY", "cameraPath"} {
+						delete(row, key)
+					}
+					rows[i] = row
+				}
+			}
+			stage["entries"] = rows
+			clean["staging"] = stage
+		}
+	}
+	if shots, ok := shot["segmentShots"].([]any); ok {
+		children := slices.Clone(shots)
+		for i, raw := range children {
+			if child, ok := raw.(map[string]any); ok {
+				children[i] = withoutStagingSketch(child)
+			}
+		}
+		clean["segmentShots"] = children
+	}
+	return clean
+}
+
 func sceneCellFromMainImage(project, shot map[string]any) bool {
 	cell, _ := shot["sceneCell"].(map[string]any)
 	source := storage.Canonical(strOf(cell["gridUrl"]))
@@ -186,6 +220,9 @@ func sceneCellLine(project, shot map[string]any, refs []map[string]any, offset f
 
 // SceneViewPrompt describes the same rows and columns used by the scene reference preview.
 func SceneViewPrompt(count int) string {
+	if count == 1 {
+		return "输出一张横向 16:9 的单幅场景空镜，选用能看清空间布局和主要陈设的代表性机位。画面连续完整，不分格、不拼图、不出现人物、文字、边框或水印。"
+	}
 	layout, angles := sceneViewLayout(count)
 	return "输出一张横向 16:9 场景机位设定图，严格等分为" + layout + "，每一行从左到右放置指定机位：" + angles +
 		"先确定同一处场景的平面布局，再从这些不同的机位拍摄。各格保持建筑结构、陈设的相对位置、材质、颜色、比例和光线一致，不增删家具、不镜像翻转、不重复机位。" +
@@ -221,7 +258,7 @@ func ProjectSceneGridPrompt(asset, project map[string]any, count int) string {
 	}
 	lines = append(lines, joinProfile(strOf(asset["name"]), propImageDescription(asset), ""))
 	if strOf(asset["image"]) != "" {
-		lines = append(lines, "沿用参考图中的空间布局和陈设。若参考图也是宫格，只取其中的场景设定，按本次指定的机位和格数重新绘制。")
+		lines = append(lines, "沿用参考图中的空间布局和陈设。若参考图是宫格，只取其中的场景设定，按本次指定的机位和版式重新绘制。")
 	}
 	lines = append(lines, strOf(asset["imagePrompt"]), SceneViewPrompt(count))
 	return strings.Join(compactStrings(lines), "\n")

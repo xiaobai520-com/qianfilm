@@ -239,9 +239,9 @@ func (h *LibraryHandler) SuggestProfile(c *gin.Context) {
 		apperr.Fail(c, apperr.New("仅角色可以识别资料"))
 		return
 	}
-	cfg, err := provider.LoadConfig()
-	if err != nil {
-		apperr.Fail(c, err)
+	cfg := h.rt.Get()
+	if cfg == nil {
+		apperr.Fail(c, apperr.WithStatus(http.StatusServiceUnavailable, "模型服务配置未就绪"))
 		return
 	}
 	// 单个人物的小任务，超时给 90 秒：比整剧生成短，但慢通道也够用。
@@ -356,6 +356,9 @@ func (h *LibraryHandler) patchProjectAsset(c *gin.Context, userID, assetID strin
 // 两者字段语义完全一致，所以合并成一处，避免两边规则漂移（比如一边支持
 // speechVoice、另一边漏了）。
 func applyAssetPatch(a *domain.Asset, raw map[string]json.RawMessage) error {
+	if err := applyAssetAnnotations(a, raw["imageAnnotations"]); err != nil {
+		return err
+	}
 	// 这一次补丁到底改了哪些「媒体字段」。结尾的固化必须只同步被改的那些，
 	// 否则就是灾难：
 	//   用户切到「麻衣」，随手改个角色名 → 顶层主图被灌进麻衣 → 麻衣的图没了。
@@ -447,6 +450,9 @@ func applyAssetPatch(a *domain.Asset, raw map[string]json.RawMessage) error {
 				a.VoiceHistory = hist
 			}
 		}
+	}
+	if err := applySeedAudioVoicePatch(a, raw["seedAudioVoice"]); err != nil {
+		return err
 	}
 	if v, ok := raw["voiceSample"]; ok {
 		if err := applyAssetVoiceSample(a, v); err != nil {

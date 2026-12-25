@@ -40,6 +40,59 @@ type VoiceDesign struct {
 const VoiceDesignJob = "voice-design"
 const VoiceSampleName = "AI 生成音色样本"
 const VoiceSampleText = "你好，很高兴参演这部剧，让我们一起创造奇迹。"
+const RoleVoiceBindingKey = "roleVoiceBinding"
+
+type RoleVoiceBinding struct {
+	ID    string
+	Speed float64
+	Pitch float64
+}
+
+// Signature lets a queued job detect a different voice selection before it
+// spends credits or replaces the character's sample.
+func (v RoleVoiceBinding) Signature() string {
+	return fmt.Sprintf("%g/%g/%s", v.Speed, v.Pitch, v.ID)
+}
+
+func VoiceDesignCharacter(project map[string]any, assetID string) (map[string]any, error) {
+	asset := lookAssetByID(project, assetID)
+	if asset == nil || boolOf(asset["archived"]) {
+		return nil, apperr.NotFound("角色不存在")
+	}
+	if strOf(asset["kind"]) != "character" {
+		return nil, apperr.New("仅角色可以生成音色")
+	}
+	return asset, nil
+}
+
+func BoundRoleVoice(asset map[string]any, speechModel string) RoleVoiceBinding {
+	voice := RoleVoiceBinding{Speed: 1}
+	if IsSeedAudioModel(speechModel) {
+		voice.ID = strings.TrimSpace(strOf(asset["seedAudioVoice"]))
+		return voice
+	}
+	saved, _ := asset["speechVoice"].(map[string]any)
+	voice.ID = strings.TrimSpace(strOf(saved["voiceId"]))
+	if voice.ID != "" {
+		if speed := floatOf(saved["speed"]); speed > 0 {
+			voice.Speed = speed
+		}
+		voice.Pitch = floatOf(saved["pitch"])
+	}
+	return voice
+}
+
+func (c *Config) ValidateBoundRoleVoice(voice RoleVoiceBinding) error {
+	c = c.ForModelPlatform("speech", c.SpeechModel)
+	if IsSeedAudioModel(c.SpeechModel) {
+		if !containsString(c.SeedAudioVoiceIDs(), voice.ID) {
+			return apperr.Conflict("这个 Seed-Audio 音色未在后台配置，请重新选择")
+		}
+	} else if (c.SpeechProvider == BeatAPIProvider && !containsString(c.SpeechVoices, voice.ID)) || !speechVoiceAllowed(c, voice.ID) {
+		return apperr.Conflict("所选音色在当前配音模型中不可用，请重新选择")
+	}
+	return c.AssertReady("speech")
+}
 
 // VoiceDesignRequest 设计音色要看的「人物资料 + 形象」。
 //
@@ -58,6 +111,7 @@ type VoiceDesignRequest struct {
 	Description       string
 	VisualDescription string
 	Accent            string
+	Direction         string
 	// Taken 同剧其他角色已经占用的音色，避免一屋子人一个嗓子。
 	Taken []string
 }
@@ -98,20 +152,29 @@ const voiceDesignSystem = `你是影视剧的配音导演，负责给角色写�
 // 这是「同一个演员不同状态」的量级，而不是「换了个物种」。
 const voicePitchLimit = 4
 
-func VoiceDesignInput(project map[string]any, assetID string) (VoiceDesignRequest, error) {
-	a := lookAssetByID(project, assetID)
-	if a == nil || boolOf(a["archived"]) {
-		return VoiceDesignRequest{}, apperr.NotFound("角色不存在")
+func VoiceDesignInput(project, jobInput map[string]any) (VoiceDesignRequest, error) {
+	if jobInput["seedAudioPrompt"] != nil || jobInput["seedAudioRefs"] != nil {
+		return VoiceDesignRequest{}, apperr.Conflict("本次输入用于 Seed-Audio，请重新选择 Seed-Audio 后提交；未改用传统配音生成")
 	}
-	if strOf(a["kind"]) != "character" {
-		return VoiceDesignRequest{}, apperr.New("仅角色可以生成音色")
+	assetID := strOf(jobInput["assetId"])
+	direction, err := apperr.Text(strOf(jobInput["voiceDirection"]), "本次音色要求", 1500, false)
+	if err != nil {
+		return VoiceDesignRequest{}, err
+	}
+	a, err := VoiceDesignCharacter(project, assetID)
+	if err != nil {
+		return VoiceDesignRequest{}, err
 	}
 	profile, _ := a["profile"].(map[string]any)
 	input := VoiceDesignRequest{
 		Name: strOf(a["name"]), Gender: strOf(profile["gender"]), Age: strOf(profile["age"]),
 		Era: strOf(profile["era"]), Class: strOf(profile["class"]), Occupation: strOf(profile["occupation"]),
 		Description: strOf(a["description"]), VisualDescription: strOf(a["visualDescription"]),
-		Personality: stringsOfAny(a["personality"]), Traits: stringsOfAny(a["traits"]), Accent: strOf(a["accent"]),
+		Personality: stringsOfAny(a["personality"]), Traits: stringsOfAny(a["traits"]), Accent: assetAccent(a),
+		Direction: direction,
+	}
+	if age := ageNumberBeforeSui(direction); age > 0 {
+		input.Age = normalizeAge(itoaStr(age))
 	}
 	if err := validateVoiceDesignInput(input); err != nil {
 		return VoiceDesignRequest{}, err
@@ -129,7 +192,7 @@ func VoiceDesignInput(project map[string]any, assetID string) (VoiceDesignReques
 }
 
 func validateVoiceDesignInput(req VoiceDesignRequest) error {
-	if strings.TrimSpace(req.Description) == "" && strings.TrimSpace(req.VisualDescription) == "" &&
+	if strings.TrimSpace(req.Direction) == "" && strings.TrimSpace(req.Description) == "" && strings.TrimSpace(req.VisualDescription) == "" &&
 		strings.TrimSpace(req.Occupation) == "" && len(req.Personality) == 0 {
 		return apperr.New("请先填写角色简介或形象描述，再生成音色")
 	}
@@ -181,6 +244,17 @@ func DesignVoice(ctx context.Context, client *http.Client, cfg *Config, req Voic
 		return fallback, nil
 	}
 	out := normalizeVoiceDesign(parsed, req)
+	cfg = cfg.ForModelPlatform("speech", cfg.SpeechModel)
+	if cfg.SpeechProvider == BeatAPIProvider && !containsString(cfg.SpeechVoices, out.VoiceID) {
+		// Seed TTS uses its own presets. The generated description is sent as
+		// its voice instruction rather than trying to synthesize a MiniMax ID.
+		for _, id := range cfg.SpeechVoices {
+			out.VoiceID = id
+			if !containsString(req.Taken, id) {
+				break
+			}
+		}
+	}
 	out.Model = cfg.TextModel
 	out.Source = "live"
 	out.Usage, _ = resp["usage"].(map[string]any)
@@ -222,8 +296,16 @@ func voiceDesignUser(req VoiceDesignRequest) string {
 		field("辨识特征", strings.Join(req.Traits, "、"))
 	}
 	field("口音", req.Accent)
+	if req.Accent != "" {
+		b.WriteString("\n以以上角色口音为准，不根据场景所在地或其它角色替换方言。")
+	}
 	field("人物简介", oneLine(req.Description, 800))
 	field("形象描述", oneLine(req.VisualDescription, 400))
+	if req.Direction != "" {
+		b.WriteString("\n\n【本次音色要求】\n")
+		b.WriteString(req.Direction)
+		b.WriteString("\n优先保留这里明确指定的声音质感、表达方式与发音；人物资料只补充没有指定的细节。不要朗读音色要求。")
+	}
 
 	if len(req.Taken) > 0 {
 		b.WriteString("\n\n【同一部剧里其它角色已有的声音特征（要区分开，别撞嗓子）】\n")
@@ -329,7 +411,7 @@ func normalizeVoiceDesign(in map[string]any, req VoiceDesignRequest) VoiceDesign
 	// 返回的短描述做选角，否则「中年、粗糙」很容易被模型压缩成「女性声音」。
 	clues := voiceClues(req, desc)
 
-	id := voiceBaseFor(want, age, clues, exclude, req.Name)
+	id := voiceBaseFor(want, age, clues, exclude, req.Name, req.Accent)
 	if id == "" {
 		id = pickVoiceFor(want, age, exclude, req.Name)
 	}
@@ -345,7 +427,7 @@ func normalizeVoiceDesign(in map[string]any, req VoiceDesignRequest) VoiceDesign
 		if spec, ok := VoiceSpecOf(legacyID); ok {
 			genderOK := want == "" || spec.Gender == want
 			ageOK := voiceAgeOK(ageBand(age), spec.Age, true)
-			if genderOK && ageOK && !containsString(exclude, legacyID) {
+			if genderOK && ageOK && !containsString(exclude, legacyID) && !mismatchedRegionalVoice(spec, req.Accent) {
 				id = legacyID
 			}
 		}
@@ -382,6 +464,7 @@ func normalizeVoiceDesign(in map[string]any, req VoiceDesignRequest) VoiceDesign
 // 模型负责写人话，代码负责守住用户明确写出的性别、年龄和声音特征。
 func voiceClues(req VoiceDesignRequest, modelVoice string) string {
 	parts := []string{
+		req.Direction,
 		modelVoice,
 		req.Gender,
 		req.Age,
@@ -416,7 +499,9 @@ func adjustDesignByVoice(out *VoiceDesign, desc string, req VoiceDesignRequest) 
 	}
 	// 清亮 / 干净 / 高亢 / 尖锐 → 往上抬
 	if hitAny(d, "清亮", "干净", "高亢", "尖", "亮", "脆") {
-		out.Pitch += 1
+		if !hitAny(req.Direction, "沙哑", "粗糙", "粗粝", "磨砂", "烟嗓") || hitAny(req.Direction, "高亢", "高音", "音高偏高") {
+			out.Pitch += 1
+		}
 	}
 	// 疲惫 / 虚弱 / 气息不足 → 往上抬一点（气声重的人实际基频偏软偏薄）
 	if hitAny(d, "疲惫", "虚弱", "气不足", "有气无力", "病态") {
@@ -550,7 +635,7 @@ func hasNegation(win string) bool {
 //
 // 同分时用名字哈希决定，保证同一个角色每次得到同一个基底 ——
 // 用户重新点一次「AI 生成音色」，不能换一把完全不相关的嗓子。
-func voiceBaseFor(gender, age, desc string, taken []string, seed string) string {
+func voiceBaseFor(gender, age, desc string, taken []string, seed, accent string) string {
 	band := ageBand(age)
 	words := voiceKeywordHits(desc)
 	order := map[string]int{"儿童": 0, "少年": 1, "青年": 2, "中年": 3, "老年": 4}
@@ -580,7 +665,7 @@ func voiceBaseFor(gender, age, desc string, taken []string, seed string) string 
 
 	var pool []VoiceSpec
 	for _, v := range voiceCatalog {
-		if gender != "" && v.Gender != gender {
+		if (gender != "" && v.Gender != gender) || mismatchedRegionalVoice(v, accent) {
 			continue
 		}
 		// 年龄档先做**硬筛选**，再谈相似度。
@@ -597,7 +682,7 @@ func voiceBaseFor(gender, age, desc string, taken []string, seed string) string 
 	}
 	if len(pool) == 0 && band != "" {
 		for _, v := range voiceCatalog {
-			if gender != "" && v.Gender != gender {
+			if (gender != "" && v.Gender != gender) || mismatchedRegionalVoice(v, accent) {
 				continue
 			}
 			if !voiceAgeOK(band, v.Age, false) {
@@ -666,6 +751,12 @@ func voiceBaseFor(gender, age, desc string, taken []string, seed string) string 
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(seed + gender + age + desc))
 	return bestPool[int(h.Sum32())%len(bestPool)]
+}
+
+func mismatchedRegionalVoice(v VoiceSpec, accent string) bool {
+	// The generic southern preset does not promise any particular dialect.
+	return strings.Contains(v.Role, "南方") && accent != "" &&
+		!strings.Contains(accent, "南方口音") && !strings.HasPrefix(accent, "浓重口音")
 }
 
 // voiceKeywordHits 从声音描述里抽出会影响音色档案匹配的关键词。

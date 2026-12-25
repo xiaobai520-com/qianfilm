@@ -16,10 +16,11 @@ import { useAuthStore } from '@/stores/auth'
 import BonnieLoginForm from '@/components/BonnieLoginForm.vue'
 import { getConfig, updateProfile, type StudioConfig } from '@/api/workspace'
 import { openDialog, closeDialog } from '@/composables/dialog'
+import { openBilling } from '@/composables/billingSheet'
 import { toast } from '@/composables/toast'
 import { t } from '@/i18n'
 import http from '@/api/http'
-import { ADMIN_ENTRY_ENABLED, PROMOTION_ENTRY_ENABLED } from '@/config/features'
+import { PROMOTION_ENTRY_ENABLED } from '@/config/features'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -35,7 +36,6 @@ const isLive = computed(() => config.value?.mode === 'live')
 
 const navLinks = computed(() =>
   [
-    { href: '#/billing', label: '积分与订单' },
     { href: '#/teams', label: '团队空间' },
     // 推广中心入口隐藏时整条去掉，不留死链（页面本身还在）。
     ...(PROMOTION_ENTRY_ENABLED ? [{ href: '#/promotion', label: '推广中心' }] : []),
@@ -50,13 +50,14 @@ const storageLine = computed(() => {
   const u = usage.value
   if (u.unlimited) return t('管理员 · 存储与项目额度不受限')
   const used = ((u.usedBytes || 0) / 1048576).toFixed(1)
-  const max = ((u.maxBytes || 0) / 1048576).toFixed(0)
+  if (u.maxBytes == null) return t('已使用 {0} MB · 个人不限', used)
+  const max = (u.maxBytes / 1048576).toFixed(0)
   return t('已使用 {0} / {1} MB', used, max)
 })
 
 const projectLine = computed(() => {
   const u = usage.value
-  return t('项目 {0} / {1}', u.projects || 0, u.unlimited ? t('不限') : u.maxProjects || 0)
+  return t('项目 {0} / {1}', u.projects || 0, u.maxProjects ?? t('不限'))
 })
 
 /** AI 额度：aiLimitsEnabled===false 时走「暂不设上限」分支 */
@@ -65,13 +66,21 @@ const aiLine = computed(() => {
   if (u.aiLimitsEnabled === false) {
     return t('今日已记录 {0} 次调用，暂不设置次数上限', u.aiUsed ?? 0)
   }
+  if (u.siteAiLimit != null && u.aiLimit == null) {
+    return t('今日全站剩余 {0} / {1} 项 · 个人不限', u.siteAiRemaining ?? '—', u.siteAiLimit)
+  }
   return t('今日生成剩余 {0} / {1} 项', u.aiRemaining ?? '—', u.aiLimit ?? '—')
 })
+
+/** 后台别名优先，未配置时显示原模型名。 */
+function configModelLabel(kind: 'text' | 'image' | 'video' | 'speech', id: string) {
+  return config.value?.modelAliases?.[`${kind}:${id}`] || id
+}
 
 const textLine = computed(() => {
   const c = config.value
   if (isLive.value && c?.textReady) {
-    return t('文本：{0}', `${c.textProviderLabel || ''} · ${c.textModel || ''}`)
+    return t('文本：{0}', `${c.textProviderLabel || ''} · ${c.textModel ? configModelLabel('text', c.textModel) : ''}`)
   }
   return t('文本：{0}', t('演示草稿，尚未启用真实生成'))
 })
@@ -82,7 +91,7 @@ const imageLine = computed(() =>
 
 const videoLine = computed(() => {
   const c = config.value
-  if (isLive.value && c?.videoReady) return t('视频：{0}', `${t('已配置')} · ${c.videoModel || ''}`)
+  if (isLive.value && c?.videoReady) return t('视频：{0}', `${t('已配置')} · ${c.videoModel ? configModelLabel('video', c.videoModel) : ''}`)
   return t('视频：{0}', t('可上传已有片段'))
 })
 
@@ -214,9 +223,7 @@ onMounted(() => {
     </div>
 
     <div class="actions">
-      <a v-if="ADMIN_ENTRY_ENABLED && auth.user?.isAdmin" class="btn primary" href="/admin-pro/" target="_blank" rel="noopener">{{
-        t('管理后台')
-      }}</a>
+      <button class="btn" type="button" aria-haspopup="dialog" @click="openBilling()">{{ t('积分与订单') }}</button>
       <a v-for="l in navLinks" :key="l.href" class="btn" :href="l.href">{{ t(l.label) }}</a>
     </div>
 

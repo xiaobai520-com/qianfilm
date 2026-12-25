@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"qianfilm/internal/cache"
 	"qianfilm/internal/domain"
 	"qianfilm/internal/middleware"
+	"qianfilm/internal/model"
 	"qianfilm/internal/provider"
 	"qianfilm/internal/repo"
 )
@@ -45,6 +47,7 @@ type createProjectReq struct {
 	CreationMode string `json:"creationMode"`
 	TextModel    string `json:"textModel"`
 	ImageModel   string `json:"imageModel"`
+	VideoModel   string `json:"videoModel"`
 	Language     string `json:"language"`
 	Ratio        string `json:"ratio"`
 	Duration     int    `json:"duration"`
@@ -316,6 +319,19 @@ func (h *ProjectHandler) Create(c *gin.Context) {
 	} else {
 		imageModel = ""
 	}
+	videoModel, err := apperr.Text(body.VideoModel, "视频模型", 100, false)
+	if err != nil {
+		apperr.Fail(c, err)
+		return
+	}
+	if creationMode == "canvas" {
+		videoModel = ""
+	} else if videoModel != "" {
+		if err := h.billing.validateProjectVideoSelection(middleware.CurrentUser(c), videoModel, creationMode); err != nil {
+			apperr.Fail(c, err)
+			return
+		}
+	}
 
 	// 画布模式允许空提示词，其他模式必填
 	required := creationMode != "canvas"
@@ -333,8 +349,8 @@ func (h *ProjectHandler) Create(c *gin.Context) {
 	p := &domain.Project{
 		ID: newID(), Title: title, Prompt: prompt,
 		InputMode: inputMode, Style: style,
-		SceneGridCount: domain.DefaultSceneGridCount,
-		CreationMode:   creationMode, TextModel: textModel, ImageModel: imageModel, Language: language, Ratio: ratio,
+		SceneGridCount: domain.SingleSceneImage,
+		CreationMode:   creationMode, TextModel: textModel, ImageModel: imageModel, VideoModel: videoModel, Language: language, Ratio: ratio,
 		Duration: duration, EpisodeCount: count,
 		Outline: "", OutlineConfirmed: false,
 		Episodes: []domain.Episode{},
@@ -408,6 +424,32 @@ func (h *ProjectHandler) Update(c *gin.Context) {
 			if err := h.billing.validateProjectImageSelection(middleware.CurrentUser(c), p.ImageModel); err != nil {
 				return err
 			}
+		}
+		if p.CharacterTemplateID != previous.CharacterTemplateID || p.CharacterTemplateName != previous.CharacterTemplateName {
+			p.CharacterTemplateName, p.CharacterTemplatePrompt = "", ""
+			if p.CharacterTemplateID != "" && p.CharacterTemplateID != "portrait" {
+				var template model.CanvasTemplate
+				if err := tx.Where("id = ? AND kind = ? AND enabled = ?", p.CharacterTemplateID, "character", true).Take(&template).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return apperr.NotFound("形象模板已下架，请重新选择")
+					}
+					return err
+				}
+				p.CharacterTemplateName, p.CharacterTemplatePrompt = template.Name, template.Prompt
+			}
+		}
+		if p.SceneImageTemplateID != previous.SceneImageTemplateID || p.SceneImageTemplateName != previous.SceneImageTemplateName {
+			p.SceneImageTemplateName = ""
+			if p.SceneImageTemplateID != "" {
+				template, err := repo.RequireSceneImageRule(tx, p.SceneImageTemplateID)
+				if err != nil {
+					return err
+				}
+				p.SceneGridCount = template.SceneGridCount
+				p.SceneImageTemplateName = template.Name
+			}
+		} else if p.SceneGridCount != previous.SceneGridCount {
+			p.SceneImageTemplateID, p.SceneImageTemplateName = "", ""
 		}
 		if p.CreationMode == "canvas" && p.Canvas != previous.Canvas {
 			return saveCanvasMediaHistory(tx, owner, p, &previous)

@@ -12,6 +12,8 @@
  * 这里按同样结构重写；AI 生成类动作已全部接入真实后端（runJob → SSE 等待结果）。
  */
 import { computed, h, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
+import type { ManagedCanvasTemplate } from '@/canvas3/managedTemplates'
+import CanvasTemplateDialog from '@/components/canvas3/CanvasTemplateDialog.vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import AssetCard from '@/components/AssetCard.vue'
@@ -25,7 +27,7 @@ import { useProjectStore } from '@/stores/project'
 import { assetKinds, creationModeNames, durationLabel, fmt, stageNames } from '@/utils/format'
 import { mediaUrl } from '@/utils/media'
 import { isCanvasProject } from '@/utils/projectRoute'
-import { imageModel, imageModels, imageReady, isCloud, liveMode, storyTextModels, videoReady, voiceDesignEnabled, voiceReady } from '@/config/studio'
+import { imageModel, imageModels, imageReady, isCloud, liveMode, modelLabel, storyTextModels, videoReady, voiceDesignEnabled, voiceReady } from '@/config/studio'
 
 // 解包 studio 配置的响应式 ref，模板表达式里直接当布尔值用
 const imageReadyOn = computed(() => imageReady.value)
@@ -131,11 +133,22 @@ const scriptNeedsRecognition = computed(() => {
   return !!e && (scriptDraft.value !== (e.script || '') || (e.recognizedAssetIds == null && !(e.assetsConfirmed && episodeAssets.value.length)))
 })
 
-const sceneGridCount = computed<6 | 9 | 12>(() => {
-  const count = project.value?.sceneGridCount
-  return count === 6 || count === 12 ? count : 9
-})
 const imageSettingsSaving = ref(false)
+const imageTemplatePicker = ref<'character' | 'scene-rule'>()
+
+async function saveImageTemplate(template: ManagedCanvasTemplate) {
+  const picker = imageTemplatePicker.value
+  imageTemplatePicker.value = undefined
+  if (!picker) return
+  if (!project.value || imageSettingsSaving.value) return
+  imageSettingsSaving.value = true
+  try {
+    await store.save(picker === 'character' ? { characterTemplateId: template.id } : { sceneImageTemplateId: template.id })
+    toast(t(picker === 'character' ? '形象模板已保存' : '场景生图规则已保存'))
+  } catch (err) {
+    toast(err instanceof Error ? err.message : t('保存失败'), true)
+  } finally { imageSettingsSaving.value = false }
+}
 /** 本集资产生图模型：只列套餐开放的图片模型，默认第一项。 */
 const assetImageModel = ref('')
 const assetImageModelOptions = computed(() => {
@@ -172,20 +185,6 @@ async function saveAssetImageModel() {
   try {
     await store.save({ imageModel: model })
     toast(t('生图模型已保存'))
-  } catch (err) {
-    toast(err instanceof Error ? err.message : t('保存失败'), true)
-  } finally {
-    imageSettingsSaving.value = false
-  }
-}
-
-async function saveSceneGridCount(event: Event) {
-  const count = Number((event.target as HTMLSelectElement).value)
-  if (![6, 9, 12].includes(count) || !project.value || imageSettingsSaving.value) return
-  imageSettingsSaving.value = true
-  try {
-    await store.save({ sceneGridCount: count as 6 | 9 | 12 })
-    toast(t('场景图片设置已保存'))
   } catch (err) {
     toast(err instanceof Error ? err.message : t('保存失败'), true)
   } finally {
@@ -433,6 +432,25 @@ function scheduleSilentRefresh() {
 async function cancelActiveJob() {
   const j = activeJob.value
   if (!j) return
+  if (j.cancelable === false) {
+    toast(t('任务已提交到上游服务商，无法取消'), true)
+    return
+  }
+  const mediaLabel = j.kind === 'video'
+    ? t('视频')
+    : (j.kind === 'image' || j.kind === 'shot-image' || j.kind === 'batch' ? t('图片') : '')
+  if (mediaLabel) {
+    const ok = await confirmDialog(
+      t('{0}正在生成，取消后本次生成会立即停止，已产生的进度不会保留。确定取消吗？', mediaLabel),
+      {
+        title: t('取消生成任务'),
+        confirmText: t('取消任务'),
+        cancelText: t('继续生成'),
+        danger: true,
+      },
+    )
+    if (!ok) return
+  }
   try {
     await cancelJob(j.id)
     activeJob.value = null
@@ -451,7 +469,9 @@ async function runJob(
 ): Promise<boolean> {
   const p = project.value
   if (!p) return false
+  const voiceGeneration = kind === 'voice-design'
   if (jobRunning.value) {
+    if (voiceGeneration) throw new Error(t('已有任务在执行中，请等待完成'))
     toast(t('已有任务在执行中，请等待完成'), true)
     return false
   }
@@ -474,10 +494,11 @@ async function runJob(
         quoteHash = quote.hash
       }
     } catch (err) {
+      if (voiceGeneration) throw err
       const message = err instanceof Error ? err.message : ''
       // 计价未配置（409「此模型尚未配置积分计价」）必须拦下，否则用户以为免费；
       // 纯网络抖动则放行，避免计价接口偶发失败就阻断创作。
-      if (input.imageReferenceMode || /积分|计价|收费|冻结/.test(message)) {
+      if (input.imageReferenceMode || /积分|计价|收费|冻结|场景生图规则/.test(message)) {
         toast(message, true)
         return false
       }
@@ -500,7 +521,8 @@ async function runJob(
         const state = await getJob(job.id)
         return { status: state.status, error: state.error }
       },
-      input.imageReferenceMode ? 8_000 : undefined,
+      input.imageReferenceMode || voiceGeneration ? 8_000 : undefined,
+      voiceGeneration ? 13 * 60 * 1000 : undefined,
     )
     if (result.status === 'completed') {
       toast(doneMsg)
@@ -508,9 +530,11 @@ async function runJob(
       outlineDraft.value = store.current?.outline || ''
       return true
     }
+    if (voiceGeneration) throw new Error(result.error || t('音频生成未完成'))
     toast(result.error || '任务未完成', true)
     return false
   } catch (err) {
+    if (voiceGeneration) throw err
     toast(err instanceof Error ? err.message : '任务发起失败', true)
     return false
   } finally {
@@ -1336,10 +1360,10 @@ async function projectSettings() {
   ]
   const textModels: Array<[string, string]> = [
     ['', t('跟随套餐默认模型')],
-    ...storyTextModels.value.map((model): [string, string] => [model, model]),
+    ...storyTextModels.value.map((model): [string, string] => [model, modelLabel('text', model)]),
   ]
   if (p.textModel && !textModels.some(([model]) => model === p.textModel)) {
-    textModels.push([p.textModel, t('{0}（当前不可用）', p.textModel)])
+    textModels.push([p.textModel, t('{0}（当前不可用）', modelLabel('text', p.textModel))])
   }
   const values = await formDialog(
     t('项目配置'),
@@ -1667,7 +1691,7 @@ onScopeDispose(() => {
           <span :style="{ width: `${activeJob.progress}%` }" />
         </div>
         <a href="/jobs" @click.prevent="router.push('/jobs')">{{ t('查看任务') }}</a>
-        <button class="btn ghost small" type="button" @click="cancelActiveJob">{{ t('取消') }}</button>
+        <button v-if="activeJob.cancelable !== false" class="btn ghost small" type="button" @click="cancelActiveJob">{{ t('取消') }}</button>
       </div>
 
       <main class="work-content" :class="`stage-${stage}`">
@@ -1904,34 +1928,34 @@ onScopeDispose(() => {
             <div class="asset-image-settings-head">
               <div>
                 <h3>{{ t('图片设置') }}</h3>
-                <p>{{ t('统一控制本项目角色和场景的设定图版式，详情弹窗不再单独设置。') }}</p>
               </div>
               <span v-if="imageSettingsSaving" class="settings-saving">{{ t('保存中…') }}</span>
             </div>
             <div class="asset-image-settings-grid">
               <div class="asset-image-setting-group">
-                <strong>{{ t('角色') }}</strong>
-                <span class="settings-choice">{{ t('角色三视图 + 面部特写') }}</span>
-                <small>{{ t('正面、侧面、背面均从头顶到脚底完整呈现。') }}</small>
+                <strong>{{ t('形象模板') }}</strong>
+                <button class="btn small image-template-button" type="button" :disabled="busy || archived || imageSettingsSaving" @click="imageTemplatePicker = 'character'">
+                  <span>{{ project?.characterTemplateName || t('选择形象模板') }}</span><span aria-hidden="true">›</span>
+                </button>
               </div>
-              <label class="asset-image-setting-group">
-                <strong>{{ t('场景') }}</strong>
-                <select :value="sceneGridCount" :disabled="busy || archived || imageSettingsSaving" @change="saveSceneGridCount">
-                  <option :value="6">{{ t('6 宫格 · 六个机位') }}</option>
-                  <option :value="9">{{ t('9 宫格 · 九个机位（默认）') }}</option>
-                  <option :value="12">{{ t('12 宫格 · 十二个机位') }}</option>
-                </select>
-                <small>{{ t('生成场景图时按不同机位输出一张宫格设定图。') }}</small>
-              </label>
+              <div class="asset-image-setting-group">
+                <strong>{{ t('场景生图规则') }}</strong>
+                <button class="btn small image-template-button" type="button" :disabled="busy || archived || imageSettingsSaving" @click="imageTemplatePicker = 'scene-rule'">
+                  <span>{{ project?.sceneImageTemplateName || t('选择场景生图规则') }}</span><span aria-hidden="true">›</span>
+                </button>
+              </div>
               <label v-if="assetImageModelOptions.length" class="asset-image-setting-group">
                 <strong>{{ t('生图模型') }}</strong>
                 <select v-model="assetImageModelValue" :disabled="busy || archived || imageSettingsSaving" @change="saveAssetImageModel">
-                  <option v-for="model in assetImageModelOptions" :key="model" :value="model">{{ model }}</option>
+                  <option v-for="model in assetImageModelOptions" :key="model" :value="model">{{ modelLabel('image', model) }}</option>
                 </select>
-                <small>{{ t('只显示当前套餐开放的图片模型；单张生成和批量生成都会使用这个模型。') }}</small>
               </label>
             </div>
           </section>
+          <CanvasTemplateDialog v-if="imageTemplatePicker" :key="imageTemplatePicker" :kind="imageTemplatePicker"
+            :heading="imageTemplatePicker === 'character' ? '形象模板' : '场景生图规则'"
+            :selected-id="imageTemplatePicker === 'character' ? project?.characterTemplateId : project?.sceneImageTemplateId"
+            @close="imageTemplatePicker = undefined" @select="saveImageTemplate" />
 
           <div v-if="!episodeAssets.length" class="reference-empty">
             <h3>{{ t('从剧本识别资产') }}</h3>
@@ -2053,29 +2077,12 @@ onScopeDispose(() => {
             :episode="episode"
             :selected-id="editorShotId"
             :busy="busy"
-            :dubbing="dubbingOn"
             @select="editorShotId = $event"
             @updated="store.current = $event"
             @render="renderAction"
-            @dub="openDub"
             @shots="linkStage(3, episode?.id)"
             @job="(kind, input, msg) => runJob(kind, input, msg)"
-          >
-            <template #dubbing="{ busy: dubBusy }">
-              <DubWorkbench
-                v-if="dubbingOn"
-                ref="dubBench"
-                :project="project!"
-                :episode="episode"
-                :busy="dubBusy"
-                :voice-ready="voiceReadyOn"
-                :open="dubOpen"
-                @updated="store.current = $event"
-                @job="(kind, input, msg) => runJob(kind, input, msg)"
-                @refresh="load"
-              />
-            </template>
-          </SubtitleEditor>
+          />
 
           <div v-else class="empty">
             <AppIcon name="film" />
@@ -2091,13 +2098,15 @@ onScopeDispose(() => {
 
 <style scoped>
 .work-content.stage-4 {
-  max-width: none;
-  padding: 16px clamp(12px, 1.5vw, 24px) 40px;
+  max-width: none !important;
+  width: 100%;
+  min-width: 0;
+  padding: 8px clamp(6px, 0.7vw, 12px) 32px;
 }
 
 .asset-image-settings {
-  margin: 0 0 18px;
-  padding: 16px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
   border: 1px solid var(--border, #2d333c);
   border-radius: 10px;
   background: var(--panel, #17191f);
@@ -2106,33 +2115,26 @@ onScopeDispose(() => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
-.asset-image-settings h3 { margin: 0 0 5px; font-size: 15px; }
-.asset-image-settings p { margin: 0; color: var(--muted, #9aa3b2); font-size: 12px; line-height: 1.6; }
+.asset-image-settings h3 { margin: 0; font-size: 13px; }
 .settings-saving { color: var(--accent, #8db9f5); font-size: 12px; white-space: nowrap; }
 .asset-image-settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 6px 12px;
 }
 .asset-image-setting-group {
   display: grid;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
-  padding: 13px;
-  border: 1px solid var(--border, #2d333c);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--panel2, #20242b) 72%, transparent);
+  align-content: start;
 }
-.asset-image-setting-group strong { color: var(--text, #eef0f6); font-size: 13px; }
-.asset-image-setting-group small { color: var(--muted, #9aa3b2); line-height: 1.55; }
-.asset-image-setting-group select { width: 100%; min-width: 0; }
-.settings-choice { color: var(--accent, #8db9f5); font-size: 13px; }
-@media (max-width: 620px) {
-  .asset-image-settings-grid { grid-template-columns: 1fr; }
-}
+.asset-image-setting-group strong { color: var(--text, #eef0f6); font-size: 12px; }
+.asset-image-setting-group select { width: 100%; min-width: 0; min-height: 28px; padding: 3px 7px; font-size: 12px; }
+.asset-image-setting-group .image-template-button { width: 100%; min-width: 0; min-height: 28px; justify-content: space-between; }
+.image-template-button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 横幅进度条加宽：原版 100px 时 1% 只有 1px，进度在动也几乎看不出来，
    配合百分比数字一起才够直观。窄屏仍维持原尺寸。 */

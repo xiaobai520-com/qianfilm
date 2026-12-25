@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ImageOff, Trash2 } from 'lucide-vue-next'
+import { ImageOff, Plus, Trash2 } from 'lucide-vue-next'
+import type { DirectorLightType, DirectorSceneLight } from '../schema/directorProject'
 import { useDirectorStore } from '../store/directorStore'
 import InspectorPanel from '../ui/InspectorPanel.vue'
 import InspectorAxisGroup from '../ui/InspectorAxisGroup.vue'
@@ -17,10 +18,60 @@ const SCENE_SCALE_MAX = 3
 const GROUND_HEIGHT_MIN = -5
 const GROUND_HEIGHT_MAX = 5
 
+const LIGHT_TYPES: DirectorLightType[] = ['ambient', 'directional', 'point', 'spot']
+const LIGHT_TYPE_LABELS: Record<DirectorLightType, string> = {
+  ambient: '环境光',
+  directional: '主光',
+  point: '点光',
+  spot: '射光',
+}
+const MAX_SCENE_LIGHTS = 8
+
 const store = useDirectorStore()
 const scene = computed(() => store.project.scene)
 const assets = computed(() => store.project.assets)
 const panoramaAsset = computed(() => assets.value.find((item) => item.id === store.project.panoramaAssetId))
+const sceneLights = computed(() => scene.value.lights ?? [])
+const newLightType = ref<DirectorLightType>('point')
+
+function patchLight(id: string, patch: Partial<DirectorSceneLight>) {
+  store.updateScene({
+    lights: sceneLights.value.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+  })
+}
+
+function removeLight(id: string) {
+  store.updateScene({ lights: sceneLights.value.filter((item) => item.id !== id) })
+}
+
+function patchLightPosition(id: string, axis: 0 | 1 | 2, value: string) {
+  const parsed = Number(value)
+  const light = sceneLights.value.find((item) => item.id === id)
+  if (!light || !Number.isFinite(parsed)) return
+  const position = [...light.position] as [number, number, number]
+  position[axis] = parsed
+  patchLight(id, { position })
+}
+
+function addLight() {
+  if (sceneLights.value.length >= MAX_SCENE_LIGHTS) return
+  const type = newLightType.value
+  const index = sceneLights.value.length + 1
+  store.updateScene({
+    lights: [...sceneLights.value, {
+      id: `light_${Date.now().toString(36)}_${index}`,
+      type,
+      name: `${LIGHT_TYPE_LABELS[type]}${index}`,
+      color: type === 'ambient' ? '#ffffff' : '#ffe2b8',
+      intensity: type === 'ambient' ? 0.4 : type === 'directional' ? 1 : 6,
+      position: type === 'ambient' ? [0, 0, 0] : [1.5, 2.4, 1.5],
+      target: type === 'directional' || type === 'spot' ? [0, 1, 0] : undefined,
+      distance: type === 'point' || type === 'spot' ? 8 : undefined,
+      angle: type === 'spot' ? 45 : undefined,
+      penumbra: type === 'spot' ? 0.35 : undefined,
+    } satisfies DirectorSceneLight],
+  })
+}
 
 const sceneScaleDraft = ref(String(scene.value.scale))
 const panoramaYawDraft = ref(String(scene.value.panoramaYaw))
@@ -196,6 +247,87 @@ function commitGroundHeight(value: string) {
           }
         }"
       />
+    </InspectorSection>
+    <InspectorSection title="灯光">
+      <InspectorRangeNumberField
+        label="环境光"
+        range-aria-label="环境光强度滑杆"
+        number-aria-label="环境光强度"
+        max="3"
+        min="0"
+        step="0.01"
+        :value="scene.ambientIntensity ?? 1.15"
+        :on-value-change="(value: string) => store.updateScene({ ambientIntensity: Number(value) })"
+      />
+      <InspectorRangeNumberField
+        label="主光"
+        range-aria-label="主光强度滑杆"
+        number-aria-label="主光强度"
+        max="5"
+        min="0"
+        step="0.01"
+        :value="scene.sunIntensity ?? 1.2"
+        :on-value-change="(value: string) => store.updateScene({ sunIntensity: Number(value) })"
+      />
+      <InspectorRangeNumberField
+        label="曝光"
+        range-aria-label="曝光滑杆"
+        number-aria-label="曝光"
+        max="3"
+        min="0.2"
+        step="0.01"
+        :value="scene.exposure ?? 1"
+        :on-value-change="(value: string) => store.updateScene({ exposure: Number(value) })"
+      />
+      <div v-for="light in sceneLights" :key="light.id" class="scene-light-card">
+        <div class="scene-light-head">
+          <span class="scene-light-title">{{ light.name || LIGHT_TYPE_LABELS[light.type] }}</span>
+          <button
+            class="scene-light-remove"
+            type="button"
+            :aria-label="`删除${light.name || LIGHT_TYPE_LABELS[light.type]}`"
+            @click="removeLight(light.id)"
+          >
+            <Trash2 aria-hidden="true" :size="14" :stroke-width="1.9" />
+          </button>
+        </div>
+        <InspectorColorField
+          label="颜色"
+          color-aria-label="灯光颜色"
+          hex-aria-label="灯光颜色 HEX"
+          :value="light.color"
+          :on-color-change="(value: string) => patchLight(light.id, { color: value })"
+          :on-hex-change="(value: string) => patchLight(light.id, { color: value })"
+        />
+        <InspectorAxisGroup
+          v-if="light.type !== 'ambient'"
+          label="位置"
+          :axes="[
+            { axis: 'X', ariaLabel: '灯光位置 X', step: '0.1', value: light.position[0], onChange: (value: string) => patchLightPosition(light.id, 0, value) },
+            { axis: 'Y', ariaLabel: '灯光位置 Y', step: '0.1', value: light.position[1], onChange: (value: string) => patchLightPosition(light.id, 1, value) },
+            { axis: 'Z', ariaLabel: '灯光位置 Z', step: '0.1', value: light.position[2], onChange: (value: string) => patchLightPosition(light.id, 2, value) },
+          ]"
+        />
+        <InspectorRangeNumberField
+          label="强度"
+          range-aria-label="灯光强度滑杆"
+          number-aria-label="灯光强度"
+          max="60"
+          min="0"
+          step="0.1"
+          :value="light.intensity"
+          :on-value-change="(value: string) => patchLight(light.id, { intensity: Number(value) })"
+        />
+      </div>
+      <div class="scene-light-add">
+        <select v-model="newLightType" aria-label="新增灯光类型">
+          <option v-for="type in LIGHT_TYPES" :key="type" :value="type">{{ LIGHT_TYPE_LABELS[type] }}</option>
+        </select>
+        <button type="button" :disabled="sceneLights.length >= MAX_SCENE_LIGHTS" @click="addLight">
+          <Plus aria-hidden="true" :size="14" :stroke-width="1.9" />
+          <span>添加灯光</span>
+        </button>
+      </div>
     </InspectorSection>
     <InspectorSection title="开关项">
       <div class="scene-switch-row" role="group" aria-label="开关项设置">

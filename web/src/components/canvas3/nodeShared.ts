@@ -13,6 +13,11 @@ import { fireNode, type FlowNodeData } from '@/canvas3/adapter'
 import type { NodeOutput, NodeOutputs } from '@/canvas3/dataType'
 import { mediaUrl } from '@/utils/media'
 
+/** 与后端按 Unicode 字符计数的口径一致。 */
+export function canvasCharacterCount(value: string): number {
+  return [...value].length
+}
+
 /**
  * 视频生成模式（存在节点 data 上，后端 canvas.ResolveRun 读同一组键）。
  *

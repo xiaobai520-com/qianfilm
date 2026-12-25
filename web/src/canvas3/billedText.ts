@@ -7,12 +7,15 @@ import { formatNumber, t } from '@/i18n'
 
 export interface CanvasTextRequest {
   projectId: string
-  kind: 'canvas-structure' | 'canvas-prompt-optimize'
+  kind: 'canvas-structure' | 'canvas-prompt-optimize' | 'canvas-subtitle-translate'
+  model?: string
+  skillId?: string
+  skillRevision?: number
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 }
 
-async function quoteCanvasText({ projectId, kind, messages }: CanvasTextRequest, signal?: AbortSignal) {
-  const { data: quote } = await billingApi.quote(projectId, { kind, messages }, signal)
+async function quoteCanvasText({ projectId, ...input }: CanvasTextRequest, signal?: AbortSignal) {
+  const { data: quote } = await billingApi.quote(projectId, input, signal)
   if (
     typeof quote?.required !== 'boolean' ||
     !Number.isInteger(quote.total) ||
@@ -72,7 +75,7 @@ export function useCanvasTextQuote(request: Ref<CanvasTextRequest | null>) {
 
 /** 先确认本次文本调用的价格，再提交可结算的任务。取消报价返回 null。 */
 export async function runBilledCanvasText(request: CanvasTextRequest) {
-  const { projectId, kind, messages } = request
+  const { projectId, kind, ...input } = request
   const quote = await quoteCanvasText(request)
   let quoteHash: string | undefined
   if (quote.required) {
@@ -85,7 +88,7 @@ export async function runBilledCanvasText(request: CanvasTextRequest) {
 
   const job = await enqueueJob(projectId, {
     kind,
-    input: { messages },
+    input,
     quoteHash,
     idempotencyKey: crypto.randomUUID(),
   })

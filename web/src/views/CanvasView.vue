@@ -26,7 +26,7 @@
     components/canvas3/* 节点与画布 UI
 -->
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import {
   ConnectionMode,
@@ -50,17 +50,18 @@ import '@vue-flow/minimap/dist/style.css'
 import '@/canvas3/canvas3.css'
 
 import { toast } from '@/composables/toast'
-import { onJobEvent } from '@/composables/useJobEvents'
+import { onJobEvent, waitJob } from '@/composables/useJobEvents'
 import http, { ApiClientError } from '@/api/http'
 import { cancelJob, getJob, listJobsPage, uploadMedia, type JobInfo } from '@/api/workspace'
 import { billingApi } from '@/api/billing'
 import { confirmQuote } from '@/composables/billingDialogs'
 import { confirmDialog } from '@/composables/confirm'
 import { restoreCanvasMedia, runCanvasNodes, saveCanvas } from '@/api/canvas'
+import { lookupCanvasPublication, publishCanvas, setVisibility, type GalleryWork } from '@/api/gallery'
 import { useProjectStore } from '@/stores/project'
 import { useAuthStore } from '@/stores/auth'
 import type { Canvas, CanvasNode, Project } from '@/types'
-import { canvasVideoModel, loadStudioConfig } from '@/config/studio'
+import { canvasVideoModel, loadStudioConfig, speechVoices } from '@/config/studio'
 import { mediaFallback, mediaUrl } from '@/utils/media'
 import { videoDurationBounds } from '@/utils/shot-core'
 import { readStoryFile } from '@/utils/document-import'
@@ -77,8 +78,8 @@ import {
   type FlowNodeEmit,
 } from '@/canvas3/adapter'
 import { GROUP_TYPE } from '@/canvas3/selection'
-import type { CanvasExportBundle } from '@/canvas3/trumanExport'
 import { useCanvasHistory } from '@/canvas3/history'
+import { APP_CANVAS_BACK, isAppCanvas, loadAppCanvasBridge, reportAppCanvasExit } from '@/canvas3/appCanvas'
 import { arrangeCanvas, arrangeSelection } from '@/canvas3/arrange'
 import {
   GROUP_MAX_H,
@@ -90,29 +91,38 @@ import {
   isGroupNode,
 } from '@/canvas3/selection'
 import { NODE_DEFS, NODE_ORDER, defOf, isGenerative, sourceHandles, targetHandles, type NodeType } from '@/canvas3/nodes'
-import { isTypeCompatible, type NodeHandle, type NodeOutputs } from '@/canvas3/dataType'
+import { isNodeOutput, isTypeCompatible, type NodeHandle, type NodeOutputs } from '@/canvas3/dataType'
 import { outputsToFields, shapeOf } from '@/canvas3/backend'
+import { connectedOutput } from '@/canvas3/upstream'
+import { timelineWorkspaceKey } from '@/canvas3/timelineWorkspace'
+import { anglePrompt, type ImageAngleRequest } from '@/canvas3/imageAngles'
 import { shotPrompt, type CanvasShot, type StoryboardVideoMode } from '@/canvas3/storyboard'
 import NodeRenderer from '@/components/canvas3/NodeRenderer.vue'
 import CanvasEdge from '@/components/canvas3/CanvasEdge.vue'
 import CanvasControls3 from '@/components/canvas3/CanvasControls3.vue'
 import CanvasSidebar from '@/components/canvas3/CanvasSidebar.vue'
-import type { CanvasSidebarMedia, CanvasSidebarPanel } from '@/components/canvas3/sidebarTypes'
+import type { CanvasPublicationFile, CanvasPublicationSlot, CanvasSidebarMedia, CanvasSidebarPanel } from '@/components/canvas3/sidebarTypes'
 import SelectionToolbar3 from '@/components/canvas3/SelectionToolbar3.vue'
 import CanvasHints3 from '@/components/canvas3/CanvasHints3.vue'
 import CanvasAiChat from '@/components/canvas3/CanvasAiChat.vue'
-import { layoutPlan, type AiCanvasPlan } from '@/canvas3/aiChat'
+import { layoutPlan, validateAiVisualPlan, validateAiVoicePlan, type AiCanvasExecutionMode, type AiCanvasPlan, type AiCanvasModels } from '@/canvas3/aiChat'
 import CanvasMenu3, { type MenuMode } from '@/components/canvas3/CanvasMenu3.vue'
 import CanvasMenuBar3 from '@/components/canvas3/CanvasMenuBar3.vue'
 import CanvasEmpty3 from '@/components/canvas3/CanvasEmpty3.vue'
 import SelectionHandle3 from '@/components/canvas3/SelectionHandle3.vue'
 import CnIcon from '@/components/canvas3/CnIcon.vue'
+import ImageGridSplitDialog from '@/components/canvas3/ImageGridSplitDialog.vue'
 
 const route = useRoute()
+const appCanvas = ref(isAppCanvas())
 const router = useRouter()
 const store = useProjectStore()
 
 const project = ref<Project | null>(null)
+const gridSplit = ref<{ nodeId: string; source: string }>()
+const timelineChatTarget = ref<HTMLElement>()
+const timelineRequest = ref('')
+provide(timelineWorkspaceKey, { request: timelineRequest, chatTarget: timelineChatTarget, openChat: openTimelineChat })
 /** 画布根节点：浮层定位、右键菜单居中都用它量可视区 */
 const shellEl = ref<HTMLElement | null>(null)
 const ready = ref(false)
@@ -229,15 +239,46 @@ function bridgeFor(id: string): FlowNodeEmit {
     },
     toggleFold: (nodeId) => toggleFold(nodeId),
     history: () => history.record(),
+    disconnectInputs: (nodeId, edgeIds, updateReferences) => {
+      if (!ready.value || readonly.value || restoringMedia.value || nodeInFlight(nodeId)) return false
+      const incoming = getEdges.value.filter((edge) => edge.target === nodeId && edgeIds.has(edge.id) && edge.deletable !== false)
+      if (incoming.length !== edgeIds.size) return false
+      return history.changeInputReferences(nodeId, () => {
+        updateReferences()
+        removeEdges(incoming)
+        touch()
+      })
+    },
+    agent: (nodeId, label) => void openAgentForNode(nodeId, label),
+    editImage: async (nodeId, prompt) => {
+      try {
+        return await createImageEditNode(nodeId, prompt, {})
+      } catch (error) {
+        toast(error instanceof Error ? error.message : t('提交失败'), true)
+        return false
+      }
+    },
+    splitImage: (nodeId, source) => {
+      if (!readonly.value && source) gridSplit.value = { nodeId, source }
+    },
+    angleImage: (nodeId, request) => createImageEditNode(nodeId, anglePrompt(request.settings), { angle: request }),
     cancel: (nodeId) => void cancelNode(nodeId),
     placeStoryboard,
     runStoryboard,
+    recognizeTimelineSubtitles: (id) => void runNodes([id], false, true),
+    generateTimelineDubbing,
+    addTimelineMedia: (id, item, addClip) => void addTimelineMedia(id, item, addClip),
+    connectTimelineMedia,
+    pickTimelineMedia: (id, kind, from, addClip) => {
+      closeAiChat(false)
+      closeMenu()
+      timelinePicker.value = { id, kind, from, addClip }
+      sidePanel.value = from === 'library' ? 'library' : null
+      if (from === 'canvas') toast(t(kind === 'video' ? '请点击画布中的视频节点' : '请点击画布中的音频节点'))
+    },
     splitClip,
     setOutput: (nodeId, handleId, output) => setOutput(nodeId, handleId, output),
     openTool: (nodeId, tool) => void openTool(nodeId, tool),
-    checkExport: (nodeId, needs) => checkTrumanExport(nodeId, needs),
-    placeExport: (nodeId, bundle, signal, onNode) =>
-      placeTrumanExport(nodeId, bundle as CanvasExportBundle, signal, onNode),
     placeImages: (nodeId, items, signal, onNode) =>
       placeImageFiles(nodeId, items as Array<{ file: File; label: string }>, signal, onNode),
     placeVideos: (nodeId, items, signal, onNode) =>
@@ -291,6 +332,10 @@ function snapshotCanvas(): Canvas {
 }
 
 onMounted(async () => {
+  window.addEventListener(APP_CANVAS_BACK, onAppCanvasBack)
+  document.addEventListener('UniAppJSBridgeReady', detectAppCanvas)
+  window.addEventListener('load', detectAppCanvas)
+  detectAppCanvas()
   // 模型清单自己拉一次，不依赖路由守卫那一枪（它可能在后端刚起时失败）。
   void loadStudioConfig(useAuthStore().user?.id)
   stopJobs = onJobEvent(onJobPush)
@@ -326,7 +371,14 @@ onMounted(async () => {
   }
 
   if (disposed) return
+  savedCanvasContent = canvasContentKey(snapshotCanvas())
   ready.value = true
+  const timeline = route.query.timeline
+  if (typeof timeline === 'string' && opened.canvas?.nodes.some(node => node.id === timeline && node.data?.tn === 'remote-videoTimelineNode')) {
+    await nextTick()
+    if (disposed) return
+    timelineRequest.value = timeline
+  }
   resetStaleRunning()
   for (const job of earlyPushes.values()) applyJob(job)
   void restoreRunningJob()
@@ -348,8 +400,18 @@ async function fetchCanvasProject() {
   return data
 }
 
+async function placeGridTiles(items: Array<{ file: File; label: string }>, signal: AbortSignal) {
+  const selection = gridSplit.value
+  if (!selection || readonly.value || disposed) throw new Error(t('画布当前不可编辑'))
+  await placeImageFiles(selection.nodeId, items, signal, undefined, true)
+  await persist()
+}
+
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener(APP_CANVAS_BACK, onAppCanvasBack)
+  document.removeEventListener('UniAppJSBridgeReady', detectAppCanvas)
+  window.removeEventListener('load', detectAppCanvas)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keyup', onKeyup)
   window.removeEventListener('blur', onBlur)
@@ -359,6 +421,7 @@ onBeforeUnmount(() => {
   stopJobs = null
   for (const timer of jobProbeTimers.values()) clearTimeout(timer)
   for (const timer of resultRetryTimers.values()) clearTimeout(timer)
+  if (partialResultsRetry) clearTimeout(partialResultsRetry)
 })
 
 /** 本地残留的「生成中」清掉：真进度全部由 SSE 重画，留着会永远转圈。 */
@@ -415,8 +478,15 @@ function setOutput(nodeId: string, handleId: string, output: NodeOutputs[string]
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saveInFlight: Promise<void> | null = null
 let editVersion = 0
+let savedCanvasContent = ''
+
+// 视口随下一次真实编辑保存，单独平移或缩放不新增项目修订。
+function canvasContentKey({ nodes, edges }: Canvas) {
+  return JSON.stringify({ nodes, edges })
+}
 
 function touch() {
+  if (!ready.value || disposed || readonly.value) return
   editVersion++
   dirtyFlag.value = true
   saveState.value = 'pending'
@@ -424,6 +494,7 @@ function touch() {
   if (saveTimer) clearTimeout(saveTimer)
   // 1.5s 防抖：拖动节点时不会每帧都发请求。
   saveTimer = setTimeout(() => {
+    saveTimer = null
     void persist()
   }, 1500)
 }
@@ -447,6 +518,10 @@ async function persist() {
   while (saveInFlight) await saveInFlight
   const p = project.value
   if (disposed || !p || readonly.value || restoringMedia.value || !dirtyFlag.value) return
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
   saveInFlight = persistCanvas(p)
   try {
     await saveInFlight
@@ -457,16 +532,25 @@ async function persist() {
 
 async function persistCanvas(p: Project, retryRevision = true) {
   const version = editVersion
-  saveState.value = 'saving'
   try {
     const payload = snapshotCanvas()
+    const content = canvasContentKey(payload)
+    if (content === savedCanvasContent) {
+      dirtyFlag.value = false
+      saveState.value = 'saved'
+      return
+    }
+    saveState.value = 'saving'
     const saved = await saveCanvas(p.id, p.revision, payload)
     if (disposed) return
-    if (saved.revision < (project.value?.revision ?? 0)) return
-    project.value = saved
-    store.current = saved
+    const newerProject = saved.revision < (project.value?.revision ?? 0)
+    if (!newerProject) {
+      project.value = saved
+      store.current = saved
+    }
     // 上传后还可以继续连线，旧快照保存完成时不能把这批新修改标为已保存。
     dirtyFlag.value = version !== editVersion
+    savedCanvasContent = newerProject && !dirtyFlag.value ? canvasContentKey(snapshotCanvas()) : content
     saveState.value = dirtyFlag.value ? 'pending' : 'saved'
   } catch (err) {
     if (disposed) return
@@ -520,6 +604,10 @@ function mergeServerResults(fresh: Project) {
     fill('image', 'IMAGE', 'imageUrl', 'image/png')
     fill('video', 'VIDEO', 'videoUrl', 'video/mp4')
     fill('audio', 'AUDIO', 'audioUrl', 'audio/mpeg')
+    if (node.type === 'remote-videoTimelineNode' && Array.isArray(next.timelineSubtitles) &&
+        JSON.stringify(before?.timelineSubtitles) !== JSON.stringify(next.timelineSubtitles)) {
+      data.timelineSubtitles = next.timelineSubtitles as FlowNodeData['timelineSubtitles']
+    }
     if (before?.text !== next.text && typeof next.text === 'string' && next.text) {
       const current = outputs.text
       const currentText = current && current.dataType === 'STRING' ? current.value : ''
@@ -571,6 +659,10 @@ async function cancelNode(nodeId: string) {
   if (!p) return
   const runtime = runtimeOf(nodeId)
   if (!runtime || (runtime.status !== 'queued' && runtime.status !== 'running')) return
+  if (runtime.cancelable === false) {
+    toast(t('任务已提交到上游服务商，无法取消'), true)
+    return
+  }
   const jobId = runtime.jobId
   if (!jobId) {
     toast(t('没有找到这个节点对应的任务'), true)
@@ -592,6 +684,28 @@ async function cancelNode(nodeId: string) {
       danger: true,
     })
     if (!ok) return
+  } else {
+    // 单节点的图片/视频生成也要二次确认：一次取消会丢掉已经跑了几分钟的进度，
+    // 误点「取消」后只能重新提交并重新计费。
+    const node = findNode(nodeId)
+    const kind = shapeOf(String(node?.type || '')).kind
+    const cloudImage = kind === 'image' && !node?.data.imageUpscaleSource
+    if (kind === 'image' || kind === 'video') {
+      const ok = await confirmDialog(
+        kind === 'video'
+          ? t('视频正在生成，取消后本次生成会立即停止，已产生的进度不会保留。确定取消吗？')
+          : cloudImage
+            ? t('图片请求发给服务商之前可以取消。确定取消吗？')
+            : t('图片正在生成，取消后本次生成会立即停止，已产生的进度不会保留。确定取消吗？'),
+        {
+          title: t('取消生成任务'),
+          confirmText: t('取消任务'),
+          cancelText: t('继续生成'),
+          danger: true,
+        },
+      )
+      if (!ok) return
+    }
   }
   if (runtime.jobId !== jobId || !nodeInFlight(nodeId)) return
   const previousStatus = runtime.status
@@ -601,11 +715,16 @@ async function cancelNode(nodeId: string) {
     toast(t('已取消任务'))
   } catch (err) {
     if (runtime.jobId === jobId && runtime.status === 'cancelling') runtime.status = previousStatus
+    if (err instanceof ApiClientError && err.status === 409) {
+      void getJob(jobId).then(onJobPush).catch(() => {})
+    }
     toast(err instanceof Error ? err.message : t('取消失败'), true)
   }
 }
 
-async function runNodes(nodeIds: string[], includeUpstream = false) {
+class CanvasJobResponseLost extends Error {}
+
+async function runNodes(nodeIds: string[], includeUpstream = false, recognizeTimelineSubtitles = false, editDraft = false, canvasPlan = false, automaticCanvasPlan = false) {
   const p = project.value
   if (!p) return
   if (readonly.value) {
@@ -624,6 +743,7 @@ async function runNodes(nodeIds: string[], includeUpstream = false) {
     return
   }
   busy.value = true
+  let awaitingSubmission = false
   try {
     if (dirtyFlag.value) {
       await persist()
@@ -633,51 +753,60 @@ async function runNodes(nodeIds: string[], includeUpstream = false) {
         return
       }
     }
-    let quoteHash: string | undefined
-    try {
-      const { data: quote } = await billingApi.quote(p.id, {
-        kind: 'canvas-node',
-        revision: project.value?.revision || p.revision,
-        ...(targets.length ? { canvasNodeIds: targets } : {}),
-        ...(includeUpstream ? { includeUpstream: true } : {}),
-      })
-      if (quote?.required) {
-        const ok = await confirmQuote(quote)
-        if (!ok) {
-          toast(t('已取消生成'))
-          return
-        }
-        quoteHash = quote.hash
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : ''
-      // 报价校验发现计价或时长不可用时，在这里就反馈给用户。
-      if (/积分|计价|收费|冻结|时长/.test(msg)) {
-        toast(msg, true)
-        return
-      }
+    const revision = project.value?.revision ?? p.revision
+    const { data: quote } = await billingApi.quote(p.id, {
+      kind: 'canvas-node',
+      revision,
+      canvasNodeIds: targets,
+      ...(includeUpstream ? { includeUpstream: true } : {}),
+      ...(recognizeTimelineSubtitles ? { recognizeTimelineSubtitles: true } : {}),
+    })
+    if (typeof quote?.required !== 'boolean' || !quote.hash || !Number.isFinite(quote.total) || quote.total < 0) {
+      throw new Error(t('未收到有效的生成报价，请重试'))
+    }
+    const needsConfirmation = quote.required || editDraft || (canvasPlan && (!automaticCanvasPlan || quote.total > 0))
+    if (needsConfirmation && !await confirmQuote(quote, canvasPlan)) {
+      toast(t(canvasPlan ? '已保留画布，未提交生成' : '已取消生成'))
+      return
     }
 
     if (disposed) return
+    if ((editDraft || canvasPlan) && (dirtyFlag.value || project.value?.revision !== revision || targets.some((id) => !findNode(id)))) {
+      throw new Error(t('画布已更新，请重新确认生成'))
+    }
+    awaitingSubmission = true
     const job = await runCanvasNodes(p.id, {
-      revision: project.value?.revision || p.revision,
+      revision: editDraft || canvasPlan ? revision : project.value?.revision ?? p.revision,
       nodeIds: targets,
       includeUpstream,
-      ...(quoteHash ? { quoteHash } : {}),
+      recognizeTimelineSubtitles,
+      quoteHash: quote.hash,
+      ...(editDraft ? { idempotencyKey: `${p.id}:canvas-edit:${targets[0]}` } : {}),
     })
     if (disposed) return
+    if (typeof job?.id !== 'string' || !job.id || job.projectId !== p.id || job.kind !== 'canvas-node') {
+      throw new CanvasJobResponseLost()
+    }
+    awaitingSubmission = false
     // 较快的任务可能在 POST 返回前已收到进度或终态。
     const latest = earlyPushes.get(job.id) || job
     if (isActiveJob(latest) && !latest.canvasSteps?.length) {
       for (const id of targets) {
         const runtime = runtimeOf(id)
-        if (runtime) Object.assign(runtime, { status: 'queued', progress: 0, error: undefined, jobId: job.id })
+        if (runtime) Object.assign(runtime, { status: 'queued', progress: 0, error: undefined, jobId: job.id, cancelable: latest.cancelable !== false })
       }
     }
     toast(targets.length === 1 ? t('已提交，正在生成这一个节点') : t('已提交，正在同时生成 {0} 个节点', targets.length))
     onJobPush(latest)
+    return latest
   } catch (err) {
-    toast(err instanceof Error ? err.message : '提交失败', true)
+    const status = err instanceof ApiClientError ? err.status : undefined
+    if (err instanceof ApiClientError && err.code === 'CANVAS_PROMPT_LIMIT_EXCEEDED') {
+      void loadStudioConfig(useAuthStore().user?.id, { refresh: true })
+    }
+    const responseLost = awaitingSubmission && (!status || status === 408 || status >= 500)
+    if (editDraft) throw responseLost ? new CanvasJobResponseLost() : err
+    toast(responseLost ? t('未收到提交结果，请先到任务中心确认是否已入队') : err instanceof Error ? err.message : t('提交失败'), true)
   } finally {
     busy.value = false
   }
@@ -689,14 +818,16 @@ function getRunnableIds(): string[] {
 
 const runOne = (id: string) => void runNodes([id], false)
 
-function runStoryboard(id: string, missingOnly: boolean) {
+function runStoryboard(id: string) {
   const group = findNode(id)
   if (!group || !isGroupNode(group)) return
   const children = getSelectionTree([group], getNodes.value)
   const targets = children.filter((node) => {
     if (!isRunnable(node.id)) return false
-    if (!missingOnly || node.type === 'remote-videoMergeNode') return true
     const data: FlowNodeData = node.data
+    const status = data.runtime?.status || data.status
+    if (status === 'failed' || status === 'cancelled' || status === 'skipped') return false
+    if (node.type === 'remote-videoTimelineNode') return true
     const port = sourceHandles(node.type)[0]?.id
     const value = port && data.outputs?.[port]?.value
     return !(typeof value === 'object' && value?.url)
@@ -737,6 +868,9 @@ const EARLY_PUSH_MAX = 80
 const JOB_EVENT_IDLE_MS = 12000
 const jobProbeTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const resultRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let partialResultsPending = false
+let partialResultsLoading = false
+let partialResultsRetry: ReturnType<typeof setTimeout> | undefined
 
 function rememberPush(job: JobInfo) {
   earlyPushes.delete(job.id)
@@ -753,7 +887,7 @@ function onJobPush(job: JobInfo) {
   if (previous && (Date.parse(job.updatedAt) < Date.parse(previous.updatedAt) ||
       (!isActiveJob(previous) && Date.parse(job.updatedAt) === Date.parse(previous.updatedAt)))) return
   rememberPush(job)
-  if (ready.value) applyJob(job)
+  if (ready.value) applyJob(job, previous)
 }
 
 function isActiveJob(job: JobInfo) {
@@ -789,7 +923,7 @@ function scheduleJobProbe(id: string) {
   }, JOB_EVENT_IDLE_MS))
 }
 
-function applyJob(job: JobInfo) {
+function applyJob(job: JobInfo, previous?: JobInfo) {
   const steps = job.canvasSteps || []
   // 新版并发画布会同时返回多个 running；旧版串行任务没有逐项 running 状态，
   // 才用执行下标补。不能把并发时尚未开跑的 queued 节点也误标成 running。
@@ -801,14 +935,22 @@ function applyJob(job: JobInfo) {
       index === (job.completedTargets ?? 0)
       ? 'running'
       : step.status
-    runtime.status = status
+    if (runtime.status !== 'cancelling' || runtime.jobId !== job.id || (status !== 'queued' && status !== 'running')) {
+      runtime.status = status
+    }
     runtime.progress = status === 'running' ? Math.min(99, Math.max(0, step.progress ?? job.progress)) : 0
     runtime.error = step.error
     runtime.jobId = status === 'queued' || status === 'running' ? job.id : undefined
+    runtime.cancelable = job.cancelable !== false
   }
   if (isActiveJob(job)) {
     activeCanvasJobs.value.add(job.id)
     scheduleJobProbe(job.id)
+    const completedBefore = new Set(previous?.canvasSteps?.filter((step) => step.status === 'completed').map((step) => step.nodeId))
+    if (steps.some((step) => step.status === 'completed' && !completedBefore.has(step.nodeId))) {
+      partialResultsPending = true
+      void refreshPartialResults()
+    }
     return
   }
   activeCanvasJobs.value.delete(job.id)
@@ -825,15 +967,43 @@ function applyJob(job: JobInfo) {
   void afterJob(job)
 }
 
-async function refreshCanvasResults(checkStructure = false) {
+class CanvasStructureChanged extends Error {}
+
+async function refreshPartialResults() {
+  if (disposed || partialResultsLoading || partialResultsRetry || !partialResultsPending) return
+  partialResultsLoading = true
+  partialResultsPending = false
+  try {
+    await refreshCanvasResults(true, true)
+  } catch {
+    if (!disposed) {
+      partialResultsPending = true
+      partialResultsRetry = setTimeout(() => {
+        partialResultsRetry = undefined
+        void refreshPartialResults()
+      }, 1200)
+    }
+  } finally {
+    partialResultsLoading = false
+    if (partialResultsPending) void refreshPartialResults()
+  }
+}
+
+async function refreshCanvasResults(checkStructure = false, mergeOnConflict = false) {
   const fresh = await fetchCanvasProject()
   if (disposed || !project.value || fresh.revision <= project.value.revision) return
   if (checkStructure && !sameCanvasStructure(project.value.canvas, fresh.canvas)) {
-    throw new Error(t('画布已在其他窗口修改，请刷新后再编辑'))
+    if (mergeOnConflict) {
+      // Show saved outputs without advancing the revision past another tab's edits.
+      mergeServerResults(fresh)
+      return
+    }
+    throw new CanvasStructureChanged(t('画布已在其他窗口修改，请刷新后再编辑'))
   }
   mergeServerResults(fresh)
   project.value = fresh
   if (store.current?.id === fresh.id) store.current = fresh
+  if (!dirtyFlag.value) savedCanvasContent = canvasContentKey(snapshotCanvas())
 }
 
 function sameCanvasStructure(before?: Canvas, after?: Canvas) {
@@ -845,16 +1015,25 @@ function sameCanvasStructure(before?: Canvas, after?: Canvas) {
 }
 
 async function afterJob(job: JobInfo, retryDelay = 1000) {
+  const completed = job.status === 'completed'
   try {
-    await refreshCanvasResults()
-  } catch {
+    await refreshCanvasResults(completed && dirtyFlag.value)
+  } catch (err) {
+    if (err instanceof CanvasStructureChanged) {
+      resultRetryTimers.delete(job.id)
+      toast(t('生成结果已保存。画布已在其他窗口修改，当前未保存的编辑未覆盖远端画布。'), true)
+      return
+    }
     if (!disposed) resultRetryTimers.set(job.id, setTimeout(() => void afterJob(job, Math.min(retryDelay * 2, 12000)), retryDelay))
     return
   }
   if (disposed) return
   resultRetryTimers.delete(job.id)
-  if (dirtyFlag.value) void persist()
-  if (job.status === 'completed') toast(job.error || t('画布节点已生成完成'), Boolean(job.error))
+  if (completed) {
+    // 结果在 worker 标记完成前已写入项目；如仍有本地编辑，合并产物后再保存一次。
+    if (dirtyFlag.value) await persist()
+    if (!disposed) toast(job.error || t(dirtyFlag.value ? '生成结果已保存，当前编辑尚未保存' : '生成完成，结果已保存'), Boolean(job.error))
+  }
   else if (job.status === 'failed') toast(job.error || t('画布任务失败'), true)
 }
 
@@ -906,7 +1085,7 @@ function canConnect(connection: Connection): boolean {
   if (isGroupNode(from) || isGroupNode(to)) return false
   if (!isValidConnection(connection)) return false
   if (to.type === 'remote-videoClipNode' && getEdges.value.some((edge) => edge.target === to.id)) return false
-  if (to.type === 'remote-videoMergeNode' && getEdges.value.filter((edge) => edge.target === to.id).length >= 40) return false
+  if (to.type === 'remote-videoTimelineNode' && getEdges.value.filter((edge) => edge.target === to.id).length >= 40) return false
   // 旧连线可以省略端口，vue-flow 会使用该侧的第一个端口。
   const defaultSource = sourceHandles(from.type)[0]?.id
   const defaultTarget = targetHandles(to.type)[0]?.id
@@ -1015,6 +1194,99 @@ async function createNode(type: NodeType, position: XYPosition, connectFrom?: { 
   touch()
 }
 
+/** Run a connected image edit while keeping the original image on its own node. */
+async function createImageEditNode(sourceId: string, prompt: string, options: {
+  angle?: ImageAngleRequest
+}): Promise<boolean> {
+  const { angle } = options
+  const source = findNode(sourceId) as GraphNode | undefined
+  if (!source || readonly.value || busy.value || restoringMedia.value || !prompt.trim()) return false
+  if (nodeInFlight(sourceId)) return false
+  if (getNodes.value.length >= 600 || getEdges.value.length >= 1200) {
+    toast(t('画布已达到容量上限'), true)
+    return false
+  }
+
+  const sourceStyle = typeof source.style === 'object' && source.style ? source.style : undefined
+  const width = source.dimensions.width || Number.parseFloat(String(sourceStyle?.width || '400')) || 400
+  const id = crypto.randomUUID()
+  const sourceImage = connectedOutput(getEdges.value, findNode, source, 'image')
+  const reference = isNodeOutput(sourceImage) && sourceImage.dataType === 'IMAGE'
+    ? mediaFallback(mediaUrl(sourceImage.value.url)) : ''
+  if (!reference) throw new Error(t('没有可用于编辑的原图'))
+  if (angle && reference !== mediaFallback(angle.source)) {
+    throw new Error(t('原图已更新，请重新打开多角度编辑器'))
+  }
+  const fields: Partial<FlowNodeData> = { prompt: prompt.trim(), aspect: source.data.ratio || source.data.aspect || '' }
+  if (angle) {
+    fields.imageAngleSource = reference
+  } else {
+    fields.imageEditMode = 'region'
+    fields.imageElementSource = reference
+  }
+  const created = workflowNode(
+    'remote-imageGenerationNode',
+    t(angle ? '{0} · 多角度' : '{0} · 元素编辑',
+      Array.from(String(source.data.label || t('图片'))).slice(0, 170).join('')),
+    { x: Math.min(59000, source.computedPosition.x + width + 100), y: source.computedPosition.y },
+    fields,
+  )
+  created.id = id
+  const edge: Edge = {
+    id: crypto.randomUUID(),
+    type: 'qi-edge',
+    source: source.id,
+    sourceHandle: 'image',
+    target: id,
+    targetHandle: 'in',
+  }
+
+  await history.batch(async () => {
+    applyNodes([...getNodes.value, created])
+    await nextTick()
+    addEdges([edge])
+    updateNodeInternals([id])
+  })
+  touch()
+  await nextTick()
+
+  function revealResult() {
+    const result = findNode(id)
+    if (result) {
+      removeSelectedElements()
+      addSelectedNodes([result])
+    }
+    void fitView({ nodes: [sourceId, id], padding: 0.16, maxZoom: 1, duration: 220 })
+  }
+
+  async function discardDraft() {
+    if (disposed || !findNode(id)) return
+    await history.batch(() => {
+      removeEdges([edge.id])
+      removeNodes([id])
+    })
+    touch()
+    await persist()
+  }
+
+  try {
+    const job = await runNodes([id], false, false, true)
+    if (job) revealResult()
+    else await discardDraft()
+    return !!job
+  } catch (cause) {
+    // A rejected quote never submits. A missing response after enqueue is
+    // different: the job may exist, so keep its node and let task updates land.
+    if (cause instanceof CanvasJobResponseLost) {
+      toast(t('未收到提交结果，请先到任务中心确认是否已入队'), true)
+      revealResult()
+      return true
+    }
+    await discardDraft()
+    throw cause
+  }
+}
+
 function duplicateNode(id: string) {
   const source = findNode(id) as GraphNode | undefined
   if (!source) return
@@ -1066,16 +1338,16 @@ async function placeStoryboard(id: string, shots: CanvasShot[], mode: Storyboard
   const rowHeight = ratio === '9:16' ? 740 : 540
   const rows = Math.min(8, shots.length)
   const columns = Math.ceil(shots.length / rows)
-  const groupWidth = columns * columnWidth + 430
-  const groupHeight = rows * rowHeight + 60
+  const groupWidth = columns * columnWidth + NODE_DEFS['remote-videoTimelineNode'].width + 64
+  const groupHeight = Math.max(rows * rowHeight, NODE_DEFS['remote-videoTimelineNode'].height) + 80
   const group = workflowNode(GROUP_TYPE, t('{0} · 分镜组', sourceName), {
     x: Math.min(60000 - groupWidth, source.computedPosition.x + (source.dimensions.width || 420) + 100),
     y: Math.min(60000 - groupHeight, source.computedPosition.y),
   }, { storyboardGroup: true })
   group.style = { width: `${groupWidth}px`, height: `${groupHeight}px` }
   group.connectable = false
-  const merge = workflowNode('remote-videoMergeNode', t('视频合成'), { x: columns * columnWidth + 32, y: 40 })
-  merge.parentNode = group.id
+  const timeline = workflowNode('remote-videoTimelineNode', t('多轨剪辑'), { x: columns * columnWidth + 32, y: 40 })
+  timeline.parentNode = group.id
   const nodes: FlowNode[] = [group]
   const edges: Edge[] = []
   for (const [index, shot] of shots.entries()) {
@@ -1098,9 +1370,9 @@ async function placeStoryboard(id: string, shots: CanvasShot[], mode: Storyboard
       edges.push({ id: crypto.randomUUID(), type: 'qi-edge', source: image.id, sourceHandle: 'image', target: video.id, targetHandle: 'in' })
     }
     nodes.push(video)
-    edges.push({ id: crypto.randomUUID(), type: 'qi-edge', source: video.id, sourceHandle: 'video', target: merge.id, targetHandle: 'in' })
+    edges.push({ id: crypto.randomUUID(), type: 'qi-edge', source: video.id, sourceHandle: 'video', target: timeline.id, targetHandle: 'in' })
   }
-  nodes.push(merge)
+  nodes.push(timeline)
   await appendWorkflow(nodes, edges, group.id)
 }
 
@@ -1128,6 +1400,106 @@ const aiOpen = ref(false)
 const aiButton = ref<HTMLButtonElement>()
 const aiChat = ref<InstanceType<typeof CanvasAiChat>>()
 const sidePanel = ref<CanvasSidebarPanel | null>(null)
+const publication = ref<GalleryWork | null>(null)
+const publicationBusy = ref(false)
+const pendingPublicationFiles = reactive<Partial<Record<CanvasPublicationSlot, CanvasPublicationFile>>>({})
+const publicationUploads = reactive({ cover: false, video: false })
+const publicationFiles = computed(() => {
+  const saved = publication.value
+  const complete = saved?.cover && saved.video ? saved : null
+  return {
+    cover: pendingPublicationFiles.cover ?? (complete ? { url: complete.cover } : null),
+    video: pendingPublicationFiles.video ?? (complete ? { url: complete.video } : null),
+  }
+})
+const timelinePicker = ref<{ id: string; kind: 'video' | 'audio'; from: 'library' | 'canvas'; addClip: (source: string) => boolean } | null>(null)
+watch(sidePanel, (panel) => {
+  if (panel !== 'library' && timelinePicker.value?.from === 'library') timelinePicker.value = null
+})
+
+async function addTimelineMedia(id: string, item: { kind: 'video' | 'audio'; url: string; label: string; mimeType?: string }, addClip: (source: string) => boolean) {
+  const target = findNode(id)
+  if (!target || readonly.value || nodeInFlight(id)) return
+  if (getNodes.value.length >= 600 || getEdges.value.length >= 1200 || getEdges.value.filter((edge) => edge.target === id).length >= 40) {
+    toast(t('画布已达到容量上限'), true)
+    return
+  }
+  const dataType = item.kind === 'video' ? 'VIDEO' : 'AUDIO'
+  const mimeType = item.mimeType || (item.kind === 'video' ? 'video/mp4' : 'audio/mpeg')
+  const outputs: NodeOutputs = { [item.kind]: { dataType, value: { url: item.url, mimeType } } }
+  const node = workflowNode(item.kind === 'video' ? 'remote-videoNode' : 'remote-audioNode', Array.from(item.label || t('素材')).slice(0, 200).join(''),
+    { x: target.computedPosition.x - 440, y: target.computedPosition.y }, { outputs, ...outputsToFields(outputs) })
+  await history.batch(async () => {
+    // Commit the clip before attaching the edge so implicit legacy tracks don't also pick up the new source.
+    if (!addClip(node.id)) return
+    applyNodes([...getNodes.value, node])
+    await nextTick()
+    addEdges([{ id: crypto.randomUUID(), type: 'qi-edge', source: node.id, sourceHandle: item.kind, target: id, targetHandle: 'in' }])
+    updateNodeInternals([node.id])
+  })
+}
+
+async function generateTimelineDubbing(id: string, text: string, voiceId: string, addClip: (source: string) => boolean) {
+  const target = findNode(id)
+  if (!target || !ready.value || readonly.value || busy.value || restoringMedia.value || nodeInFlight(id)) return
+  if (getNodes.value.length >= 600 || getEdges.value.length >= 1200 || getEdges.value.filter((edge) => edge.target === id).length >= 40) {
+    throw new Error(t('画布已达到容量上限'))
+  }
+  const node = workflowNode('remote-audioGenerationNode', t('整片配音'), {
+    x: target.computedPosition.x - 440, y: target.computedPosition.y,
+  }, { prompt: text, voiceId, timelineDubbing: true })
+  applyNodes([...getNodes.value, node])
+  touch()
+  const job = await runNodes([node.id])
+  if (!job) return
+  const result = await waitJob(job.id, undefined, () => getJob(job.id), JOB_EVENT_IDLE_MS)
+  if (disposed) return
+  if (result.status !== 'completed') throw new Error(result.error || t('配音未完成'))
+  const current = await fetchCanvasProject()
+  const audio = current.canvas?.nodes.find((item) => item.id === node.id)?.data?.audioUrl
+  if (typeof audio !== 'string' || !audio) throw new Error(t('未收到配音文件'))
+  if (!findNode(node.id)) return
+  setOutput(node.id, 'audio', { dataType: 'AUDIO', value: { url: audio, mimeType: 'audio/mpeg' } })
+  connectTimelineMedia(id, node.id, 'audio', addClip)
+}
+
+function chooseTimelineSource(event: { node: GraphNode }) {
+  const picker = timelinePicker.value
+  if (picker?.from !== 'canvas' || !connectTimelineMedia(picker.id, event.node.id, picker.kind, picker.addClip)) return
+  timelinePicker.value = null
+  const target = findNode(picker.id)
+  if (target) {
+    removeSelectedElements()
+    addSelectedNodes([target])
+  }
+}
+
+function connectTimelineMedia(id: string, sourceId: string, kind: 'video' | 'audio', addClip: (source: string) => boolean) {
+  const target = findNode(id)
+  const source = findNode(sourceId)
+  if (!target || !source || id === sourceId || readonly.value || nodeInFlight(id)) return false
+  const handle = sourceHandles(source.type).find((port) => port.dataType === (kind === 'video' ? 'VIDEO' : 'AUDIO'))
+  if (!handle) return false
+  const output = connectedOutput(getEdges.value, findNode, source, handle.id)
+  if (!isNodeOutput(output) || output.dataType !== handle.dataType) {
+    toast(t('此节点没有可添加的素材'), true)
+    return false
+  }
+  const connection = { source: sourceId, sourceHandle: handle.id, target: id, targetHandle: 'in' }
+  const linked = getEdges.value.some((edge) => edge.source === sourceId && edge.target === id &&
+    (edge.sourceHandle || sourceHandles(source.type)[0]?.id) === handle.id && (edge.targetHandle || 'in') === 'in')
+  if (!linked && (!canConnect(connection) || getEdges.value.length >= 1200)) {
+    toast(t('无法连接此素材，请检查时间线容量和连线'), true)
+    return false
+  }
+  let added = false
+  void history.batch(() => {
+    added = addClip(sourceId)
+    if (!added) return
+    if (!linked) addEdges([{ ...connection, id: crypto.randomUUID(), type: 'qi-edge' }])
+  })
+  return added
+}
 
 function toggleSidebar(panel: CanvasSidebarPanel) {
   if (sidePanel.value === panel) {
@@ -1138,6 +1510,73 @@ function toggleSidebar(panel: CanvasSidebarPanel) {
   closeMenu()
   sidePanel.value = panel
   if (panel === 'history' && dirtyFlag.value) void persist()
+  if (panel === 'publish') void loadCanvasPublication()
+}
+
+async function loadCanvasPublication() {
+  if (!project.value || publicationBusy.value) return
+  publicationBusy.value = true
+  try {
+    const work = await lookupCanvasPublication(project.value.id)
+    if (!disposed) publication.value = work
+  } catch (err) {
+    if (!disposed) toast(err instanceof Error ? err.message : t('加载失败'), true)
+  } finally {
+    publicationBusy.value = false
+  }
+}
+
+async function uploadPublicationFile(slot: CanvasPublicationSlot, file: File) {
+  if (!ready.value || readonly.value || publicationBusy.value || publicationUploads[slot]) return
+  if (!file.size || file.size > 16 * 1024 * 1024) {
+    toast(t('单个文件须在 1 字节到 16 MB 之间'), true)
+    return
+  }
+  publicationUploads[slot] = true
+  try {
+    const { url } = await uploadMedia(slot === 'cover' ? 'image' : 'video', file)
+    if (!url) throw new Error(t('上传失败'))
+    if (!disposed) pendingPublicationFiles[slot] = { url, name: file.name }
+  } catch (err) {
+    if (!disposed) toast(err instanceof Error ? err.message : t('上传失败'), true)
+  } finally {
+    publicationUploads[slot] = false
+  }
+}
+
+async function changeCanvasPublication(visibility: 'public' | 'private') {
+  const current = project.value
+  const publishedWork = publication.value
+  if (!current || publicationBusy.value) return
+  publicationBusy.value = true
+  try {
+    if (visibility === 'private') {
+      if (!publishedWork) return
+      publication.value = await setVisibility(publishedWork.id, 'private')
+      if (!disposed) toast(t('已从广场撤下'))
+      return
+    }
+    if (readonly.value || busy.value || restoringMedia.value || !getNodes.value.length) return
+    const { cover, video } = publicationFiles.value
+    if (!cover?.url || !video?.url || publicationUploads.cover || publicationUploads.video) {
+      toast(t('请先上传封面图和项目视频'), true)
+      return
+    }
+    await persist()
+    if (disposed || !project.value || readonly.value) return
+    if (dirtyFlag.value) {
+      toast(t('请先保存画布再公开'), true)
+      return
+    }
+    publication.value = await publishCanvas(current.id, project.value.revision, { cover: cover.url, video: video.url })
+    delete pendingPublicationFiles.cover
+    delete pendingPublicationFiles.video
+    if (!disposed) toast(t('画布已公开到首页'))
+  } catch (err) {
+    if (!disposed) toast(err instanceof Error ? err.message : t('操作失败'), true)
+  } finally {
+    publicationBusy.value = false
+  }
 }
 
 function showLibrary() {
@@ -1150,6 +1589,18 @@ function closeAiChat(restoreFocus = true) {
   if (restoreFocus) aiButton.value?.focus({ preventScroll: true })
 }
 
+function openTimelineChat(nodeId?: string, label?: string) {
+  aiOpen.value = true
+  void nextTick(() => {
+    if (nodeId) aiChat.value?.mentionNode(nodeId, label)
+    else aiChat.value?.focusInput()
+  })
+}
+
+watch(timelineChatTarget, (target, previous) => {
+  if (previous && !target) closeAiChat(false)
+})
+
 async function toggleAiChat() {
   if (aiOpen.value) {
     closeAiChat()
@@ -1161,10 +1612,18 @@ async function toggleAiChat() {
   if (aiOpen.value) aiChat.value?.focusInput()
 }
 
+/** 图片节点工具条「Agent 辅助创作」：打开面板并把节点作为 @ 引用。 */
+async function openAgentForNode(nodeId: string, label?: string) {
+  sidePanel.value = null
+  aiOpen.value = true
+  await nextTick()
+  aiChat.value?.mentionNode(nodeId, label)
+}
+
 function dismissCanvasPopovers(event: PointerEvent) {
   const target = event.target
   if (!(target instanceof Element)) return
-  if (aiOpen.value && !target.closest('#canvas-ai-chat, .agentButton')) closeAiChat(false)
+  if (timelineChatTarget.value && aiOpen.value && !target.closest('#canvas-ai-chat, .agentButton')) closeAiChat(false)
 }
 
 /**
@@ -1177,12 +1636,21 @@ function dismissCanvasPopovers(event: PointerEvent) {
  * 4. 连线只连两端都存在、且端口类型兼容的；类型不兼容就跳过并计数，
  *    最后一起报给用户，而不是静默连错。
  */
-async function applyAiPlan({ id, plan }: { id: string; plan: AiCanvasPlan }) {
-  const p = project.value
-  if (!p || readonly.value) return
-  if (!plan.nodes.length) {
-    aiChat.value?.confirmApplied(id, false)
-    return
+async function applyAiPlan(plan: AiCanvasPlan, models: AiCanvasModels, mode: AiCanvasExecutionMode, projectId: string): Promise<boolean> {
+  if (project.value?.id !== projectId || disposed || !ready.value || readonly.value || restoringMedia.value) return false
+  validateAiVisualPlan(plan)
+  const existingSamples = new Map<string, NodeOutputs[string]>()
+  for (const sample of plan.nodes) {
+    if (sample.type !== 'remote-audioGenerationNode' || !sample.voiceSourceId) continue
+    const data = findNode(sample.voiceSourceId)?.data as FlowNodeData | undefined
+    const output = data?.outputs?.audio
+    if (output?.dataType === 'AUDIO' && output.value.url && (!data?.voiceCharacter || data.voiceCharacter === sample.voiceCharacter)) {
+      existingSamples.set(sample.voiceSourceId, output)
+    }
+  }
+  validateAiVoicePlan(plan, speechVoices.value, new Set(existingSamples.keys()))
+  if (plan.nodes.length > 200 || getNodes.value.length + plan.nodes.length > 600 || getEdges.value.length + plan.edges.length > 1200) {
+    throw new Error(t('画布已达到容量上限'))
   }
   const origin = screenToFlowCoordinate({
     x: dimensions.value.width / 2,
@@ -1194,26 +1662,46 @@ async function applyAiPlan({ id, plan }: { id: string; plan: AiCanvasPlan }) {
   const byKey = new Map<string, FlowNode>()
   const newEdges: Edge[] = []
   let skipped = 0
+  const reachable = (from: string, to: string): boolean => {
+    const pending = [from]
+    const visited = new Set<string>()
+    while (pending.length) {
+      const current = pending.pop()!
+      if (current === to) return true
+      if (visited.has(current)) continue
+      visited.add(current)
+      for (const edge of newEdges) if (edge.source === current) pending.push(edge.target)
+    }
+    return false
+  }
 
   await history.batch(async () => {
     for (const planNode of plan.nodes) {
-      const def = defOf(planNode.type)
-      if (!def) {
+      const voiceSample = planNode.type === 'remote-audioGenerationNode'
+      const reusableSample = voiceSample && planNode.voiceSourceId ? existingSamples.get(planNode.voiceSourceId) : undefined
+      const type = reusableSample ? 'remote-audioNode' : planNode.type
+      const def = defOf(type)
+      if (!def || byKey.has(planNode.key)) {
         skipped += 1
         continue
       }
       const position = layout.get(planNode.key) ?? { x: origin.x, y: origin.y }
+      const kind = shapeOf(type).kind
+      const model = models[kind === 'audio' ? 'speech' : kind as keyof AiCanvasModels]
       const node: FlowNode = {
         id: crypto.randomUUID(),
-        type: planNode.type,
+        type,
         position,
         style: {
           width: `${def.width}px`,
-          ...(shapeOf(planNode.type).kind === 'audio' ? { height: `${def.height}px` } : {}),
+          ...(kind === 'audio' ? { height: `${def.height}px` } : {}),
         },
         data: {
-          ...emptyData(planNode.type, planNode.label),
-          ...(planNode.prompt ? { prompt: planNode.prompt } : {}),
+          ...emptyData(type, planNode.label),
+          ...(voiceSample ? { voiceCharacter: planNode.voiceCharacter, voiceId: planNode.voiceId }
+            : planNode.prompt ? { prompt: planNode.prompt } : {}),
+          ...(planNode.imageStage ? { aiImageStage: planNode.imageStage } : {}),
+          ...(reusableSample ? { outputs: { audio: reusableSample } } : model ? { model } : {}),
         } as FlowNodeData,
       }
       created.push(node)
@@ -1248,7 +1736,9 @@ async function applyAiPlan({ id, plan }: { id: string; plan: AiCanvasPlan }) {
         skipped += 1
         continue
       }
-      if (!isTypeCompatible(sourceHandle.dataType, targetHandle.dataType)) {
+      if (!isTypeCompatible(sourceHandle.dataType, targetHandle.dataType) || reachable(target.id, source.id) ||
+          newEdges.some((edge) => edge.source === source.id && edge.target === target.id &&
+            edge.sourceHandle === sourceHandle.id && edge.targetHandle === targetHandle.id)) {
         skipped += 1
         continue
       }
@@ -1273,12 +1763,20 @@ async function applyAiPlan({ id, plan }: { id: string; plan: AiCanvasPlan }) {
     if (fresh.length) addSelectedNodes(fresh)
   })
 
-  aiChat.value?.confirmApplied(id, created.length > 0)
-  if (!created.length) return
+  if (!created.length) return false
   touch()
-  if (aiOpen.value) closeAiChat()
   await nextTick()
-  void fitView({ padding: 0.16, duration: 320, nodes: created.map((node) => node.id) })
+  const ids = created.map((node) => node.id)
+  void fitView({ padding: 0.16, duration: 320, nodes: ids })
+  if (skipped) toast(t('已跳过 {0} 个无效节点或连线', skipped))
+  await persist()
+  if (dirtyFlag.value || disposed || project.value?.id !== projectId || mode !== 'automatic') return true
+  if (busy.value) {
+    toast(t('画布已搭好，当前有任务正在提交，可稍后运行所选节点'))
+  } else if (ids.some(isRunnable)) {
+    await runNodes(ids, false, false, false, true, true)
+  }
+  return true
 }
 
 /**
@@ -1337,6 +1835,13 @@ function copiedWorkflowData(data: FlowNodeData, ids: ReadonlyMap<string, string>
   const next: FlowNodeData = { ...data }
   if (data.selectedVideoSource) next.selectedVideoSource = ids.get(data.selectedVideoSource) ?? data.selectedVideoSource
   if (data.joinOrder) next.joinOrder = data.joinOrder.map((id) => ids.get(id) ?? id)
+  if (data.joinClips) next.joinClips = data.joinClips.map((clip) => ({ ...clip, source: ids.get(clip.source) ?? clip.source }))
+  if (data.timeline) {
+    next.timeline = {
+      video: data.timeline.video.map((clip) => ({ ...clip, source: ids.get(clip.source) ?? clip.source })),
+      audio: data.timeline.audio.map((clip) => ({ ...clip, source: ids.get(clip.source) ?? clip.source })),
+    }
+  }
   return next
 }
 
@@ -1847,6 +2352,7 @@ function onSelectionContextMenu({ event }: { event: MouseEvent }) {
 }
 
 function onPaneClick() {
+  if (timelinePicker.value?.from === 'canvas') timelinePicker.value = null
   cut.show = false
   closeMenu()
 }
@@ -1915,7 +2421,7 @@ function onCanvasPointerGlow(event: MouseEvent | TouchEvent) {
 }
 
 function onCanvasPointerMove(event: MouseEvent | TouchEvent) {
-  onCanvasPointerGlow(event)
+  if (!appCanvas.value) onCanvasPointerGlow(event)
   onConnectionDragMove(event)
 }
 
@@ -2212,186 +2718,14 @@ async function openTool(nodeId: string, tool: string) {
 
 // ---------- 3D 导演台：导出铺节点 ----------
 
-/**
- * 三维引擎（trumanMap）导出到画布。
- *
- * ## 为什么这段在 CanvasView 而不在节点里
- *
- * 引擎里那套 `exportCanvas.deliver` 会调 `flow.addNodes(...)`，但它那块
- * vue-flow 是**宿主临时起的隐藏画布**（`TrumanEngineHost` 里 320×240 的
- * 不可见挂载位），铺上去的节点用户永远看不见 —— 看起来就是「点了导出没反应」。
- *
- * 所以真正铺节点的必须是这里：拿到 bundle 后上传文件、建节点、
- * 走 `applyNodes` 灌进真实画布，再由 `history.batch` 合成一步撤销。
- *
- * ## bundle 长什么样
- *
- * 见 `@/canvas3/trumanExport`。左边一列是整场的（微缩图、分镜总览、
- * 脚本文本、预演小样），右边每镜一行（分镜图、四视图、白模视频）。
- * 这个排布和引擎内部的 `localExportCanvas` 保持一致，用户在哪里导出都长一样。
- */
-
-/** 单列最大数量：画布节点上限 600（后端硬限制），留 10 个余额给用户自己加。 */
 const EXPORT_NODE_LIMIT = 590
 
-function checkTrumanExport(_nodeId: string, needs: { image: boolean; video: boolean }) {
-  // nodeTypes 是按 NODE_ORDER 建的表，表里有 = 画布认得这种节点。
-  if (needs.image && !NODE_ORDER.includes('remote-imageNode')) {
-    throw new Error(t('画布缺少图片节点，无法导出图片（可以改用「下载」打包）'))
-  }
-  if (needs.video && !NODE_ORDER.includes('remote-videoNode')) {
-    throw new Error(t('画布缺少视频节点，无法导出视频（可以改用「下载」打包）'))
-  }
-}
-
-type ExportItem = { file: File; label: string }
-
-/** 把 bundle 拆成「要建哪些节点」，位置由调用方按列摆放。 */
-function collectExportNodes(bundle: CanvasExportBundle) {
-  const side: Array<{ kind: 'image' | 'video'; item: ExportItem }> = []
-  if (bundle.overview) side.push({ kind: 'image', item: bundle.overview })
-  if (bundle.sheet) side.push({ kind: 'image', item: bundle.sheet })
-  if (bundle.previs) side.push({ kind: 'video', item: bundle.previs })
-
-  const columns = (['frame', 'views', 'clip'] as const).filter((key) =>
-    bundle.shots.some((shot) => shot[key]),
-  )
-  return { side, columns }
-}
-
-/** 尺寸：和引擎内部 localExportCanvas 一致，缩略图/视频框比例对得上。 */
 const EXPORT_SIZE = {
   image: { width: 240 * (16 / 9) + 18, height: 320 },
   video: { width: 480, height: 340 },
   audio: NODE_DEFS['remote-audioNode'],
   text: { width: 360, height: 420 },
   gap: 24,
-}
-
-async function placeTrumanExport(
-  nodeId: string,
-  bundle: CanvasExportBundle,
-  signal: AbortSignal,
-  onNode?: () => void,
-): Promise<number> {
-  const origin = findNode(nodeId) as GraphNode | undefined
-  if (!origin) throw new Error(t('找不到当前节点，请重新打开导演台后再导出'))
-
-  checkTrumanExport(nodeId, {
-    image: !!(bundle.overview || bundle.sheet || bundle.shots.some((s) => s.frame || s.views)),
-    video: !!(bundle.previs || bundle.shots.some((s) => s.clip)),
-  })
-
-  const { side, columns } = collectExportNodes(bundle)
-  const shotRows = bundle.shots.filter((shot) => columns.some((key) => shot[key]))
-
-  // 预算总节点数，超了就截断（宁可少铺，也不要导出到一半被后端拒掉整张画布）。
-  const room = Math.max(0, EXPORT_NODE_LIMIT - getNodes.value.length)
-  const wants = side.length + (bundle.script ? 1 : 0) + shotRows.length * columns.length
-  if (room < wants) {
-    toast(
-      t('画布节点快满了：这次要铺 {0} 个，只剩 {1} 个位置，已截断')
-        .replace('{0}', String(wants))
-        .replace('{1}', String(room)),
-      true,
-    )
-  }
-  if (room <= 0) throw new Error(t('画布节点数已达上限，先删掉一些再导出'))
-
-  // 起点：当前节点右侧留 120 的空隙，和「铺拉片镜头」的间距一致。
-  const startX = origin.computedPosition.x + (origin.dimensions.width || 380) + 120
-  const startY = origin.computedPosition.y
-
-  const created: FlowNode[] = []
-  let budget = room
-
-  /** 上传一个文件并建素材节点。 */
-  async function addMedia(kind: 'image' | 'video', item: ExportItem, x: number, y: number) {
-    if (budget <= 0) return
-    signal.throwIfAborted()
-    const { url } = await uploadMedia(kind, item.file)
-    signal.throwIfAborted()
-    const type: NodeType = kind === 'image' ? 'remote-imageNode' : 'remote-videoNode'
-    const size = kind === 'image' ? EXPORT_SIZE.image : EXPORT_SIZE.video
-    const node: FlowNode = {
-      id: crypto.randomUUID(),
-      type,
-      position: { x: Math.round(x), y: Math.round(y) },
-      style: { width: `${Math.round(size.width)}px` },
-      data: {
-        ...emptyData(type),
-        label: item.label,
-        outputs:
-          kind === 'image'
-            ? { image: { dataType: 'IMAGE', value: { url, mimeType: item.file.type || 'image/png' } } }
-            : { video: { dataType: 'VIDEO', value: { url, mimeType: item.file.type || 'video/mp4' } } },
-      } as FlowNodeData,
-    }
-    created.push(node)
-    budget--
-    onNode?.()
-  }
-
-  // 左列：整场的东西（自下而上堆）
-  let y = startY
-  for (const entry of side) {
-    await addMedia(entry.kind, entry.item, startX, y)
-    const h = entry.kind === 'image' ? EXPORT_SIZE.image.height : EXPORT_SIZE.video.height
-    y += h + EXPORT_SIZE.gap
-  }
-
-  // 脚本：一段纯文本，放进文本节点可以直接连到后面生成节点
-  if (bundle.script && budget > 0) {
-    const type: NodeType = 'remote-textNode'
-    const firstLine = bundle.script.split(/\r?\n/)[0]?.replace(/^#\s*/, '').slice(0, 60)
-    created.push({
-      id: crypto.randomUUID(),
-      type,
-      position: { x: Math.round(startX), y: Math.round(y) },
-      style: { width: `${EXPORT_SIZE.text.width}px` },
-      data: {
-        ...emptyData(type),
-        label: firstLine || t('分镜脚本'),
-        outputs: { text: { dataType: 'STRING', value: bundle.script } },
-      } as FlowNodeData,
-    })
-    budget--
-    onNode?.()
-  }
-
-  // 右区：每镜一行 × 每列一个
-  const sideWidth = side.length || bundle.script ? EXPORT_SIZE.image.width + EXPORT_SIZE.gap * 2 : 0
-  const columnX = (index: number) => {
-    let x = startX + sideWidth
-    for (let i = 0; i < index; i++) {
-      const key = columns[i]
-      x += (key === 'clip' ? EXPORT_SIZE.video.width : EXPORT_SIZE.image.width) + EXPORT_SIZE.gap
-    }
-    return x
-  }
-  const rowHeight = columns.includes('clip') ? EXPORT_SIZE.video.height : EXPORT_SIZE.image.height
-
-  for (const [row, shot] of shotRows.entries()) {
-    if (budget <= 0) break
-    for (const [col, key] of columns.entries()) {
-      const item = shot[key]
-      if (!item) continue
-      await addMedia(key === 'clip' ? 'video' : 'image', item, columnX(col), startY + row * (rowHeight + EXPORT_SIZE.gap))
-    }
-  }
-
-  if (!created.length) throw new Error(t('这次没有勾选任何可导出的内容'))
-
-  await history.batch(async () => {
-    applyNodes([...getNodes.value, ...created])
-    await nextTick()
-    updateNodeInternals(created.map((n) => n.id))
-  })
-  touch()
-
-  toast(t('已把 {0} 个画面铺到画布').replace('{0}', String(created.length)))
-  void fitView({ padding: 0.2, duration: 260, nodes: created.map((n) => n.id) })
-  return created.length
 }
 
 /**
@@ -2423,29 +2757,31 @@ function findFreeStackY(startX: number, width: number, desiredY: number) {
 /**
  * 三维导演台截图落画布：上传图片，在源节点右侧纵向铺图片节点。
  *
- * 与 `placeTrumanExport` 的区别是这里只处理截图，不需要分镜/视频/文本包，
- * 但要把上传后的 URL 返回给节点做卡片预览。
+ * ????? URL ????????????????
  */
 async function placeImageFiles(
   nodeId: string,
   items: Array<{ file: File; label: string }>,
   signal: AbortSignal,
   onNode?: () => void,
+  grid = false,
 ): Promise<Array<{ url: string; label: string }>> {
   if (!items.length) return []
   const origin = findNode(nodeId) as GraphNode | undefined
-  if (!origin) throw new Error(t('找不到当前节点，请重新打开导演台后再截图'))
+  if (!origin) throw new Error(t(grid ? '找不到原图节点' : '找不到当前节点，请重新打开导演台后再截图'))
   const room = Math.max(0, EXPORT_NODE_LIMIT - getNodes.value.length)
-  if (room <= 0) throw new Error(t('画布节点数已达上限，先删掉一些再截图'))
+  if (room <= 0 || grid && room < items.length) throw new Error(t('画布已达到容量上限'))
 
   const take = items.slice(0, room)
   const created: FlowNode[] = []
   const outputs: Array<{ url: string; label: string }> = []
   const startX = origin.computedPosition.x + (origin.dimensions.width || 622) + 80
-  let y = findFreeStackY(startX, EXPORT_SIZE.image.width, origin.computedPosition.y)
+  const stepX = EXPORT_SIZE.image.width + EXPORT_SIZE.gap
+  const stepY = EXPORT_SIZE.image.height + EXPORT_SIZE.gap
+  const startY = findFreeStackY(startX, grid ? stepX * 3 : EXPORT_SIZE.image.width, origin.computedPosition.y)
   for (const item of take) {
     signal.throwIfAborted()
-    const { url } = await uploadMedia('image', item.file)
+    const { url } = await uploadMedia('image', item.file, signal)
     signal.throwIfAborted()
     const output: NodeOutputs[string] = {
       dataType: 'IMAGE',
@@ -2454,7 +2790,10 @@ async function placeImageFiles(
     const node: FlowNode = {
       id: crypto.randomUUID(),
       type: 'remote-imageNode',
-      position: { x: Math.round(startX), y: Math.round(y) },
+      position: {
+        x: Math.round(startX + (grid ? (created.length % 3) * stepX : 0)),
+        y: Math.round(startY + (grid ? Math.floor(created.length / 3) : created.length) * stepY),
+      },
       style: { width: `${EXPORT_SIZE.image.width}px`, height: `${EXPORT_SIZE.image.height}px` },
       data: {
         ...emptyData('remote-imageNode'),
@@ -2466,17 +2805,18 @@ async function placeImageFiles(
     }
     created.push(node)
     outputs.push({ url, label: item.label })
-    y += EXPORT_SIZE.image.height + EXPORT_SIZE.gap
     onNode?.()
   }
   if (!created.length) return []
+  if (grid && (disposed || readonly.value || !findNode(nodeId))) throw new Error(t('画布当前不可编辑'))
+  if (grid && getNodes.value.length + created.length > EXPORT_NODE_LIMIT) throw new Error(t('画布已达到容量上限'))
   await history.batch(async () => {
     applyNodes([...getNodes.value, ...created])
     await nextTick()
     updateNodeInternals(created.map((n) => n.id))
   })
   touch()
-  toast(t('已把 {0} 张截图铺到画布').replace('{0}', String(created.length)))
+  toast(t(grid ? '已将 {0} 张切分图片放到画布' : '已把 {0} 张截图铺到画布', created.length))
   void fitView({ padding: 0.2, duration: 260, nodes: created.map((n) => n.id) })
   return outputs
 }
@@ -2731,7 +3071,7 @@ function onKeydown(event: KeyboardEvent) {
   // 导演台是 Teleport 到 body 的全屏 Shadow DOM 覆盖层，事件 target 到 window
   // 时会被重定向成 host，不能靠 target.tagName 判断是否在输入。导演台打开期间
   // 画布快捷键（尤其 Delete / Ctrl+C / Ctrl+V）必须全部让位给导演台自己。
-  if (restoringMedia.value || document.querySelector('[data-director-overlay]')) return
+  if (restoringMedia.value || document.querySelector('[data-director-overlay], [data-timeline-workspace], [data-image-angle-editor]')) return
   const target = event.target as HTMLElement | null
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName || '') || target?.isContentEditable === true
   const modal = !!document.querySelector('dialog[open]')
@@ -2801,6 +3141,7 @@ function onKeydown(event: KeyboardEvent) {
     if (preview.value) preview.value = ''
     else if (aiOpen.value) closeAiChat()
     else if (menu.open) closeMenu()
+    else if (timelinePicker.value?.from === 'canvas') timelinePicker.value = null
     else if (sidePanel.value) sidePanel.value = null
     else if (cut.show) cut.show = false
     else removeSelectedElements()
@@ -2854,6 +3195,37 @@ const saveLabel = computed(() => {
 })
 
 const nodeCount = computed(() => getNodes.value.filter((n) => !isGroupNode(n as GraphNode)).length)
+const aiChatNodes = computed(() =>
+  getNodes.value
+    .filter((n) => !isGroupNode(n as GraphNode))
+    .map((n) => {
+      const data = n.data as FlowNodeData | undefined
+      const outputs = data?.outputs || {}
+      let preview = ''
+      let previewKind: 'image' | 'video' | 'audio' | undefined
+      for (const [port, kind] of [
+        ['image', 'image'],
+        ['video', 'video'],
+        ['audio', 'audio'],
+      ] as const) {
+        const out = outputs[port]
+        if (!out || out.dataType === 'STRING') continue
+        const url = (out.value as { url?: string } | undefined)?.url
+        if (!url) continue
+        preview = mediaUrl(url)
+        previewKind = kind
+        break
+      }
+      return {
+        id: n.id,
+        label: String(data?.label || defOf(n.type)?.label || n.type || n.id),
+        type: String(n.type || ''),
+        preview,
+        previewKind,
+        voiceCharacter: data?.voiceCharacter,
+      }
+    }),
+)
 
 // ---------- 大图 / 视频预览 ----------
 
@@ -2913,6 +3285,14 @@ function uploadSidebarMedia() {
   openMediaPicker(position)
 }
 
+function previewAiNode(node: { id: string; preview?: string; previewKind?: 'image' | 'video' | 'audio' }) {
+  if (node.preview) {
+    showPreview(node.preview, node.previewKind)
+    return
+  }
+  void locateSidebarNode(node.id)
+}
+
 async function locateSidebarNode(id: string) {
   const node = findNode(id)
   if (!node) return
@@ -2934,6 +3314,14 @@ async function locateSidebarNode(id: string) {
 }
 
 async function insertSidebarMedia(item: CanvasSidebarMedia) {
+  const picker = timelinePicker.value
+  if (picker?.from === 'library') {
+    if (item.kind !== picker.kind) { toast(t('请选择对应类型的视频或音频素材'), true); return }
+    timelinePicker.value = null
+    sidePanel.value = null
+    await addTimelineMedia(picker.id, { ...item, kind: picker.kind }, picker.addClip)
+    return
+  }
   if (!ready.value || readonly.value || running.value) return
   if (getNodes.value.length >= 600) {
     toast(t('画布已达到容量上限'), true)
@@ -2983,6 +3371,7 @@ async function restoreHistoryItem(id: string) {
       const edges = edgesToFlow(result.project.canvas).filter((edge) => !originalEdges.has(edge.id))
       if (edges.length) addEdges(edges)
     })
+    savedCanvasContent = canvasContentKey(snapshotCanvas())
     await locateSidebarNode(result.nodeId)
     toast(t('素材已恢复到画布'))
   } catch (err) {
@@ -2993,6 +3382,7 @@ async function restoreHistoryItem(id: string) {
           project.value = fresh
           store.current = fresh
           applyCanvas(fresh.canvas)
+          savedCanvasContent = canvasContentKey(snapshotCanvas())
         }
       } catch { /* Preserve the restore error. */ }
     }
@@ -3061,6 +3451,10 @@ async function createCanvasProject() {
 
 /** 返回：优先回浏览器上一页，避免用户从别处进来时被锁在画布。 */
 function goBack() {
+  if (appCanvas.value || isAppCanvas()) {
+    detectAppCanvas()
+    return
+  }
   if (window.history.length > 1) router.back()
   else void router.push('/projects')
 }
@@ -3086,6 +3480,21 @@ function onCanvasDblClick(event: MouseEvent) {
   if (readonly.value) return
   if (!(event.target instanceof Element) || !event.target.classList.contains('vue-flow__pane')) return
   openMenu(event, 'add')
+}
+
+function detectAppCanvas() {
+  if (!isAppCanvas()) return
+  appCanvas.value = true
+  void loadAppCanvasBridge().catch(() => {})
+}
+
+async function onAppCanvasBack() {
+  if (!isAppCanvas()) return
+  appCanvas.value = true
+  await persist()
+  const saved = !dirtyFlag.value && !busy.value && !restoringMedia.value
+  if (!saved) toast(t('当前画布仍有修改或操作尚未完成，请稍后再返回'), true)
+  await reportAppCanvasExit(saved).catch(() => toast(t('无法连接 App 返回，请使用原生返回按钮'), true))
 }
 
 /**
@@ -3139,7 +3548,7 @@ function onSelectionHandleRelease(event: PointerEvent) {
     class="cn-shell"
     tabindex="-1"
     :aria-busy="!!restoringMedia"
-    :class="{ 'is-hand': handMode, 'hide-edges': !showEdges }"
+    :class="{ 'is-hand': handMode, 'hide-edges': !showEdges, 'is-app-canvas': appCanvas }"
     @pointerdown.capture="dismissCanvasPopovers"
     @dragover.prevent
     @drop.prevent="onCanvasDrop"
@@ -3175,7 +3584,7 @@ function onSelectionHandleRelease(event: PointerEvent) {
       :multi-selection-key-code="null"
       :connection-mode="ConnectionMode.Strict"
       :is-valid-connection="isValidConnection"
-      :only-render-visible-elements="false"
+      :only-render-visible-elements="appCanvas"
       :prevent-scrolling="true"
       :default-edge-options="{ type: 'qi-edge' }"
       @connect="onConnect"
@@ -3188,6 +3597,7 @@ function onSelectionHandleRelease(event: PointerEvent) {
       @dblclick.capture="onCanvasDblClick"
       @edge-click="onEdgeClick"
       @pane-click="onPaneClick"
+      @node-click="chooseTimelineSource"
       @pane-context-menu="onPaneContextMenu"
       @selection-context-menu="onSelectionContextMenu"
       @node-drag-start="onNodeDragStart"
@@ -3200,7 +3610,7 @@ function onSelectionHandleRelease(event: PointerEvent) {
         直接给 Vue Flow 的 <svg> 加 mask 时，Chrome 会按 objectBoundingBox
         解释渐变坐标，圆心的 px 位置被放大到画布外，整层点阵都看不见。
       -->
-      <div class="cn3-dot-glow">
+      <div v-if="!appCanvas" class="cn3-dot-glow">
         <Background
           id="dot-glow"
           :gap="GRID_GAP"
@@ -3228,6 +3638,7 @@ function onSelectionHandleRelease(event: PointerEvent) {
 
     <CanvasSidebar
       :panel="sidePanel"
+      :timeline-media-kind="sidePanel === 'library' && timelinePicker?.from === 'library' ? timelinePicker.kind : undefined"
       :project-id="project?.id || ''"
       :nodes="getNodes"
       :can-edit="ready && !readonly && !busy && !restoringMedia"
@@ -3239,6 +3650,10 @@ function onSelectionHandleRelease(event: PointerEvent) {
       :restoring-id="restoringMedia"
       :save-state="saveState"
       :history-revision="project?.revision || 0"
+      :published="publication?.visibility === 'public'"
+      :publication-busy="publicationBusy"
+      :publication-files="publicationFiles"
+      :publication-uploads="publicationUploads"
       @toggle="toggleSidebar"
       @close="sidePanel = null"
       @create="createSidebarNode"
@@ -3250,11 +3665,13 @@ function onSelectionHandleRelease(event: PointerEvent) {
       @run="sidePanel = null; $event === 'selected' ? runSelected() : runAll()"
       @undo="changeHistory(false)"
       @redo="changeHistory(true)"
+      @publish="changeCanvasPublication"
+      @publish-upload="uploadPublicationFile"
     />
 
     <!-- 左上：返回 + 项目名 + 画布切换 -->
     <div class="cn-overlay cn-overlay-tl">
-      <button type="button" class="cn-back cn-glass" :title="t('返回')" :aria-label="t('返回')" @click="goBack()">
+      <button v-if="!appCanvas" type="button" class="cn-back cn-glass" :title="t('返回')" :aria-label="t('返回')" @click="goBack()">
         <CnIcon name="chevron-left" :size="17" />
       </button>
       <CanvasMenuBar3
@@ -3318,24 +3735,29 @@ function onSelectionHandleRelease(event: PointerEvent) {
       >
         <CnIcon :name="aiOpen ? 'x' : 'sparkles'" :size="20" />
       </button>
+    </div>
 
+      <Teleport :to="timelineChatTarget || 'body'" :disabled="!timelineChatTarget">
       <Transition name="cn-ai-pop">
         <CanvasAiChat
           v-if="project"
+          :key="project.id"
           v-show="aiOpen"
           id="canvas-ai-chat"
           ref="aiChat"
-          class="cn-ai-popover"
+          :class="timelineChatTarget ? 'timeline-chat-panel' : 'cn-ai-popover'"
           :open="aiOpen"
           :project-id="project.id"
           :title="project.title"
           :node-count="nodeCount"
+          :nodes="aiChatNodes"
           :readonly="readonly"
-          @apply="applyAiPlan"
+          :apply-plan="applyAiPlan"
+          @preview-node="previewAiNode"
           @close="closeAiChat()"
         />
       </Transition>
-    </div>
+      </Teleport>
 
     <!-- 右下：搜索节点 -->
     <div class="cn-overlay cn-overlay-br">
@@ -3433,5 +3855,6 @@ function onSelectionHandleRelease(event: PointerEvent) {
         <audio v-else :src="previewSrc" controls autoplay @click.stop @error="previewFallback" />
       </div>
     </Teleport>
+    <ImageGridSplitDialog v-if="gridSplit" :src="gridSplit.source" :place="placeGridTiles" @close="gridSplit = undefined" />
   </main>
 </template>

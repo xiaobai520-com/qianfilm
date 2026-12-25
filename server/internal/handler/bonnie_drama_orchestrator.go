@@ -426,7 +426,7 @@ func (h *BonnieDramaHandler) createDramaProject(run *dramaRunRow, req *DramaRequ
 		Style: req.Style.VisualStyle, CreationMode: req.Mode,
 		Language: req.Style.Language, Ratio: req.Style.Ratio,
 		Duration: req.Episode.DurationSeconds, EpisodeCount: run.PlannedEpisodes,
-		SceneGridCount: domain.DefaultSceneGridCount,
+		SceneGridCount: domain.SingleSceneImage,
 		Outline:        "", OutlineConfirmed: false,
 		Episodes: []domain.Episode{}, Assets: []domain.Asset{},
 		Revision: 1, Archived: false, CreatedAt: now, UpdatedAt: now,
