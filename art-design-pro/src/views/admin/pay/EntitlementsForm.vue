@@ -3,8 +3,7 @@
 
   和上面的权益文案不同：这里每一项都会被后端真正读取 ——
   报价（billing.Quote）、入队（ApplyJobModels）、worker 执行（withJobModels）、
-  /config 下拉过滤、创建项目，全都要过这一层。所以空值的语义必须是「不限」，
-  否则新建一个套餐就等于把用户锁死。
+  /config 下拉过滤、创建项目，全都要过这一层。额度未配置时沿用全局配置。
 
   直接改 props.ent 的内部字段（父组件用 reactive 持有草稿），脏标记由父组件比对快照得出。
 -->
@@ -13,13 +12,13 @@
     <div class="ent-head">
       <span class="ent-title">生效权限</span>
       <ElTag size="small" :type="limited ? 'warning' : 'info'" effect="plain">
-        {{ limited ? '本套餐受限' : '不限（跟随全局）' }}
+        {{ limited ? '本套餐有自定义限制' : quotaOverride ? '已设部分个人额度不限' : '沿用全局设置' }}
       </ElTag>
       <span class="ent-gap"></span>
-      <ElButton v-if="limited" size="small" text @click="resetAll">清空限制</ElButton>
+      <ElButton v-if="limited || quotaOverride" size="small" text @click="resetAll">{{ workspace ? '恢复本页默认设置' : '恢复默认设置' }}</ElButton>
     </div>
 
-    <p class="ent-hint model-help">每类都可多选，留空沿用系统配置。没有模型选择器的任务使用该类首个可用模型。</p>
+    <p class="ent-hint model-help">套餐权限与各模式的可用模型取交集；留空沿用该模式的配置。<template v-if="workspace">下方并发项显示{{ workspace === 'canvas' ? '画布' : '一键' }}相关设置。</template></p>
     <div class="ent-grid">
       <label v-for="{ kind, label } in modelKinds" :key="kind" class="ent-field">
         <span class="ent-label">{{ label }}</span>
@@ -51,7 +50,7 @@
         <span class="ent-hint">超过上限的清晰度提交时会被拦</span>
       </label>
 
-      <div class="ent-field">
+      <div v-if="workspace !== 'story'" class="ent-field">
         <span class="ent-label">画布模式</span>
         <div class="ent-switch">
           <ElSwitch v-model="ent.features.canvas" size="small" />
@@ -60,46 +59,20 @@
         <span class="ent-hint">关掉后创建项目只能走原版分镜流程</span>
       </div>
 
-      <label class="ent-field">
-        <span class="ent-label">项目数上限</span>
-        <ElInputNumber
-          v-model="ent.limits.projects"
-          size="small"
-          :min="0"
-          :max="100000"
-          :step="1"
-          controls-position="right"
-        />
-        <span class="ent-hint">0 = 用全局配置</span>
-      </label>
+      <div v-for="field in quotaFields" :key="field.key" class="ent-field">
+        <span class="ent-label">{{ field.label }}</span>
+        <ElSelect :model-value="quotaMode(ent.limits[field.key])" size="small" :aria-label="field.label"
+          @change="setQuotaMode(field.key, $event)">
+          <ElOption label="沿用全局" value="inherit" />
+          <ElOption label="不限个人额度" value="unlimited" />
+          <ElOption label="自定义上限" value="custom" />
+        </ElSelect>
+        <ElInputNumber v-if="ent.limits[field.key] > 0" v-model="ent.limits[field.key]" size="small"
+          :min="1" :max="field.max" :step="1" controls-position="right" :aria-label="field.label" />
+        <span class="ent-hint">{{ field.hint }}</span>
+      </div>
 
-      <label class="ent-field">
-        <span class="ent-label">存储上限（MB）</span>
-        <ElInputNumber
-          v-model="ent.limits.storageMB"
-          size="small"
-          :min="0"
-          :max="10000000"
-          :step="100"
-          controls-position="right"
-        />
-        <span class="ent-hint">0 = 用全局配置</span>
-      </label>
-
-      <label class="ent-field">
-        <span class="ent-label">每日 AI 次数</span>
-        <ElInputNumber
-          v-model="ent.limits.dailyAI"
-          size="small"
-          :min="0"
-          :max="1000000"
-          :step="10"
-          controls-position="right"
-        />
-        <span class="ent-hint">0 = 用全局配置</span>
-      </label>
-
-      <label class="ent-field">
+      <label v-if="workspace !== 'canvas'" class="ent-field">
         <span class="ent-label">一键图片并发</span>
         <ElInputNumber
           v-model="ent.limits.imageParallel"
@@ -109,10 +82,10 @@
           :step="1"
           controls-position="right"
         />
-        <span class="ent-hint">0 = 不限；一键批量出图同时跑几张</span>
+        <span class="ent-hint">0 = 沿用全局；一键批量出图同时跑几张</span>
       </label>
 
-      <label class="ent-field">
+      <label v-if="workspace !== 'canvas'" class="ent-field">
         <span class="ent-label">一键视频并发</span>
         <ElInputNumber
           v-model="ent.limits.videoParallel"
@@ -122,10 +95,10 @@
           :step="1"
           controls-position="right"
         />
-        <span class="ent-hint">0 = 不限；一键生成多个分段视频时同时跑几段</span>
+        <span class="ent-hint">0 = 沿用全局；一键生成多个分段视频时同时跑几段</span>
       </label>
 
-      <label class="ent-field">
+      <label v-if="workspace !== 'story'" class="ent-field">
         <span class="ent-label">画布节点并发</span>
         <ElInputNumber
           v-model="ent.limits.canvasParallel"
@@ -135,7 +108,7 @@
           :step="1"
           controls-position="right"
         />
-        <span class="ent-hint">0 = 不限；画布一次最多同时执行几个互不依赖的节点</span>
+        <span class="ent-hint">0 = 沿用全局；画布一次最多同时执行几个互不依赖的节点</span>
       </label>
     </div>
   </div>
@@ -149,6 +122,7 @@
     ent: Entitlements
     catalog: ModelCatalog
     resolutions: string[]
+    workspace?: 'story' | 'canvas'
     /** 免费档独占一行，宽屏下多铺几列，避免单个下拉拉得过长 */
     wide?: boolean
   }>()
@@ -160,6 +134,21 @@
     { kind: 'speech', label: '配音模型' }
   ] as const
 
+  const quotaFields = [
+    { key: 'projects', label: '项目数上限', max: 100000, hint: '已归档项目也计入项目数' },
+    { key: 'storageMB', label: '存储上限（MB）', max: 10000000, hint: '个人不限时仍受全站存储上限约束' },
+    { key: 'dailyAI', label: '每日 AI 次数', max: 1000000, hint: '个人不限时仍受已启用的全站 AI 次数上限约束' }
+  ] as const
+
+  function quotaMode(value: number) {
+    if (value < 0) return 'unlimited'
+    return value > 0 ? 'custom' : 'inherit'
+  }
+
+  function setQuotaMode(key: typeof quotaFields[number]['key'], mode: string) {
+    props.ent.limits[key] = mode === 'unlimited' ? -1 : mode === 'custom' ? 1 : 0
+  }
+
   function withSaved(options: string[], saved: string[]) {
     return [...new Set([...options, ...saved].filter(Boolean))]
   }
@@ -168,26 +157,30 @@
   const limited = computed(
     () =>
       modelKinds.some(({ kind }) => props.ent.models[kind].length > 0) ||
-      !props.ent.features.canvas ||
+      (props.workspace !== 'story' && !props.ent.features.canvas) ||
       !!props.ent.features.maxResolution ||
       props.ent.limits.projects > 0 ||
       props.ent.limits.storageMB > 0 ||
       props.ent.limits.dailyAI > 0 ||
-      props.ent.limits.imageParallel > 0 ||
-      props.ent.limits.videoParallel > 0 ||
-      props.ent.limits.canvasParallel > 0
+      (props.workspace !== 'canvas' && (props.ent.limits.imageParallel > 0 || props.ent.limits.videoParallel > 0)) ||
+      (props.workspace !== 'story' && props.ent.limits.canvasParallel > 0)
   )
+  const quotaOverride = computed(() => quotaFields.some(({ key }) => props.ent.limits[key] < 0))
 
   function resetAll() {
     for (const { kind } of modelKinds) props.ent.models[kind] = []
-    props.ent.features.canvas = true
     props.ent.features.maxResolution = ''
     props.ent.limits.projects = 0
     props.ent.limits.storageMB = 0
     props.ent.limits.dailyAI = 0
-    props.ent.limits.imageParallel = 0
-    props.ent.limits.videoParallel = 0
-    props.ent.limits.canvasParallel = 0
+    if (props.workspace !== 'canvas') {
+      props.ent.limits.imageParallel = 0
+      props.ent.limits.videoParallel = 0
+    }
+    if (props.workspace !== 'story') {
+      props.ent.features.canvas = true
+      props.ent.limits.canvasParallel = 0
+    }
   }
 </script>
 

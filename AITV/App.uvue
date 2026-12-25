@@ -1,12 +1,14 @@
 <script setup lang="uts">
 	import { appState, setSystemBar } from '@/common/store.uts'
 	import { initAuth } from '@/stores/auth.uts'
+	import { debugLog, saveDebugLogs } from '@/common/debuglog.uts'
 
 	// #ifdef APP-ANDROID || APP-HARMONY
 	let firstBackTime = 0
 	// #endif
 
 	onLaunch(() => {
+		debugLog('app', 'Launch', '')
 		// 状态栏跟着「上次选的主题」走，不再写死深色 —— 首页是浅底，
 		// 全局写死白字会让首页状态栏直接看不见。
 		setSystemBar(appState.dark)
@@ -20,11 +22,24 @@
 	})
 
 	onAppShow(() => {
-		console.log('App Show')
+		debugLog('app', 'Show', '')
 	})
 
 	onAppHide(() => {
-		console.log('App Hide')
+		debugLog('app', 'Hide', '')
+		saveDebugLogs()
+	})
+
+	/** 同步错误兜底（setup / 侦听器）；异步错误仍由 HTTP 层和各页面记录。 */
+	onError((error : any) => {
+		let text : string = ''
+		try {
+			text = JSON.stringify(error)
+		} catch (e) {
+			text = '' + error
+		}
+		debugLog('crash', 'App Error', text)
+		saveDebugLogs()
 	})
 
 	// #ifdef APP-ANDROID || APP-HARMONY
@@ -45,7 +60,8 @@
 	})
 
 	onExit(() => {
-		console.log('App Exit')
+		debugLog('app', 'Exit', '')
+		saveDebugLogs()
 	})
 	// #endif
 </script>
@@ -527,58 +543,6 @@
 .th-d-screen .th-d-card, .th-d-screen .th-d-panel {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035) !important;
 }
-
-/* ---------- 底部导航：黑金放映厅。整条贴底，白色选中片 + 金色加号 ---------- */
-.dock { padding-left: 0 !important; padding-right: 0 !important; }
-.tabbar {
-  height: auto !important;
-  background-color: #0B0B0B !important;
-  background-image: none !important;
-  border-width: 0 !important;
-  border-radius: 24px 24px 0 0 !important;
-  box-shadow: none !important;
-  padding-left: 24px !important;
-  padding-right: 24px !important;
-}
-.tb-hl, .tb-fl { display: none !important; }
-.tab { height: 64px !important; }
-.tab-pill {
-  height: 56px !important;
-  max-width: 56px !important;
-  border-radius: 16px !important;
-}
-.tab-pill-active {
-  background-color: transparent !important;
-  background-image: none !important;
-  box-shadow: none !important;
-}
-.tab-ico { width: 22px !important; height: 22px !important; }
-.tab-label { color: #8A8A8A !important; font-weight: 500 !important; font-size: 9.5px !important; }
-.tab-label-active { color: #F5F5F5 !important; font-weight: 600 !important; }
-.tab-plus {
-  width: 56px !important;
-  height: 56px !important;
-  margin-top: 0 !important;
-  border-radius: 28px !important;
-  background-color: #F3C84B !important;
-  border-color: #F3C84B !important;
-  box-shadow: none !important;
-}
-.tab-plus-t { color: #0A0A0A !important; font-size: 30px !important; font-weight: 400 !important; }
-.tab-plus-on { background-color: #F7CE63 !important; border-color: #F7CE63 !important; }
-.tab-plus-on .tab-plus-t { color: #0A0A0A !important; }
-
-/* 亮色主题的底栏：去掉黑金覆盖里的 !important 黑底，换成白底。
-   选择器多一层 .theme-light（特异性 0,2）才能压过上面的 .tabbar（0,1）。 */
-.theme-light .tabbar {
-  background-color: #FFFFFF !important;
-  background-image: none !important;
-  border-top: 1px solid #E8E8E8 !important;
-  border-radius: 24px 24px 0 0 !important;
-  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.04) !important;
-}
-.theme-light .tab-label { color: #666666 !important; }
-.theme-light .tab-label-active { color: #111111 !important; }
 
 /* ---------- 其余表面 ---------- */
 .sheet-l { background-color: #F7F9FA !important; background-image: none !important; }

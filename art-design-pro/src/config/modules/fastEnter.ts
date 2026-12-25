@@ -31,7 +31,7 @@ const fastEnterConfig: FastEnterConfig = {
       routeName: 'AdminUsers'
     },
     {
-      name: '支付配置',
+      name: '套餐权益',
       description: '套餐、商品价格与权益',
       icon: 'ri:shopping-bag-3-line',
       iconColor: '#ffb100',
@@ -58,13 +58,22 @@ const fastEnterConfig: FastEnterConfig = {
       routeName: 'AdminProviders'
     },
     {
-      name: '模型计价',
-      description: '积分规则与历史版本',
+      name: '一键模型与计费',
+      description: '整剧和逐集的模型与价目',
       icon: 'ri:price-tag-3-line',
       iconColor: '#38C0FC',
       enabled: true,
       order: 6,
-      routeName: 'AdminPricing'
+      routeName: 'AdminStoryPricing'
+    },
+    {
+      name: '画布模型与计费',
+      description: '画布节点的模型与价目',
+      icon: 'ri:layout-grid-line',
+      iconColor: '#38C0FC',
+      enabled: true,
+      order: 7,
+      routeName: 'AdminCanvasPricing'
     }
   ],
   // 快速链接

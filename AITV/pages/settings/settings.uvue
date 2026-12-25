@@ -1,5 +1,5 @@
 <template>
-	<view v-if="authorized" class="screen set-root" :class="isDark ? '' : 'theme-light'">
+	<view v-if="authorized" class="set-root" :class="isDark ? 'settings-dark' : 'settings-light'">
 		<view class="sb" :style="{ height: sbh + 'px' }"></view>
 
 		<view class="set-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
@@ -50,7 +50,7 @@
 						<text class="set-bonnie-btn-t">{{ isEn ? 'Link Bonnie account' : '关联 Bonnie 账号' }}</text>
 					</button>
 					<button v-else-if="!usesBonnieWallet" class="set-bonnie-btn set-bonnie-btn-ghost" :disabled="bonnieBusy" @click="confirmUnlinkBonnie">
-						<text class="set-bonnie-btn-t">{{ isEn ? 'Unlink Bonnie' : '解绑 Bonnie' }}</text>
+						<text class="set-bonnie-btn-t set-bonnie-unlink-t">{{ isEn ? 'Unlink Bonnie' : '解绑 Bonnie' }}</text>
 					</button>
 				</view>
 
@@ -61,7 +61,7 @@
 						<text class="set-row-l">{{ tx.theme }}</text>
 						<text class="set-row-v">{{ isDark ? tx.on : tx.off }}</text>
 						<view class="set-sw" :class="isDark ? 'set-sw-on' : ''">
-							<view class="set-knob"></view>
+							<view class="set-knob" :class="isDark ? 'set-knob-on' : ''"></view>
 						</view>
 					</view>
 					<view class="set-line"></view>
@@ -98,6 +98,13 @@
 						<text class="set-row-l">{{ isEn ? 'Privacy agreement' : '隐私协议' }}</text>
 						<text class="set-chev">›</text>
 					</view>
+					<!-- #ifdef APP-ANDROID || APP-IOS || APP-HARMONY -->
+					<view class="set-line"></view>
+					<view class="set-row set-row-plain" hover-class="hv-row" :hover-stay-time="80" @click="openDebug">
+						<text class="set-row-l">{{ isEn ? 'Debug logs' : '调试日志' }}</text>
+						<text class="set-chev">›</text>
+					</view>
+					<!-- #endif -->
 				</view>
 			</view>
 		</scroll-view>
@@ -233,6 +240,7 @@
 	function goRecycle() : void { uni.navigateTo({ url: '/pages/recycle/recycle' }) }
 	function goBilling() : void { uni.navigateTo({ url: '/pages/billing/billing' }) }
 	function goLegal(slug : string) : void { uni.navigateTo({ url: '/pages/legal/legal?slug=' + slug }) }
+	function openDebug() : void { uni.navigateTo({ url: '/pages/debug/debug' }) }
 	function goBonnieLink() : void { uni.navigateTo({ url: '/pages/login/login?link=bonnie' }) }
 
 	function showVersionInfo() : void {
@@ -278,6 +286,7 @@
 </script>
 
 <style>
+	@import '../../common/settings-colors.css';
 	.screen { flex: 1; }
 	.sb { width: 100%; }
 
@@ -433,7 +442,7 @@
 	.uv-credit { font-size: 18px; }
 
 	/* ==================== 设置（参考稿版式） ==================== */
-	.set-root { background-color: #0A0A0A !important; background-image: none !important; }
+	.set-root { flex: 1; }
 
 	.set-nav {
 		height: 56px;
@@ -512,7 +521,6 @@
 	}
 	.set-bonnie-btn-ghost { background-color: #1A1A1A; border-width: 1px; border-style: solid; border-color: #2A2A2A; }
 	.set-bonnie-btn-t { color: #0A0A0A; font-size: 11px; line-height: 15px; font-weight: 600; }
-	.set-bonnie-btn-ghost .set-bonnie-btn-t { color: #E8E8E8; }
 
 	.set-sw {
 		width: 44px;
@@ -525,34 +533,21 @@
 	}
 	.set-sw-on { background-color: #F3C84B; }
 	.set-knob { width: 20px; height: 20px; border-radius: 10px; background-color: #FFFFFF; }
-	.set-sw-on .set-knob { margin-left: 20px; }
+	.set-knob-on { margin-left: 20px; }
 
 	.set-credit-row { height: 62px; }
 	.set-credit-v { margin-left: 8px; color: #F3C84B; font-size: 18px; line-height: 24px; font-weight: 700; }
 
-	/* ==================== 亮色主题：白底 ==================== */
-	.theme-light.set-root { background-color: #FFFFFF !important; }
-	.theme-light .set-nav { background-color: #FFFFFF; }
-	.theme-light .set-back { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .set-back-t { color: #111111; }
-	.theme-light .set-nav-t { color: #111111; }
-	.theme-light .set-sec { color: #999999; }
-
-	.theme-light .set-card { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .set-row-l { color: #222222; }
-	.theme-light .set-row-v { color: #666666; }
-	.theme-light .set-chev { color: #BBBBBB; }
-	.theme-light .set-line { background-color: #F0F0F0; }
-
-	.theme-light .set-bonnie-t { color: #111111; }
-	.theme-light .set-bonnie-s { color: #666666; }
-	.theme-light .set-bonnie-phone { color: #999999; }
-	.theme-light .set-bonnie-btn-ghost { background-color: #F5F5F5; border-color: #E8E8E8; }
-	.theme-light .set-bonnie-btn-ghost .set-bonnie-btn-t { color: #222222; }
-
-	.theme-light .set-sw { background-color: #DDDDDD; }
-	.theme-light .set-sw-on { background-color: #F3C84B; }
-	.theme-light .set-knob { background-color: #FFFFFF; }
-	.theme-light .set-credit-v { color: #A8791F; }
+	/* Native settings palette. */
+	.set-root, .sb, .set-nav { background-color: var(--settings-page); }
+	.set-back, .set-card { background-color: var(--settings-card); border-color: var(--settings-border); }
+	.set-back-t, .set-nav-t, .set-row-l, .set-bonnie-t { color: var(--settings-text); }
+	.set-sec, .set-row-v, .set-chev, .set-bonnie-s, .set-bonnie-phone { color: var(--settings-muted); }
+	.set-line { background-color: var(--settings-line); }
+	.set-bonnie-btn-ghost { background-color: var(--settings-control); border-color: var(--settings-border); }
+	.set-bonnie-unlink-t { color: var(--settings-text); }
+	.set-sw { background-color: var(--settings-border); }
+	.set-sw-on { background-color: #F3C84B; }
+	.set-credit-v { color: var(--settings-accent); }
 
 </style>

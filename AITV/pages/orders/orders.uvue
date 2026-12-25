@@ -1,6 +1,6 @@
 <template>
 	<!-- 全部订单按状态分页，待支付订单显示实际支付期限。 -->
-	<view v-if="authorized" class="screen od-root" :class="isDark ? '' : 'theme-light'">
+	<view v-if="authorized" class="screen od-root" :class="isDark ? 'settings-dark' : 'settings-light'">
 		<view class="sb" :style="{ height: sbh + 'px' }"></view>
 
 		<view class="od-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
@@ -234,9 +234,10 @@
 </script>
 
 <style>
+	@import '../../common/settings-colors.css';
 	.screen { flex: 1; }
 	.sb { width: 100%; }
-	.od-root { background-color: #0A0A0A; }
+	.od-root { background-color: var(--settings-page); }
 
 	.od-nav {
 		height: 56px;
@@ -329,24 +330,10 @@
 	.hv-chip { opacity: 0.8; }
 
 	/* 亮色：纯白底，卡片灰边，文字回到黑灰。 */
-	.theme-light.od-root { background-color: #FFFFFF; }
-	.theme-light .od-back { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .od-back-t { color: #111111; }
-	.theme-light .od-nav-t { color: #111111; }
-	.theme-light .od-summary { background-color: #FFFFFF; border-color: #E8D8AE; }
-	.theme-light .od-sum-title { color: #111111; }
-	.theme-light .od-sum-sub { color: #888888; }
-	.theme-light .od-filter { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .od-filter-on { background-color: #FFFBF0; border-color: #D9C48C; }
-	.theme-light .od-filter-t { color: #666666; }
-	.theme-light .od-filter-t-on { color: #8A6D1F; }
-	.theme-light .od-card { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .od-title { color: #111111; }
-	.theme-light .od-amt { color: #111111; }
-	.theme-light .od-time { color: #999999; }
-	.theme-light .od-cd { color: #A8791F; }
-	.theme-light .od-st-wait { color: #A8791F; }
-	.theme-light .od-st-off { color: #999999; }
-	.theme-light .od-empty { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .od-empty-t { color: #666666; }
+	.od-nav { background-color: var(--settings-page); }
+	.od-back, .od-summary, .od-filter, .od-card, .od-empty { background-color: var(--settings-card); border-color: var(--settings-border); }
+	.od-back-t, .od-nav-t, .od-sum-title, .od-title, .od-amt { color: var(--settings-text); }
+	.od-sum-sub, .od-filter-t, .od-time, .od-st-off, .od-empty-t { color: var(--settings-muted); }
+	.od-filter-on { background-color: var(--settings-control); border-color: var(--settings-accent); }
+	.od-filter-t-on, .od-cd, .od-st-wait { color: var(--settings-accent); }
 </style>

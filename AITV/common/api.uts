@@ -455,6 +455,8 @@ export type JobInfo = {
 	/** queued | running | completed | failed | cancelled */
 	status : string
 	progress : number
+	/** 未提交到上游服务商前可取消；false 时隐藏取消入口。 */
+	cancelable : boolean
 	error : string
 	createdAt : string
 	updatedAt : string
@@ -552,6 +554,8 @@ export type StudioConfig = {
 	/** 新建短剧页专用的剧本模型清单 */
 	storyTextModels : string[]
 	imageModels : string[]
+	/** 后台配置的模型显示别名，key 形如 "video:model-id" */
+	modelAliases : UTSJSONObject
 	textReady : boolean
 	imageReady : boolean
 	videoReady : boolean
@@ -570,4 +574,15 @@ export type StudioConfig = {
 	cloud : boolean
 	creditsBalance : number
 	creditsUnlimited : boolean
+}
+
+/**
+ * 模型显示名：后台配了别名就用别名，否则回退原模型名。
+ *
+ * 只影响界面文案；提交任务时仍然用 model 原值，积分和实际调用都不变。
+ */
+export function modelLabel(cfg : StudioConfig, kind : string, model : string) : string {
+	if (model.length === 0) { return model }
+	const alias = cfg.modelAliases.getString(kind + ':' + model)
+	return alias != null && alias!.length > 0 ? alias! : model
 }

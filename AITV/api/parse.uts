@@ -484,6 +484,7 @@ export function parseJob(o : UTSJSONObject | null) : JobInfo {
 	return {
 		id: strOf(o, 'id'), projectId: strOf(o, 'projectId'), kind: strOf(o, 'kind'),
 		status: strOf(o, 'status', 'queued'), progress: numOf(o, 'progress'),
+		cancelable: boolOf(o, 'cancelable', true),
 		error: strOf(o, 'error'), createdAt: strOf(o, 'createdAt'),
 		updatedAt: strOf(o, 'updatedAt'), retryOf: strOf(o, 'retryOf'),
 		canvas: boolOf(o, 'canvas'), library: boolOf(o, 'library'),
@@ -565,6 +566,7 @@ export function parseConfig(o : UTSJSONObject | null) : StudioConfig {
 	}
 	const ent = objOf(o, 'entitlements')
 	const usage = objOf(o, 'usage')
+	const aliases = objOf(o, 'modelAliases')
 	return {
 		version: strOf(o, 'version'), mode: strOf(o, 'mode', 'live'),
 		styles: strsOf(o, 'styles'), ratios: strsOf(o, 'ratios'),
@@ -577,6 +579,7 @@ export function parseConfig(o : UTSJSONObject | null) : StudioConfig {
 		imageModel: strOf(o, 'imageModel'), speechModel: strOf(o, 'speechModel'),
 		textModels: strsOf(o, 'textModels'), storyTextModels: strsOf(o, 'storyTextModels'),
 		imageModels: strsOf(o, 'imageModels'),
+		modelAliases: aliases ?? new UTSJSONObject(),
 		textReady: boolOf(o, 'textReady'), imageReady: boolOf(o, 'imageReady'),
 		videoReady: boolOf(o, 'videoReady'), speechReady: boolOf(o, 'speechReady'),
 		asrReady: boolOf(o, 'asrReady'),

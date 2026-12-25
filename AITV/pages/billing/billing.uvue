@@ -7,7 +7,7 @@
 	       ② 真实套餐列表（同上，products）
 	       ③ 真实订单列表（同上，orders）
 	     -->
-	<view v-if="authorized" class="screen bl-root" :class="isDark ? '' : 'theme-light'">
+	<view v-if="authorized" class="screen bl-root" :class="isDark ? 'settings-dark' : 'settings-light'">
 		<view class="sb" :style="{ height: sbh + 'px' }"></view>
 
 		<view class="bl-nav" :style="{ paddingRight: (16 + capPad) + 'px' }">
@@ -106,7 +106,7 @@
 	import { errorMessage } from '@/common/http.uts'
 
 	const isDark = computed(() : boolean => appState.dark)
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 	const isEn = computed(() : boolean => appState.lang === 'en')
 
 	const sbh : number = SBH
@@ -539,6 +539,7 @@
 </script>
 
 <style>
+	@import '../../common/settings-colors.css';
 	.screen { flex: 1; }
 	.sb { width: 100%; }
 
@@ -768,7 +769,7 @@
 	.bill-head-s { display: block; margin-top: 3px; font-size: 12px; line-height: 18px; }
 
 	/* ==================== 充值中心（参考稿版式） ==================== */
-	.bl-root { flex-direction: column; background-color: #0A0A0A !important; background-image: none !important; }
+	.bl-root { flex-direction: column; background-color: var(--settings-page) !important; background-image: none !important; }
 	.bl-nav { height: 56px; flex-direction: row; align-items: center; justify-content: space-between; padding-left: 16px; }
 	.bl-back {
 		width: 34px;
@@ -857,45 +858,14 @@
 	.bl-empty { margin-top: 8px; padding: 18px 14px; align-items: center; border-radius: 12px; border-width: 1px; border-style: solid; border-color: #2A2A2A; background-color: #141414; }
 	.bl-empty-t { color: #8A8A8A; font-size: 12px; line-height: 18px; text-align: center; }
 
-	/* ==================== 亮色主题：白底 ==================== */
-	.theme-light.bl-root { background-color: #FFFFFF !important; }
-	.theme-light .bl-nav { background-color: #FFFFFF; }
-	.theme-light .bl-back { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .bl-back-t { color: #111111; }
-	.theme-light .bl-nav-t { color: #111111; }
-
-	.theme-light .bl-wallet {
-		background-color: #FFFFFF;
-		background-image: none;
-		border-color: #E8D8AE;
-	}
-	.theme-light .bl-w-cap { color: #8A7A58; }
-	.theme-light .bl-w-link { color: #A8791F; }
-	.theme-light .bl-w-num { color: #111111; }
-	.theme-light .bl-w-unit { color: #666666; }
-	.theme-light .bl-w-sub { color: #999999; }
-
-	.theme-light .bl-sec-t { color: #111111; }
-	.theme-light .bl-sec-r { color: #666666; }
-
-	.theme-light .bl-plan { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .bl-plan-on { border-color: #C9A24E; background-color: #FFFFFF; }
-	.theme-light .bl-plan-name { color: #666666; }
-	.theme-light .bl-plan-num { color: #111111; }
-	.theme-light .bl-plan-unit { color: #666666; }
-	.theme-light .bl-plan-price { color: #666666; }
-	.theme-light .bl-badge { background-color: #FBF1D6; }
-	.theme-light .bl-badge-t { color: #A8791F; }
-
-	.theme-light .bl-order { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .bl-order-t { color: #111111; }
-	.theme-light .bl-order-time { color: #999999; }
-	.theme-light .bl-order-cd { color: #A8791F; }
-	.theme-light .bl-orders-hint { color: #999999; }
-	.theme-light .bl-order-amt { color: #111111; }
-	.theme-light .bl-st-off { color: #999999; }
-	.theme-light .bl-st-wait { color: #A8791F; }
-
-	.theme-light .bl-empty { background-color: #FFFFFF; border-color: #E8E8E8; }
-	.theme-light .bl-empty-t { color: #666666; }
+	.bl-nav { background-color: var(--settings-page); }
+	.bl-back, .bl-wallet, .bl-plan, .bl-order, .bl-empty { background-color: var(--settings-card); border-color: var(--settings-border); }
+	.bl-wallet { background-image: none; }
+	.bl-back-t, .bl-nav-t, .bl-w-num, .bl-sec-t, .bl-plan-num, .bl-order-t, .bl-order-amt { color: var(--settings-text); }
+	.bl-w-cap, .bl-w-unit, .bl-w-sub, .bl-sec-r, .bl-plan-name, .bl-plan-unit, .bl-plan-price,
+	.bl-order-time, .bl-orders-hint, .bl-st-off, .bl-empty-t { color: var(--settings-muted); }
+	.bl-w-link, .bl-order-cd, .bl-st-wait { color: var(--settings-accent); }
+	.bl-plan-on { border-color: var(--settings-accent); }
+	.bl-badge { background-color: var(--settings-control); }
+	.bl-badge-t { color: var(--settings-accent); }
 </style>

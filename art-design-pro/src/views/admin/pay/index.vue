@@ -1,5 +1,5 @@
 <!--
-  支付配置：会员 / 团队 / 积分包 / 合伙人 的权益条目 + 生效权限动态配置。
+  套餐权益：会员 / 团队 / 积分包 / 合伙人 的权益条目 + 生效权限动态配置。
 
   两条线要分清：
     权益文案（items）—— 前台会员卡上那一行行文字，纯展示，运行时没人读；
@@ -10,7 +10,7 @@
   <div class="admin-page p-4" v-loading="loading || saving">
     <div class="flex items-center justify-between mb-4 flex-wrap gap-3">
       <div class="flex items-center gap-3">
-        <h2 class="text-lg font-semibold">支付配置</h2>
+        <h2 class="text-lg font-semibold">套餐权益</h2>
         <ElTag v-if="dirtyCount" type="warning" effect="light">
           {{ dirtyCount }} 处未保存修改
         </ElTag>
@@ -74,7 +74,7 @@
             保存
           </ElButton>
         </header>
-        <EntitlementsForm :ent="freeDraft" :catalog="catalog" :resolutions="resolutions" wide />
+         <EntitlementsForm :ent="freeDraft" :catalog="catalog" :resolutions="resolutions" :workspace="entitlementWorkspace" wide />
       </article>
 
         <article
@@ -100,7 +100,7 @@
 
           <div class="pay-section">
             <h4>使用权限</h4>
-            <EntitlementsForm v-if="entReady && usesEntitlements(g)" :ent="entOf(g.key)" :catalog="catalog" :resolutions="resolutions" />
+             <EntitlementsForm v-if="entReady && usesEntitlements(g)" :ent="entOf(g.key)" :catalog="catalog" :resolutions="resolutions" :workspace="entitlementWorkspace" />
             <p v-else class="pay-section-note">该套餐不涉及模型与功能权限。</p>
           </div>
 
@@ -384,6 +384,7 @@
 
 <script setup lang="ts">
   import { ElMessage, ElMessageBox } from 'element-plus'
+  import { useRoute } from 'vue-router'
   import qf from '@/api/qianfilm'
   import EntitlementsForm from './EntitlementsForm.vue'
   import {
@@ -453,7 +454,17 @@
   const productSaving = ref(false)
   const overview = ref<Record<string, any> | null>(null)
   const groups = ref<BenefitGroup[]>([])
-  const selectedPlan = ref('free')
+  const route = useRoute()
+  const selectedPlan = ref(typeof route.query.plan === 'string' ? route.query.plan : 'free')
+  const entitlementWorkspace = computed(() => {
+    if (route.query.workspace === 'canvas') return 'canvas'
+    if (['story', 'whole', 'episodic'].includes(String(route.query.workspace))) return 'story'
+  })
+  watch(() => route.query.plan, (key) => {
+    if (route.name === 'AdminPay' && typeof key === 'string' && (key === 'free' || groups.value.some((group) => group.key === key))) {
+      selectedPlan.value = key
+    }
+  })
   const selectedGroup = computed(() => groups.value.find((group) => group.key === selectedPlan.value) || null)
   const selectedGroups = computed(() => (selectedGroup.value ? [selectedGroup.value] : []))
   const templates = ref<Record<string, string[]>>({})
@@ -892,7 +903,7 @@
         selectPlan(entReady.value ? 'free' : (groups.value[0]?.key || ''))
       }
     } catch (e: any) {
-      ElMessage.error(e?.message || '加载支付配置失败')
+      ElMessage.error(e?.message || '加载套餐权益失败')
     } finally {
       loading.value = false
     }

@@ -3,6 +3,16 @@
 	"entryPagePath": "pages/index/index",
 	// #endif
 	"pages": [
+		// #ifdef MP-WEIXIN
+		{
+			"path": "pages/index/index",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#0B111A",
+				"navigationBarTextStyle": "black"
+			}
+		},
+		// #endif
 		{
 			"path": "pages/login/login",
 			"style": {
@@ -19,21 +29,24 @@
 				"navigationBarTextStyle": "black"
 			}
 		}
-		// #ifndef MP-WEIXIN
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 		,
 		{
-			"path": "pages/create/create",
+			"path": "pages/debug/debug",
 			"style": {
 				"navigationStyle": "custom",
-				"backgroundColor": "#0A0A0A",
+				"backgroundColor": "#0B111A",
 				"navigationBarTextStyle": "white"
 			}
-		},
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		,
 		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 		{
 			"path": "pages/canvas/canvas",
 			"style": {
-				"navigationBarTitleText": "画布",
+				"navigationStyle": "custom",
 				"navigationBarBackgroundColor": "#0A0A0A",
 				"navigationBarTextStyle": "white",
 				"backgroundColor": "#0A0A0A"
@@ -42,13 +55,6 @@
 		// #endif
 		{
 			"path": "pages/catalog/catalog",
-			"style": {
-				"navigationStyle": "custom",
-				"backgroundColor": "#0B111A"
-			}
-		},
-		{
-			"path": "pages/drama/drama",
 			"style": {
 				"navigationStyle": "custom",
 				"backgroundColor": "#0B111A"
@@ -127,6 +133,7 @@
 			}
 		}
 		// #endif
+		// #ifndef MP-WEIXIN
 		,
 		{
 			"path": "pages/index/index",
@@ -136,6 +143,7 @@
 				"navigationBarTextStyle": "black"
 			}
 		}
+		// #endif
 	],
 	// #ifdef MP-WEIXIN
 	// 小程序主包只保留首页 / 登录 / 协议；其余页面按目录拆成独立分包。

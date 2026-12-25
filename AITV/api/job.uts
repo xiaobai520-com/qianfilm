@@ -66,14 +66,6 @@ export function cancelJob(jobId : string) : Promise<JobInfo> {
 	})
 }
 
-export function retryJob(jobId : string, quoteHash : string = '') : Promise<JobInfo> {
-	const body = new UTSJSONObject()
-	body['quoteHash'] = quoteHash
-	return post('/jobs/' + jobId + '/retry', body).then((res) => {
-		return parseJob(res)
-	})
-}
-
 /** GET /jobs 的一页。active 是全部进行中任务（不分页）。 */
 export type JobPage = {
 	jobs : JobInfo[]

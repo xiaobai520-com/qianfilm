@@ -16,6 +16,7 @@
  */
 
 import { API_BASE } from '@/common/env.uts'
+import { debugLog, debugVerbose } from '@/common/debuglog.uts'
 
 /** 统一错误类型。message 已经是可以直接展示的一句话。 */
 export class ApiError {
@@ -74,13 +75,19 @@ function notifyUnauthorized(msg : string) : void {
 const publicPaths : string[] = [
 	'/auth/guest', '/auth/sms-challenge', '/auth/phone/code', '/auth/register-phone',
 	'/auth/bonnie/phone/code', '/auth/bonnie/login'
+	// #ifdef MP-WEIXIN
+	, '/auth/wechat/mini'
+	// #endif
 ]
 
 /** 请求拦截：业务接口默认要求会话；外部媒体地址不携带站点令牌。 */
-export function interceptRequest(url : string, header : UTSJSONObject) : string {
+export function interceptRequest(url : string, header : UTSJSONObject, allowAnonymous : boolean = false) : string {
 	if (!url.startsWith(API_BASE + '/')) { return '' }
 	const path = url.substring(API_BASE.length).split('?')[0]
-	if (publicPaths.includes(path)) { return '' }
+	// /auth/sms-challenge 本身和它的图片子路径都是登录前公开资源。
+	// 只做精确匹配会把 /auth/sms-challenge/<id>/background.png 当成业务接口，
+	// 登录页调用 downloadFile 时会先被「请先登录」拦掉。
+	if (publicPaths.includes(path) || path.startsWith('/auth/sms-challenge/')) { return '' }
 	// 用户协议 / 隐私协议：登录页未登录也要能读取，不能要求 Bearer token。
 	if (path.startsWith('/legal/')) { return '' }
 	const token = bearerToken
@@ -88,7 +95,7 @@ export function interceptRequest(url : string, header : UTSJSONObject) : string 
 		header['Authorization'] = 'Bearer ' + token
 		return token
 	}
-	if (path === '/auth/session') { return '' }
+	if (allowAnonymous || path === '/auth/session') { return '' }
 	const message = '请先登录'
 	notifyUnauthorized(message)
 	throw new ApiError(message, 401)
@@ -147,13 +154,12 @@ export function arrayOf(body : UTSJSONObject | null) : UTSJSONObject[] {
 /**
  * 状态码回落文案。
  *
- * 为什么不能一律「网络异常」：后端 cors 拒绝来源时返回 403 + **空 body**，
- * 若统一显示「网络异常」会把「域名没进白名单」这种配置问题伪装成断网，
- * 排查方向直接跑偏（2026-11-16 就为这个误判过一轮）。
+ * 为什么不能一律「网络异常」：网关/代理拒绝时返回 403 + **空 body**，
+ * 若统一显示「网络异常」会把服务器拒绝伪装成断网，排查方向直接跑偏。
  */
 function fallbackMessage(status : number) : string {
 	if (status === 403) {
-		return '请求被服务器拒绝（403），请确认小程序域名已加入服务端白名单'
+		return '请求被服务器拒绝（403）。请确认后端已更新到最新版本，且 Nginx/网关没有额外拦截 OPTIONS 或请求头'
 	}
 	if (status === 404) {
 		return '接口不存在（404），请确认前后端版本一致'
@@ -204,16 +210,37 @@ type RequestOptions = {
 function requestRaw(opt : RequestOptions) : Promise<UTSJSONObject> {
 	return new Promise<UTSJSONObject>((resolve, reject) => {
 		const url : string = API_BASE + opt.path + (opt.query != null ? qs(opt.query!) : '')
+		const startedAt : number = Date.now()
 
 		// uni.request 的 header 只认 UTSJSONObject，不能用普通对象字面量。
 		const header = new UTSJSONObject()
 		header['Content-Type'] = 'application/json'
 		// 原生 App 没有稳定的 https Origin（Android/iOS WebView 常发
 		// Origin: null 或 file://），显式带上客户端标记，服务端据此放行登录来源。
+		let clientTag : string = ''
 		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 		header['X-Qianfilm-Client'] = 'app'
+		clientTag = 'app'
 		// #endif
-		const token = interceptRequest(url, header)
+
+		// 写请求和错误默认记录；GET 轮询默认不记，避免调试页被任务轮询刷满。
+		// 调试页打开「记录全部请求」后，GET 也会进日志。
+		const headerSummary : string = '\nheaders: tokenAuth=' + (opt.wantToken ? '1' : '0') +
+			' client=' + (clientTag.length > 0 ? clientTag : '(not app)')
+		if (opt.method !== 'GET') {
+			debugLog('req', opt.method + ' ' + opt.path, url + headerSummary)
+		} else {
+			debugVerbose('req', opt.method + ' ' + opt.path, url + headerSummary)
+		}
+		let allowAnonymous = false
+		// #ifdef MP-WEIXIN
+		// 首页公开读取可匿名；已登录时仍带令牌，以保留点赞、关注等状态。
+		const scope = opt.query?.get('scope') ?? ''
+	allowAnonymous = opt.method === 'GET' && (opt.path === '/miniapp/banners' ||
+			(opt.path === '/gallery' && (scope === '' || scope === 'all')) ||
+			new RegExp('^/gallery/works/[A-Za-z0-9_-]{1,64}$').test(opt.path))
+		// #endif
+		const token = interceptRequest(url, header, allowAnonymous)
 		// 声明「我要响应体里的 token」。只在登录类接口置位，
 		// 普通业务请求不需要 —— 带了也没坏处，但没必要让服务端多回一个字段。
 		if (opt.wantToken) {
@@ -237,7 +264,46 @@ function requestRaw(opt : RequestOptions) : Promise<UTSJSONObject> {
 			dataType: 'text',
 			success: (res) => {
 				const status : number = res.statusCode
-				const raw : string = res.data != null ? res.data : ''
+				// App 端 uni.request 即使写了 dataType:'text'，部分平台仍会把
+				// application/json 直接解析成对象（日志里会看到 [object Object]）。
+				// 这里统一转回字符串，后面的 JSON.parseObject / 数组分支才能工作。
+				const dataAny : any = res.data
+				let raw : string = ''
+				if (dataAny == null) {
+					raw = ''
+				} else if (typeof dataAny === 'string') {
+					raw = dataAny as string
+				} else {
+					raw = JSON.stringify(dataAny)
+				}
+				// 登录/注册响应带 token，调试日志里必须隐藏 token；但如果响应根本不是
+				// JSON（网关 HTML/纯文本），必须保留原文，否则登录失败时什么都看不到。
+				let logBody : string = raw
+				if (opt.wantToken) {
+					let parsed : UTSJSONObject | null = null
+					try { parsed = JSON.parseObject(raw) } catch (e) { parsed = null }
+					if (parsed != null) {
+						logBody = '(auth json hidden; keys=' + UTSJSONObject.keys(parsed!).join(',') + ')'
+					}
+				}
+				let headerText : string = ''
+				try {
+					headerText = JSON.stringify(res.header)
+				} catch (e) {
+					headerText = ''
+				}
+				const elapsed : number = Date.now() - startedAt
+				const logFull : string = logBody + (headerText.length > 0 ? '\nheaders: ' + headerText : '')
+				if (status >= 200 && status < 300) {
+					// 登录接口的成功响应也必须进日志，否则「200 但登录失败」只能靠猜。
+					if (opt.path.indexOf('/auth/') === 0) {
+						debugLog('res', status + ' ' + opt.method + ' ' + opt.path + ' · ' + elapsed + 'ms', logFull)
+					} else {
+						debugVerbose('res', status + ' ' + opt.method + ' ' + opt.path + ' · ' + elapsed + 'ms', logFull)
+					}
+				} else {
+					debugLog('err', status + ' ' + opt.method + ' ' + opt.path + ' · ' + elapsed + 'ms', logFull)
+				}
 
 				if (status >= 200 && status < 300) {
 					// 204 / 空 body：回一个空对象，调用方不用每处判空。
@@ -301,6 +367,7 @@ function requestRaw(opt : RequestOptions) : Promise<UTSJSONObject> {
 				if (m.indexOf('timeout') >= 0) {
 					msg = '请求超时，请稍后重试'
 				}
+				debugLog('net', opt.method + ' ' + opt.path + ' · ' + (Date.now() - startedAt) + 'ms', m + '\n' + url)
 				reject(new ApiError(msg, 0))
 			}
 		})

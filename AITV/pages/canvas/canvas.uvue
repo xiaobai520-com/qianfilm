@@ -1,16 +1,95 @@
 <template>
-	<web-view v-if="url.length > 0" :src="url" :ios-allows-inline-media-playback="true"></web-view>
+	<view class="native-canvas">
+		<view :style="{ height: statusHeight + 'px' }"></view>
+		<view class="canvas-header">
+			<view class="canvas-back" hover-class="canvas-back-pressed" aria-label="返回 App" @click="requestBack">
+				<text class="canvas-back-icon">‹</text>
+				<text class="canvas-back-text">{{ leaving ? '…' : '返回' }}</text>
+			</view>
+			<text class="canvas-title">画布</text>
+			<view class="canvas-header-spacer"></view>
+		</view>
+		<web-view v-if="url.length > 0" id="canvas-webview" class="canvas-webview" :src="url"
+			:fullscreen="false" :bounces="false" android-nested-scroll="none" :ios-allows-inline-media-playback="true"
+			@load="onCanvasLoad" @error="onCanvasLoadError" @message="onCanvasMessage"></web-view>
+	</view>
 </template>
 
 <script setup lang="uts">
 	import { WEB_BASE } from '@/common/env.uts'
+	import { SBH } from '@/common/layout.uts'
 
 	const url = ref('')
+	const leaving = ref(false)
+	const statusHeight : number = SBH
+	let loaded = false
+	let allowNativeBack = false
+	let leaveTimer = 0
+	let webview : WebViewContext | null = null
+
+	function clearLeaveTimer() : void {
+		if (leaveTimer != 0) { clearTimeout(leaveTimer); leaveTimer = 0 }
+	}
+
+	function leaveCanvas() : void {
+		clearLeaveTimer()
+		allowNativeBack = true
+		uni.navigateBack({ delta: 1, fail: () => { uni.reLaunch({ url: '/pages/index/index' }) } })
+	}
+
+	function requestBack() : void {
+		if (leaving.value) { return }
+		if (!loaded || webview == null) { leaveCanvas(); return }
+		leaving.value = true
+		webview!.evalJS("window.dispatchEvent(new Event('qianfilm-app-canvas-back'))")
+		leaveTimer = setTimeout(() => {
+			leaveTimer = 0
+			leaving.value = false
+			uni.showModal({ title: '退出画布', content: '暂未收到保存确认。是否仍然返回 App？', confirmText: '返回', cancelText: '留在画布', success: (result) => {
+				if (result.confirm) { leaveCanvas() }
+			} })
+		}, 8000)
+	}
+
+	function onCanvasLoad(event : UniWebViewLoadEvent) : void {
+		loaded = event.detail.src.indexOf('#/canvas/') >= 0
+	}
+	function onCanvasLoadError() : void { loaded = false }
+
+	function onCanvasMessage(event : UniWebViewMessageEvent) : void {
+		if (!leaving.value) { return }
+		for (const message of event.detail.data) {
+			if (message['type'] == 'qianfilm-canvas-exit') {
+				clearLeaveTimer()
+				if (message['saved'] == true) { leaveCanvas() }
+				else { leaving.value = false }
+				return
+			}
+		}
+	}
 
 	onLoad((options : OnLoadOptions) => {
 		const projectID : string = (options['project'] ?? '') as string
 		if (projectID.length > 0) {
-			url.value = WEB_BASE + '/#/canvas/' + encodeURIComponent(projectID)
+			url.value = WEB_BASE + '/?appCanvas=1#/canvas/' + encodeURIComponent(projectID)
 		}
 	})
+	onReady(() => { webview = uni.createWebViewContext('canvas-webview') })
+	onBackPress(() : boolean => {
+		if (allowNativeBack) { return false }
+		requestBack()
+		return true
+	})
+	onUnload(() => { clearLeaveTimer(); webview = null })
 </script>
+
+<style>
+	.native-canvas { flex: 1; background-color: #15191f; }
+	.canvas-header { height: 58px; padding: 8px 12px 0; flex-direction: row; align-items: center; justify-content: space-between; }
+	.canvas-webview { flex: 1; }
+	.canvas-back { width: 70px; height: 44px; border-radius: 9px; background-color: #222831; flex-direction: row; align-items: center; justify-content: center; }
+	.canvas-back-pressed { background-color: #384352; }
+	.canvas-back-icon { margin-right: 5px; color: #ffffff; font-size: 24px; }
+	.canvas-back-text, .canvas-title { color: #f2f4f8; font-size: 14px; }
+	.canvas-header-spacer { width: 70px; }
+</style>

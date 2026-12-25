@@ -187,6 +187,26 @@ export type FeedWorkDetail = {
 	assets : FeedWorkAsset[]
 }
 
+// #ifdef MP-WEIXIN
+// 仅保留刚点开的公开推荐，兼容尚未开放匿名详情的旧服务端。
+let selectedPublicWork : FeedWork | null = null
+
+export function rememberPublicWork(work : FeedWork) : void { selectedPublicWork = work }
+
+export function takePublicWork(id : string) : FeedWorkDetail | null {
+	const work = selectedPublicWork
+	selectedPublicWork = null
+	if (work == null || work.id !== id) { return null }
+	return {
+		id: work.id, title: work.title, description: work.description, script: '',
+		cover: work.cover, video: work.video, owner: work.owner, ownerAvatar: work.ownerAvatar, ownerId: work.ownerId,
+		authorFollowed: false, duration: work.duration, ratio: work.ratio, likeCount: work.likeCount, commentCount: work.commentCount,
+		projectId: work.projectId, episodeId: work.episodeId, authorFollowers: 0,
+		episodes: [] as FeedWorkEpisode[], assets: [] as FeedWorkAsset[]
+	} as FeedWorkDetail
+}
+// #endif
+
 /**
  * 小说库一本书 → 首页卡片。
  *

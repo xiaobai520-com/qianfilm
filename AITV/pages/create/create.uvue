@@ -68,7 +68,7 @@
 							<view v-for="m in textModels" :key="m" class="cr-model-chip"
 								:class="m === activeModel ? 'cr-model-chip-on' : ''"
 								hover-class="hv-pill" :hover-stay-time="80" @click="pickModel(m)">
-								<text :class="m === activeModel ? 'cr-model-chip-t-on' : 'cr-model-chip-t'">{{ m }}</text>
+								<text :class="m === activeModel ? 'cr-model-chip-t-on' : 'cr-model-chip-t'">{{ modelName(m) }}</text>
 							</view>
 						</view>
 					</scroll-view>
@@ -246,15 +246,20 @@
 	const creating = ref(false)
 	const overview = ref<BillingOverview | null>(null)
 	const textModels = ref([] as string[])
+	const modelAliases = ref(new UTSJSONObject())
 	const modelWhole = ref('')
 	const modelEpisode = ref('')
 	const activeModel = computed(() : string => isWhole.value ? modelWhole.value : modelEpisode.value)
+	function modelName(id : string) : string {
+		const alias = modelAliases.value.getString('text:' + id)
+		return alias != null && alias!.length > 0 ? alias! : id
+	}
 	// scroll-view 的 enable-flex 会把行压回视口宽；给行一个显式宽度，
 	// 横向滑动才会真正产生滚动距离。按模型名长度估算，宁可宽一点。
 	const modelRowWidth = computed(() : number => {
 		let total : number = 24
 		for (let i = 0; i < textModels.value.length; i++) {
-			total += 34 + textModels.value[i].length * 7
+			total += 34 + modelName(textModels.value[i]).length * 7
 		}
 		return total
 	})
@@ -352,6 +357,7 @@
 				if (list.indexOf(models[i]) < 0) { list.push(models[i]) }
 			}
 			textModels.value = list
+			modelAliases.value = cfg.modelAliases
 			if (modelWhole.value.length === 0) { modelWhole.value = cfg.textModel }
 			if (modelEpisode.value.length === 0) { modelEpisode.value = cfg.textModel }
 			return
@@ -521,7 +527,7 @@
 				return
 			}
 			const ep : string = p!.episodes.length > 0 ? p!.episodes[0].id : ''
-			let url : string = '/pages/storyboard/storyboard?project=' + encodeURIComponent(p!.id)
+			let url : string = '/pages/storyboard/storyboard?project=' + encodeURIComponent(p!.id) + '&stage=outline'
 			if (ep.length > 0) { url = url + '&episode=' + encodeURIComponent(ep) }
 			uni.redirectTo({ url: url })
 		})

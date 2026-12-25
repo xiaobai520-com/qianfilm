@@ -1,26 +1,38 @@
 <template>
-	<view class="verification-mask">
-		<view class="verification-card" :style="{ width: cardWidth + 'px' }">
+		<view class="verification-mask">
+			<view class="verification-card" :class="isDark ? 'verification-card-dark' : 'verification-card-light'" :style="{ width: cardWidth + 'px' }">
 			<view class="verification-header">
-				<text class="verification-title">{{ english ? 'Verification' : '滑块验证' }}</text>
-				<text class="verification-link" @click="emit('close')">{{ english ? 'Cancel' : '取消' }}</text>
+				<text class="verification-title" :class="isDark ? 'verification-title-dark' : ''">{{ english ? 'Verification' : '滑块验证' }}</text>
+				<text class="verification-link" :class="isDark ? 'verification-link-dark' : ''" @click="emit('close')">{{ english ? 'Cancel' : '取消' }}</text>
 			</view>
-			<text class="verification-help">{{ english ? 'Drag the slider to the gap and release to send.' : '拖动滑块对准缺口，松手直接发送验证码。' }}</text>
-			<view v-if="puzzle != null" class="verification-puzzle" :style="{ width: imageWidth + 'px', height: imageHeight + 'px' }">
-				<image class="verification-image" :src="backgroundSrc" mode="scaleToFill" @error="onPuzzleImageError" />
-				<image class="verification-piece" :src="pieceSrc" mode="scaleToFill" :style="pieceStyle" @error="onPuzzleImageError" />
+			<text class="verification-help" :class="isDark ? 'verification-help-dark' : ''">{{ english ? 'Drag the slider to the gap and release to send.' : '拖动滑块对准缺口，松手直接发送验证码。' }}</text>
+			<view v-if="puzzle != null" class="verification-puzzle" :class="isDark ? 'verification-puzzle-dark' : ''" :style="{ width: imageWidth + 'px', height: imageHeight + 'px' }">
+				<view class="verification-bg-box">
+					<image class="verification-image" :src="backgroundSrc" mode="scaleToFill"
+						@load="onBackgroundLoad" @error="onBackgroundError" />
+				</view>
+				<view class="verification-piece-box" :style="pieceStyle">
+					<image class="verification-piece" :src="pieceSrc" mode="scaleToFill"
+						@load="onPieceLoad" @error="onPieceError" />
+				</view>
 			</view>
-			<movable-area v-if="puzzle != null" class="verification-track" :style="{ width: imageWidth + 'px' }">
+			<movable-area v-if="puzzle != null" class="verification-track" :class="isDark ? 'verification-track-dark' : ''" :style="{ width: imageWidth + 'px' }">
 				<view class="verification-fill" :style="{ width: (progress * 100) + '%' }"></view>
-				<movable-view class="verification-handle" direction="horizontal" :x="thumbX" :inertia="false"
+					<movable-view class="verification-handle" direction="horizontal" :inertia="false"
 					:out-of-bounds="false" :damping="100" @change="onThumbChange" @touchend="onThumbEnd">
-					<text class="verification-handle-t">››</text>
+					<view class="verification-handle-box">
+						<text class="verification-handle-t">››</text>
+					</view>
 				</movable-view>
 			</movable-area>
-			<text v-if="error.length > 0" class="verification-error">{{ error }}</text>
-			<text v-else-if="loading" class="verification-help">{{ english ? 'Loading puzzle…' : '正在加载验证图片…' }}</text>
+			<text v-if="error.length > 0" class="verification-error" :class="isDark ? 'verification-error-dark' : ''">{{ error }}</text>
+			<text v-else-if="loading" class="verification-help" :class="isDark ? 'verification-help-dark' : ''">{{ english ? 'Loading puzzle…' : '正在加载验证图片…' }}</text>
 			<view class="verification-actions verification-actions-single">
-				<button class="verification-button retry" :disabled="loading" @click="loadPuzzle">{{ english ? 'New puzzle' : '换一张' }}</button>
+				<view class="verification-button retry" :class="[loading ? 'verification-button-wait' : '', isDark ? 'retry-dark' : '']"
+					aria-role="button" :aria-label="english ? 'New puzzle' : '换一张'"
+					hover-class="hv-pill" :hover-stay-time="80" @click="loadPuzzle">
+					<text class="verification-button-t" :class="isDark ? 'verification-button-t-dark' : ''">{{ english ? 'New puzzle' : '换一张' }}</text>
+				</view>
 			</view>
 		</view>
 	</view>
@@ -30,39 +42,70 @@
 	import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 	import { fetchSmsChallenge } from '@/api/auth.uts'
 	import type { SmsChallenge, SmsChallengeAnswer } from '@/api/auth.uts'
+	import { download } from '@/api/export.uts'
 	import { errorMessage } from '@/common/http.uts'
+	import { debugLog } from '@/common/debuglog.uts'
+	import { API_BASE } from '@/common/env.uts'
 	import { WIN_W } from '@/common/layout.uts'
+	import { appState } from '@/common/store.uts'
 
 	const props = defineProps<{ phone : string, flow : string, english : boolean }>()
+	const isDark = computed(() : boolean => appState.dark)
 	const emit = defineEmits<{
 		(e : 'close') : void
 		(e : 'verify', answer : SmsChallengeAnswer) : void
 	}>()
-	const imageWidth = Math.min(320, WIN_W - 64)
+	// WIN_W 在极少数启动时序下可能还是 0；回退 375，避免宽度算成负数后
+	// 卡片/图片退化成图片原始尺寸（App 上会变成一张巨大的拼图）。
+	const safeWinW : number = WIN_W > 0 ? WIN_W : 375
+	const imageWidth = Math.min(320, safeWinW - 64)
 	const scale = imageWidth / 320
 	const imageHeight = 126 * scale
-	const cardWidth = imageWidth + 32
+	const cardWidth = imageWidth + 40
 	const offset = ref(0)
 	// 与网页端一致：46px 高的轨道 + 46px 金色拖动块。
 	// movable-view 直接给出手指在轨道内的 x，不需要查 DOM 坐标，也没有原生 slider
 	// 「受控 value 和手指抢位置」的问题。
-	const thumbX = ref(0)
 	const puzzle = ref<SmsChallenge | null>(null)
 	const loading = ref(false)
 	const error = ref('')
 	const useInlineImages = ref(false)
+	// App 原生 <image> 对远程地址、超长 data URL 都不稳定：
+	// 先用 uni.downloadFile 落到临时文件，页面再用本地路径显示。
+	const localBackground = ref('')
+	const localPiece = ref('')
+	// 两张图都成功显示后才清错误。只清一张会把另一张的真实失败盖掉。
+	const backgroundLoaded = ref(false)
+	const pieceLoaded = ref(false)
 	let mounted = true
+
+	/**
+	 * 验证图统一改写到当前 API_BASE。
+	 *
+	 * 服务端按 Request.Host / X-Forwarded-Host 回显域名；反代或 CDN 配错时
+	 * 可能给内网地址或源站地址，App 直接加载就会失败。图片接口本来就在
+	 * /qianapi/ 下，用客户端正在使用的 API_BASE 最稳。
+	 */
+	function challengeImageUrl(raw : string) : string {
+		if (raw.length === 0) { return '' }
+		const marker = '/auth/sms-challenge/'
+		const index = raw.indexOf(marker)
+		if (index >= 0) { return API_BASE + raw.substring(index) }
+		return raw
+	}
 
 	const backgroundSrc = computed(() : string => {
 		const p = puzzle.value
 		if (p == null) { return '' }
-		if (!useInlineImages.value && p.imageUrl.length > 0) { return p.imageUrl }
+		if (localBackground.value.length > 0) { return localBackground.value }
+		if (!useInlineImages.value && p.imageUrl.length > 0) { return challengeImageUrl(p.imageUrl) }
 		return p.image
 	})
 	const pieceSrc = computed(() : string => {
 		const p = puzzle.value
 		if (p == null) { return '' }
-		if (!useInlineImages.value && p.pieceUrl.length > 0) { return p.pieceUrl }
+		if (localPiece.value.length > 0) { return localPiece.value }
+		if (!useInlineImages.value && p.pieceUrl.length > 0) { return challengeImageUrl(p.pieceUrl) }
 		return p.piece
 	})
 
@@ -79,21 +122,64 @@
 		return value
 	})
 
+	/** 把远程验证图下载成本地临时文件，绕开 App 原生图片加载器。 */
+	function cachePuzzleImages(p : SmsChallenge) : void {
+		if (p.imageUrl.length > 0) {
+			download(challengeImageUrl(p.imageUrl)).then((res) => {
+				const current = puzzle.value
+				if (mounted && current != null && current!.id === p.id) {
+					backgroundLoaded.value = false
+					localBackground.value = res.tempFilePath
+				}
+				return
+			}).catch(() => {
+				debugLog('net', '验证码背景图下载失败', p.imageUrl)
+				return
+			})
+		}
+		if (p.pieceUrl.length > 0) {
+			download(challengeImageUrl(p.pieceUrl)).then((res) => {
+				const current = puzzle.value
+				if (mounted && current != null && current!.id === p.id) {
+					pieceLoaded.value = false
+					localPiece.value = res.tempFilePath
+				}
+				return
+			}).catch(() => {
+				debugLog('net', '验证码拼图下载失败', p.pieceUrl)
+				return
+			})
+		}
+	}
+
 	function loadPuzzle() : void {
+		if (loading.value) { return }
 		loading.value = true
 		puzzle.value = null
 		offset.value = 0
-		thumbX.value = 0
 		error.value = ''
 		useInlineImages.value = false
+		localBackground.value = ''
+		localPiece.value = ''
+		backgroundLoaded.value = false
+		pieceLoaded.value = false
 		fetchSmsChallenge(props.phone, props.flow).then((result) => {
 			if (!mounted) { return }
-			if (result.id.length > 0 && result.image.length > 0 && result.piece.length > 0) {
+			// 新后端返回 imageUrl/pieceUrl，旧后端只返回 image/piece。
+			// 两边任意一组可用就显示，不能因为 base64 为空直接判失败。
+			const hasInline = result.image.length > 0 && result.piece.length > 0
+			const hasUrls = result.imageUrl.length > 0 && result.pieceUrl.length > 0
+			if (result.id.length > 0 && (hasInline || hasUrls)) {
+				// 优先用后端内联的 base64：它不依赖第二个图片 GET，也不会被
+				// Android 的图片下载器/证书链单独拦掉。base64 失败时再回退 URL。
+				useInlineImages.value = hasInline
 				puzzle.value = result
+				cachePuzzleImages(result)
 			} else {
 				error.value = props.english ? 'Could not load the puzzle' : '验证图片加载失败'
 			}
 		}).catch((err : any) => {
+			debugLog('err', '验证码接口失败', errorMessage(err))
 			if (mounted) { error.value = errorMessage(err) }
 		}).finally(() => {
 			if (mounted) { loading.value = false }
@@ -107,13 +193,54 @@
 		if (ratio < 0) { ratio = 0 }
 		if (ratio > 1) { ratio = 1 }
 		offset.value = Math.round(ratio * 276)
-		thumbX.value = x
 	}
 
-	function onPuzzleImageError() : void {
-		if (!useInlineImages.value) {
-			// HTTPS 图片地址加载失败时退回接口里自带的 base64，兼容旧版服务端。
-			useInlineImages.value = true
+	function onBackgroundLoad() : void {
+		backgroundLoaded.value = true
+		if (pieceLoaded.value) { error.value = '' }
+	}
+
+	function onPieceLoad() : void {
+		pieceLoaded.value = true
+		if (backgroundLoaded.value) { error.value = '' }
+	}
+
+	/**
+	 * 背景图加载失败：base64 → 本地文件 → 远程 URL，逐级回退。
+	 *
+	 * 之前从 URL 开始，图片加载器只要有一次瞬时失败就会把错误写死；
+	 * 后面即使本地下载完成/base64 生效，错误文案仍然留着 —— 看起来就是
+	 * 「图片一直加载不出来」。现在每次切换来源都清掉旧错误，并重置另一张图
+	 * 的加载标记，两张都成功后才清空错误。
+	 */
+	function onBackgroundError() : void {
+		backgroundLoaded.value = false
+		if (useInlineImages.value) {
+			useInlineImages.value = false
+			pieceLoaded.value = false
+			error.value = ''
+			return
+		}
+		if (localBackground.value.length > 0) {
+			localBackground.value = ''
+			error.value = ''
+			return
+		}
+		error.value = props.english ? 'Could not load the puzzle' : '验证图片加载失败'
+	}
+
+	/** 拼图块加载失败：同样逐级回退。 */
+	function onPieceError() : void {
+		pieceLoaded.value = false
+		if (useInlineImages.value) {
+			useInlineImages.value = false
+			backgroundLoaded.value = false
+			error.value = ''
+			return
+		}
+		if (localPiece.value.length > 0) {
+			localPiece.value = ''
+			error.value = ''
 			return
 		}
 		error.value = props.english ? 'Could not load the puzzle' : '验证图片加载失败'
@@ -131,7 +258,10 @@
 		verify()
 	}
 
-	onMounted(loadPuzzle)
+	onMounted(() => {
+		debugLog('info', '滑块布局', 'WIN_W=' + WIN_W + ' image=' + imageWidth + 'x' + imageHeight + ' card=' + cardWidth)
+		loadPuzzle()
+	})
 	onBeforeUnmount(() => { mounted = false })
 </script>
 
@@ -147,7 +277,7 @@
 		justify-content: center;
 		background-color: rgba(16, 25, 35, 0.62);
 	}
-	.verification-card { padding: 20px; border-radius: 16px; background-color: #FFFFFF; border: 1px solid rgba(17, 24, 39, 0.08); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+	.verification-card { padding: 20px; box-sizing: border-box; border-radius: 16px; background-color: #FFFFFF; border: 1px solid rgba(17, 24, 39, 0.08); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
 	.verification-header, .verification-actions { flex-direction: row; align-items: center; justify-content: space-between; }
 	.verification-actions-single { justify-content: flex-end; }
 	.verification-title { color: #16232E; font-size: 18px; font-weight: 600; }
@@ -155,8 +285,10 @@
 	.verification-help, .verification-error { margin: 8px 0; color: #4B5565; font-size: 13px; }
 	.verification-error { color: #914D4D; }
 	.verification-puzzle { position: relative; border-radius: 10px; overflow: hidden; background-color: #EEF1F4; border: 1px solid rgba(17, 24, 39, 0.08); }
+	.verification-bg-box { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 	.verification-image { width: 100%; height: 100%; }
-	.verification-piece { position: absolute; }
+	.verification-piece-box { position: absolute; overflow: hidden; }
+	.verification-piece { width: 100%; height: 100%; }
 	.verification-track {
 		position: relative;
 		height: 46px;
@@ -180,15 +312,36 @@
 		top: 0;
 		width: 46px;
 		height: 46px;
+		background-color: transparent;
+	}
+	.verification-fill { pointer-events: none; }
+	.verification-handle-box {
+		width: 46px;
+		height: 46px;
+		pointer-events: none;
 		align-items: center;
 		justify-content: center;
 		border-radius: 9px;
 		background-color: #E08A58;
-		background-image: linear-gradient(180deg, #FFD7A3 0%, #E08A58 58%, #CF6B40 100%);
+		/* App 端 uni-app x 只支持 linear-gradient(方向, 起始色, 结束色)：
+		   角度和多色标（180deg / 三个颜色）都会被判无效并整条丢弃。 */
+		background-image: linear-gradient(to bottom, #FFD7A3, #CF6B40);
 		box-shadow: 0 5px 16px rgba(207, 107, 64, 0.35);
 	}
 	.verification-handle-t { color: #2A180B; font-size: 20px; font-weight: bold; line-height: 22px; }
-	.verification-button { margin: 0; padding: 0 14px; min-height: 42px; border-radius: 12px; font-size: 13px; }
-	.retry { background-color: #F1F3F5; color: #374151; border: 1px solid rgba(17, 24, 39, 0.10); }
+	/* 用 view 代替原生 button，flex 居中在 App 端才稳定。 */
+	.verification-button { display: flex; flex-direction: row; align-items: center; justify-content: center; margin: 0; padding: 0 14px; height: 42px; border-radius: 12px; font-size: 13px; text-align: center; }
+	.verification-button-t { line-height: 18px; color: #374151; text-align: center; }
+	.verification-button-wait { opacity: 0.6; }
+	.retry { background-color: #F1F3F5; border-width: 1px; border-style: solid; border-color: rgba(17, 24, 39, 0.10); }
 	.confirm { background-color: #264F74; color: #FFFFFF; font-weight: 500; }
+	.verification-card-dark { background-color: #17191E; border-color: rgba(255,255,255,0.12); box-shadow: 0 12px 40px rgba(0,0,0,0.45); }
+	.verification-title-dark { color: #F1F3F7; }
+	.verification-link-dark { color: #D8B86A; }
+	.verification-help-dark { color: #A7AFBD; }
+	.verification-error-dark { color: #FF8C82; }
+	.verification-puzzle-dark { background-color: #252A33; border-color: rgba(255,255,255,0.12); }
+	.verification-track-dark { background-color: #292E38; border-color: rgba(216,184,106,0.28); }
+	.verification-button-t-dark { color: #E0E4EB; }
+	.retry-dark { background-color: #292E38; border-color: rgba(255,255,255,0.12); }
 </style>

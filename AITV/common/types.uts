@@ -2,30 +2,11 @@
  * 类型定义。原来三个页面各自声明一遍（还互相不一致），统一放这里。
  */
 
-// 首页 hero 轮播的一张卡
-export type Slide = {
-	img : string,
-	t1 : string,
-	t2 : string,
-	sub : string
-}
-
 export type Proj = {
-	/**
-	 * 后端项目 id。演示数据没有后端，给空串 —— 页面据此判断「这张卡能不能点开」：
-	 * 空串 = 纯演示，点了直接进分镜页；有值 = 真项目，要先拉全量再进。
-	 */
 	id : string,
-	archived : boolean,
 	title : string,
 	meta : string,
-	/** 封面图：露在玻璃以上的那半截（清晰的那层） */
-	art : string,
-	/** 奶白磨砂前板：同一张封面图高斯模糊 + 白雾 + 描边，轮廓已裁好 */
-	front : string,
-	eps : number,
-	/** 每一格对应一集：1 = 已生成，0 = 还没做 */
-	ticks : number[]
+	art : string
 }
 
 export type Asset = {
@@ -61,23 +42,6 @@ export type Asset = {
 	shots ?: string[],
 	/** 素材来源：ai / manual，详情里用于「AI 生成」角标。 */
 	src ?: string
-}
-
-/**
- * 文件夹展开后从夹子里弹出来的一张剧集卡。
- * 由 Proj 的 eps / ticks 推导，不是一个独立的数据源 ——
- * 这样「已生成几集」永远和首页文件夹上那份数据一致。
- */
-export type FoldCard = {
-	/** 第几集，从 1 起 */
-	ep : number,
-	art : string,
-	done : boolean,
-	/** 在整叠牌里的绝对下标（0 起）。
-	    扇形姿态按「离正面第几张」算，而模板里只渲染窗口内那几张，
-	    所以卡片必须自带绝对下标，不能拿 v-for 的局部序号顶替 ——
-	    翻牌时局部序号会整体平移，姿态就全乱了。 */
-	idx : number
 }
 
 export type Voice = {
@@ -124,35 +88,8 @@ export type Shot = {
 	dim : boolean
 }
 
-/** 播放页底部的一个操作 */
-export type Act = {
-	label : string,
-	icon : string
-}
-
-/**
- * 人格面板（点首页左上角机器人弹出）里的一个人格档位。
- *
- * 为什么只有「名字 + 三个标签 + 描述」这几个字段：
- *   参考稿上面那圈评分点是 5 档，档位之间只换 name / tags / desc，
- *   中间那颗小球（GIF）和页码点是共用的 —— 别把小球做成每档一张图，
- *   那样等于给每档配一份素材，也没必要。
- */
-export type Persona = {
-	/** 档位名，如 Friend / Coach */
-	name : string,
-	/** 三个特质标签，如「支持型」「积极」「体贴」 */
-	tags : string[],
-	/** 该档位的一句话说明 */
-	desc : string
-}
-
 /**
  * 分镜页「故事大纲」阶段里的一条分集剧本。
- *
- * 为什么单独一个类型而不是复用 Proj：Proj 是首页文件夹用的
- * （标题 + 封面 + 集数刻度），字段全是卡片视觉要的；
- * 这里要的是「第几集 / 这集叫什么 / 一句梗概」，两者语义不重叠。
  */
 export type EpScript = {
 	/** 集号，如「第 1 集」 */

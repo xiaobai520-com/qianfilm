@@ -1,0 +1,207 @@
+<template>
+	<view class="asset-zoom">
+		<view class="asset-zoom-stage"
+			@touchstart="startGesture" @touchmove.stop.prevent="moveGesture" @touchend="endGesture" @touchcancel="cancelGesture">
+			<view v-if="!imageFailed" class="asset-zoom-frame" :style="imageStyle">
+				<image :key="imageIndex" class="asset-zoom-image" :src="images[imageIndex]" mode="aspectFit"
+					:data-preview-index="imageIndex" @load="onImageLoad" @error="onImageError" />
+			</view>
+			<text v-else class="asset-zoom-hint">{{ english ? 'Could not open this image.' : '图片打开失败，请关闭后重试。' }}</text>
+		</view>
+		<view class="asset-zoom-head" :style="{ height: headerHeight + 'px', paddingTop: SBH + 'px', paddingRight: (CAP_PAD + 12) + 'px' }">
+			<view class="asset-zoom-close" aria-role="button"
+				:aria-label="english ? 'Close image preview' : '关闭图片预览'" @click="emit('close')">
+				<text class="asset-zoom-symbol">×</text>
+			</view>
+			<text class="asset-zoom-title" :lines="1">{{ previewTitle }}</text>
+			<text v-if="images.length > 1" class="asset-zoom-index">{{ imageIndex + 1 }} / {{ images.length }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref } from 'vue'
+	import { SBH, CAP_PAD, WIN_W, WIN_H } from '@/common/layout.uts'
+
+	const props = defineProps<{ images : string[], initialIndex : number, english : boolean, title ?: string }>()
+	const emit = defineEmits<{ (e : 'close') : void }>()
+	const stageWidth = Math.max(1, WIN_W)
+	const stageHeight = Math.max(1, WIN_H)
+	const headerHeight = SBH + 48
+	const fitHeight = Math.max(1, stageHeight - headerHeight)
+	const fitOffsetY = (stageHeight - fitHeight) / 2
+	const maxZoom = 4
+	const imageIndex = ref(props.initialIndex)
+	const imageFailed = ref(false)
+	const imageWidth = ref(stageWidth)
+	const imageHeight = ref(fitHeight)
+	const zoom = ref(1)
+	const panX = ref(0)
+	const panY = ref(fitOffsetY)
+	const previewTitle = computed(() : string => {
+		const name = props.title ?? ''
+		return name.length > 0 ? name : (props.english ? 'Image preview' : '图片预览')
+	})
+	// 缩放外层容器，图片组件只按原比例排版；视口裁切统一由全屏区域负责。
+	const imageStyle = computed(() => ({
+		width: imageWidth.value + 'px', height: imageHeight.value + 'px',
+		left: (stageWidth - imageWidth.value) / 2 + 'px', top: (stageHeight - imageHeight.value) / 2 + 'px',
+		transform: 'translate(' + panX.value + 'px,' + panY.value + 'px) scale(' + zoom.value + ')'
+	}))
+
+	function setView(scale : number, x : number, y : number) : void {
+		zoom.value = Math.max(1, Math.min(maxZoom, scale))
+		const limitX = Math.max(0, (imageWidth.value * zoom.value - stageWidth) / 2)
+		const overflowY = (imageHeight.value * zoom.value - stageHeight) / 2
+		const limitY = Math.max(0, overflowY)
+		// 整图避开顶栏；图片长到足以铺满视口时，拖动范围按整个屏幕计算。
+		const offsetY = Math.min(fitOffsetY, Math.max(0, -overflowY))
+		panX.value = Math.max(-limitX, Math.min(limitX, x))
+		panY.value = offsetY + Math.max(-limitY, Math.min(limitY, y))
+	}
+
+	function isCurrentImage(event : any) : boolean {
+		return Number(event.currentTarget?.dataset?.previewIndex) === imageIndex.value
+	}
+
+	function onImageLoad(event : any) : void {
+		if (!isCurrentImage(event)) return
+		const width : number = event.detail.width
+		const height : number = event.detail.height
+		if (width <= 0 || height <= 0) return
+		const fit = Math.min(stageWidth / width, fitHeight / height)
+		imageWidth.value = width * fit
+		imageHeight.value = height * fit
+		setView(zoom.value, panX.value, panY.value)
+	}
+
+	function onImageError(event : any) : void {
+		if (isCurrentImage(event)) imageFailed.value = true
+	}
+
+	function switchImage(step : number) : void {
+		const next = imageIndex.value + step
+		if (next < 0 || next >= props.images.length) return
+		imageIndex.value = next
+		imageFailed.value = false
+		imageWidth.value = stageWidth
+		imageHeight.value = fitHeight
+		setView(1, 0, 0)
+	}
+
+	let gestureX : number = 0
+	let gestureY : number = 0
+	let startPanX : number = 0
+	let startPanY : number = 0
+	let startZoom : number = 1
+	let startSpan : number = 0
+	let canSwipe = false
+
+	function span(touches : any) : number {
+		const dx : number = touches[1].clientX - touches[0].clientX
+		const dy : number = touches[1].clientY - touches[0].clientY
+		return Math.max(1, Math.sqrt(dx * dx + dy * dy))
+	}
+
+	function beginGesture(touches : any, swipe : boolean) : void {
+		const pinching = touches.length > 1
+		gestureX = pinching ? (touches[0].clientX + touches[1].clientX) / 2 : touches[0].clientX
+		gestureY = pinching ? (touches[0].clientY + touches[1].clientY) / 2 : touches[0].clientY
+		startPanX = panX.value
+		startPanY = panY.value
+		startZoom = zoom.value
+		startSpan = pinching ? span(touches) : 0
+		canSwipe = swipe && !pinching && zoom.value === 1
+	}
+
+	function startGesture(event : any) : void {
+		if (event.touches.length > 0) beginGesture(event.touches, true)
+	}
+
+	function moveGesture(event : any) : void {
+		const touches = event.touches
+		if (imageFailed.value || touches.length === 0) return
+		if (touches.length > 1) {
+			if (startSpan === 0) beginGesture(touches, false)
+			const scale = Math.max(1, Math.min(maxZoom, startZoom * span(touches) / startSpan))
+			const dx = (touches[0].clientX + touches[1].clientX) / 2 - gestureX
+			const dy = (touches[0].clientY + touches[1].clientY) / 2 - gestureY
+			const factor = scale / startZoom
+			// Keep the point between both fingers fixed while scaling around it.
+			const anchorX = gestureX - stageWidth / 2
+			const anchorY = gestureY - stageHeight / 2
+			setView(scale, dx + anchorX + (startPanX - anchorX) * factor,
+				dy + anchorY + (startPanY - anchorY) * factor)
+		} else if (zoom.value > 1 && startSpan === 0) {
+			setView(zoom.value, startPanX + touches[0].clientX - gestureX, startPanY + touches[0].clientY - gestureY)
+		}
+	}
+
+	function endGesture(event : any) : void {
+		if (event.touches.length > 0) {
+			beginGesture(event.touches, false)
+			return
+		}
+		if (canSwipe && event.changedTouches.length > 0) {
+			const dx : number = event.changedTouches[0].clientX - gestureX
+			const dy : number = event.changedTouches[0].clientY - gestureY
+			if (Math.abs(dx) >= 48 && Math.abs(dx) > 1.25 * Math.abs(dy)) switchImage(dx < 0 ? 1 : -1)
+		}
+		if (zoom.value > 1 && zoom.value < 1.01) setView(1, 0, 0)
+		cancelGesture()
+	}
+
+	function cancelGesture() : void {
+		startSpan = 0
+		canSwipe = false
+	}
+</script>
+
+<style scoped>
+	.asset-zoom {
+		position: fixed;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		box-sizing: border-box;
+		overflow: hidden;
+		z-index: 110;
+		background-color: #090B11;
+	}
+	.asset-zoom-head {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		box-sizing: border-box;
+		padding-left: 12px;
+		flex-direction: row;
+		align-items: center;
+		background-image: linear-gradient(180deg, rgba(9, 11, 17, 0.92) 0%, rgba(9, 11, 17, 0.76) 66%, rgba(9, 11, 17, 0) 100%);
+	}
+	.asset-zoom-close {
+		width: 40px;
+		height: 36px;
+		flex-shrink: 0;
+		margin-right: 10px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 18px;
+		background-color: #252B38;
+	}
+	.asset-zoom-symbol { color: #FFFFFF; font-size: 23px; line-height: 28px; }
+	.asset-zoom-title { min-width: 0; flex-shrink: 1; color: #F3F5FA; font-size: 15px; font-weight: 600; }
+	.asset-zoom-index { flex-shrink: 0; margin-left: 10px; color: #B8C0CF; font-size: 12px; }
+	.asset-zoom-stage {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		align-items: center;
+		justify-content: center;
+	}
+	.asset-zoom-frame { position: absolute; }
+	.asset-zoom-image { width: 100%; height: 100%; }
+	.asset-zoom-hint { color: #B8C0CF; font-size: 11px; line-height: 16px; }
+</style>

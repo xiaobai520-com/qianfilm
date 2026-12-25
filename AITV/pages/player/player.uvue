@@ -41,7 +41,7 @@
 						<text class="p-author-name">{{ authorName }}</text>
 						<text class="p-author-sub">{{ authorSub }}</text>
 					</view>
-					<view v-if="canFollow" class="p-follow" :class="followed ? 'p-follow-on' : ''"
+					<view v-if="canUseWorkActions && canFollow" class="p-follow" :class="followed ? 'p-follow-on' : ''"
 						hover-class="hv-pill" :hover-stay-time="80" @click="toggleFollowAuthor">
 						<text class="p-follow-t">{{ followed ? (english ? 'Following' : '已关注') : (english ? 'Follow' : '关注') }}</text>
 					</view>
@@ -54,7 +54,7 @@
 					<text v-if="workError.length > 0" class="p-retry" @click="loadWork">{{ english ? 'Retry' : '重新加载' }}</text>
 				</view>
 
-				<view v-if="videoUrl.length > 0 && sameCanRemix" class="p-same" hover-class="hv-pill" :hover-stay-time="80" @click="makeSame">
+				<view v-if="canUseWorkActions && videoUrl.length > 0 && sameCanRemix" class="p-same" hover-class="hv-pill" :hover-stay-time="80" @click="makeSame">
 					<text class="p-same-i">✦</text>
 					<text class="p-same-t">{{ making ? L.plMaking : (english ? 'Make a remix' : '一键制作同款') }}</text>
 				</view>
@@ -122,7 +122,7 @@
 		</view>
 
 		<view v-if="videoUrl.length > 0" class="p-acts" :style="{ paddingBottom: (tabGap + 6) + 'px' }">
-			<view class="p-act" hover-class="hv-pill" :hover-stay-time="80" @click="exportVideo">
+			<view v-if="canUseWorkActions" class="p-act" hover-class="hv-pill" :hover-stay-time="80" @click="exportVideo">
 				<text class="p-act-i">↓</text>
 				<text class="p-act-t">{{ english ? 'Export' : '导出' }}</text>
 			</view>
@@ -154,7 +154,7 @@
 
 	const isDark = computed(() : boolean => appState.dark)
 	const english = computed(() : boolean => appState.lang === LANG_EN)
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 
 	// 播放页的舞台永远是深色剧照，跟主题无关；只有下面那块信息面板跟着主题走。
 	// 文案 / 操作区标签都从字典取，切语言时整页跟着换。
@@ -288,6 +288,17 @@
 	const qTitle = ref('')
 	const qWork = ref('')
 	const fromGallery = computed(() : boolean => qWork.value.length > 0)
+	const canUseWorkActions = computed(() : boolean => {
+		// #ifdef MP-WEIXIN
+		return !fromGallery.value || authStore.isLoggedIn()
+		// #endif
+		// #ifndef MP-WEIXIN
+		return true
+		// #endif
+	})
+	// #ifdef MP-WEIXIN
+	let publicWorkFromHome : FeedWorkDetail | null = null
+	// #endif
 
 	/** 剧本正文：本地项目优先使用当前分集 script；广场作品使用公开作品正文。 */
 	const scriptText = computed(() : string => {
@@ -901,6 +912,9 @@
 		if (tt != null) { qTitle.value = decodeURIComponent(tt as string) }
 		const wk = options['work']
 		if (wk != null) { qWork.value = decodeURIComponent(wk as string) }
+		// #ifdef MP-WEIXIN
+		publicWorkFromHome = feedApi.takePublicWork(qWork.value)
+		// #endif
 		const ratio = options['ratio']
 		if (ratio != null) { qRatio.value = decodeURIComponent(ratio as string) }
 	})
@@ -924,7 +938,7 @@
 			uni.showToast({ title: '请先打开一个项目', icon: 'none', duration: 1600 })
 			setTimeout(() => { back() }, 400)
 		}
-	})
+	}, () : boolean => fromGallery.value && qProject.value.length === 0 && qShot.value.length === 0 && qEpisode.value.length === 0 && qUrl.value.length === 0)
 
 	function loadWork() : void {
 		if (workLoading.value) { return }
@@ -939,6 +953,13 @@
 				workError.value = english.value ? 'Could not load this work' : '未能读取作品详情'
 			}
 		}).catch((err : any) => {
+			// #ifdef MP-WEIXIN
+			if (!authStore.isLoggedIn() && err?.status === 401 && publicWorkFromHome != null) {
+				work.value = publicWorkFromHome
+				totalSec.value = publicWorkFromHome!.duration
+				return
+			}
+			// #endif
 			workError.value = errorMessage(err)
 		}).finally(() => {
 			workLoading.value = false

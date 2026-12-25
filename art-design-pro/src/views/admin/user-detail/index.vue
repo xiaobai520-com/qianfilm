@@ -71,7 +71,7 @@
         <template #header>
           <div class="flex items-center justify-between flex-wrap gap-2">
             <strong>实际模型权限</strong>
-            <RouterLink to="/admin-finance/pay" class="text-primary">打开支付配置</RouterLink>
+            <RouterLink to="/admin-finance/pay" class="text-primary">打开套餐权益</RouterLink>
           </div>
         </template>
         <ElDescriptions :column="2" size="small" border class="mb-3">

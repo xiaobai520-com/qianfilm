@@ -1,21 +1,3 @@
-/**
- * 真实数据 → 页面卡片 的映射层。
- *
- * 首页那套文件夹卡是按「Proj」画的（title / meta / art / front / eps / ticks），
- * 后端给的是 ProjectSummary（title / style / cover / episodeTotal / archived…）。
- * 两者字段不重叠，所以在这一层转换，而不是让页面同时认两套结构。
- *
- * 分镜页同理：模板只认 types.uts 里那几个轻量视图模型（Shot / Asset / EpScript），
- * 后端给的是 domain 的强类型结构（带 staging / dubbing / versions…）。
- * 那一大坨在手机上根本用不到，硬塞给模板只会让页面依赖一堆空字段。
- *
- * front 板为什么是固定一张：
- *   那是「奶白磨砂前板」—— 同一部剧的封面在玻璃里被糊掉的样子。
- *   理想做法是按每个封面现生成一张模糊图，但那要走服务端出图，
- *   小程序端没有可用的 canvas。所以真实项目统一用一张中性前板，
- *   它本身只有「文件夹轮廓 + 奶白磨砂」、不带任何具体剧照内容，
- *   压在任何封面上都读作「玻璃盖住了下面的图」。
- */
 import type { Proj, Shot, Asset, AssetGroup, EpScript, Voice } from './types.uts'
 import type { ProjectSummary, Project, Episode, Appearance } from './api.uts'
 import type { Shot as ApiShot, Asset as ApiAsset } from './api.uts'
@@ -24,9 +6,6 @@ import { MEDIA_ORIGIN } from '@/common/env.uts'
 
 /** 真实项目的通用前板。跟演示数据用的是同一套 PNG，形状/圆角完全一致。 */
 export const FRONT_DEFAULT : string = MEDIA_ORIGIN + '/front_robot.png'
-
-/** 项目没有封面时的兜底：一张中性剧照，避免出现空框。 */
-export const ART_DEFAULT : string = MEDIA_ORIGIN + '/card_robot.jpg'
 
 const OSS_MEDIA : string = MEDIA_ORIGIN + '/'
 
@@ -45,64 +24,15 @@ export function absUrl(url : string) : string {
 
 // ==================== 项目卡 ====================
 
-/**
- * 这一集算不算「已出片」。
- *
- * 判据取「有没有成片」而不是「有没有镜头」：
- *   有镜头只说明分镜写完了，离出片还差视频和合成；
- *   用户看文件夹上的刻度点是想知道「这集能不能看」，所以认成片/镜头视频。
- */
-function episodeDone(e : Episode) : boolean {
-	const ex = e.export
-	if (ex != null) {
-		if (ex!.url.length > 0 || ex!.video.length > 0) { return true }
-	}
-	const shots = e.shots
-	for (let i = 0; i < shots.length; i++) {
-		if (shots[i].video.length > 0 || shots[i].previewVideo.length > 0) {
-			return true
-		}
-	}
-	return false
-}
-
-/**
- * 从全量项目反推每集的完成刻度。
- *
- * 列表接口（view=summary）不含 episodes，算不出来 ——
- * 所以首屏不拉全量，等用户真的展开文件夹时再补（见首页 openFold）。
- */
-export function ticksOf(p : Project) : number[] {
-	const out : number[] = []
-	const eps = p.episodes
-	for (let i = 0; i < eps.length; i++) {
-		out.push(episodeDone(eps[i]) ? 1 : 0)
-	}
-	return out
-}
-
-/**
- * 列表摘要 → 首页文件夹卡。ticks 留空，展开时补齐。
- *
- * ⚠️ 封面为空时**回空串**，不要回落 `ART_DEFAULT`。
- * 真实数据里新建项目 cover 都是空串（还没生成首图），
- * 如果统一回落同一张机器人图，首页文件夹卡和「最近生成」会同时出现
- * 好几张一模一样的机器人 —— 用户会以为是写死的演示占位（踩过）。
- * 由调用方按「空 = 无封面」自己决定画不画图。
- */
 export function toProj(s : ProjectSummary) : Proj {
 	const cover : string = s.cover.length > 0 ? absUrl(s.cover) : ''
 	const style : string = s.style.length > 0 ? s.style : '短剧'
 	const meta : string = style + ' · ' + s.episodeTotal + ' 集'
 	return {
 		id: s.id,
-		archived: s.archived,
 		title: s.title,
 		meta: meta,
-		art: cover,
-		front: FRONT_DEFAULT,
-		eps: s.episodeTotal,
-		ticks: [] as number[]
+		art: cover
 	} as Proj
 }
 

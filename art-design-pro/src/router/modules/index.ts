@@ -1,5 +1,5 @@
 import { AppRouteRecord } from '@/types/router'
-import { adminRoutes, financeRoutes, modelsRoutes, systemRoutes, usersRoutes } from './admin'
+import { adminRoutes, canvasRoutes, financeRoutes, modelsRoutes, storyRoutes, systemRoutes, usersRoutes } from './admin'
 
 /**
  * 导出所有模块化路由
@@ -9,6 +9,8 @@ import { adminRoutes, financeRoutes, modelsRoutes, systemRoutes, usersRoutes } f
 export const routeModules: AppRouteRecord[] = [
   adminRoutes,
   usersRoutes,
+  storyRoutes,
+  canvasRoutes,
   modelsRoutes,
   financeRoutes,
   systemRoutes

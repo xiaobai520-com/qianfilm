@@ -4,6 +4,7 @@
  * 路径与创作端 web/src/api/billing.ts 一一对应，方便两边对照排查。
  */
 import http from './http'
+import type { AdminPricing, PricingHistoryEntry, PricingPreview, PricingRule, PricingScope, PricingSnapshot } from '@/types/pricing'
 
 /** 登录态里的用户（后端 userPayload） */
 export interface QfUser {
@@ -42,14 +43,50 @@ export interface GenerationRecord {
   finishedAt?: string
 }
 
-/** 小程序首页顶部轮播图（后台可编辑图片 + 角标/标题/副标题） */
-export interface MiniAppBanner {
+export type BannerPlatform = 'miniapp' | 'pc'
+
+export interface CanvasPromptLimits {
+  video: number
+  image: number
+  audio: number
+  text: number
+}
+
+export interface SiteQuotaSettings {
+  totalStorageMB: number
+  quotas: {
+    userProjectLimit: number
+    userStorageMB: number
+    userDailyAILimit: number
+    totalDailyAILimit: number
+    aiUsageLimitsEnabled: boolean
+  }
+}
+
+export type CanvasTemplateKind = 'character' | 'shot' | 'movement' | 'style' | 'scene-rule'
+export interface CanvasTemplate {
+  id: string
+  kind: CanvasTemplateKind
+  name: string
+  description: string
+  image: string
+  imageUrl?: string
+  prompt: string
+  sceneGridCount?: 1 | 6 | 9 | 12
+  sort: number
+  enabled: boolean
+}
+export type TimelineMediaKind = 'music' | 'subtitle-image'
+export type TimelineMediaItem = Omit<CanvasTemplate, 'kind'> & { kind: TimelineMediaKind; cover?: string; coverUrl?: string }
+
+export interface HomeBanner {
   id: string
   image: string
   imageUrl?: string
   badge: string
   title: string
   subtitle: string
+  link?: string
   sort: number
   enabled: boolean
   createdAt?: string
@@ -98,6 +135,12 @@ export const qf = {
   userFollowers: (id: string, page = 1) =>
     http.get<Record<string, any>>(`/admin/users/${encodeURIComponent(id)}/followers?page=${page}`),
   jobs: () => http.get<any[]>('/admin/jobs'),
+
+  jobsPage: (params: { page: number; category: string; keyword: string }, signal?: AbortSignal) =>
+    http.get<{ items: Array<{
+      id: string; kind: string; audioTask?: boolean; username?: string; projectTitle?: string
+      status: string; progress: number; error: string; updated_at: string
+    }>; total: number }>('/admin/jobs', { params, signal }),
   jobDetail: (id: string, after = 0) =>
     http.get<GenerationJobDetail>(`/admin/jobs/${encodeURIComponent(id)}?after=${after}`),
   // 总览图表聚合；老后端没有这个路由时前端会退化成用 jobs 自己算
@@ -170,24 +213,39 @@ export const qf = {
     http.post('/billing/admin/credit-policy', input),
 
   // ---------- 模型计价 ----------
-  pricingSave: (input: Record<string, any>) => http.post('/billing/admin/pricing', input),
-  pricingHistory: () => http.get<any[]>('/billing/admin/pricing/history'),
-  referencePricing: () => http.post<{ message?: string }>('/billing/admin/reference-pricing', {}),
+  pricing: () => http.get<AdminPricing>('/billing/admin/pricing'),
+  pricingSave: (input: { revision: number; workspace: PricingScope; rules: PricingRule[] }) =>
+    http.post<PricingSnapshot>('/billing/admin/pricing', input),
+  pricingHistory: () => http.get<PricingHistoryEntry[]>('/billing/admin/pricing/history'),
+  pricingPreview: (input: { workspace: PricingScope; plan: string; feature: string; model: string; resolution: string; seconds: number }) =>
+    http.post<PricingPreview>('/billing/admin/pricing/preview', input),
+  referencePricing: (workspace: PricingScope) =>
+    http.post<{ message?: string }>('/billing/admin/reference-pricing', {}, { params: { workspace } }),
 
   // ---------- 模型与密钥（存库，保存即生效） ----------
   providers: () => http.get<Record<string, any>>('/billing/admin/providers'),
-  providersSave: (data: Record<string, any>) =>
-    http.post<Record<string, any>>('/billing/admin/providers', { data }),
+  providersSave: (data: Record<string, any>, revision: number) =>
+    http.post<Record<string, any>>('/billing/admin/providers', { data, revision }),
   providersTest: (data: Record<string, any>) =>
     http.post<Record<string, any>>('/billing/admin/providers/test', { data }),
-  providersCatalog: (kind: string, data: { base: string; key: string }) =>
+  providersCatalog: (kind: string, data: { base: string; key: string; provider?: string; platform?: string }) =>
     http.post<{ models: ProviderModelChoice[]; upstreamCount: number }>('/billing/admin/providers/catalog', { kind, data }),
 
   // ---------- 全站功能开关 ----------
   /** 开关快照 + 题库数据集状态（条数 / 投放目录 / 目录里的文件 / 空列原因） */
   features: () => http.get<Record<string, any>>('/billing/admin/features'),
-  featuresSave: (features: Record<string, boolean>) =>
-    http.post<Record<string, any>>('/billing/admin/features', { features }),
+  siteStorage: () => http.get<SiteQuotaSettings>('/billing/admin/features/storage'),
+  segmentEnhancePrices: () => http.get<{ prices: Record<number, number> }>('/billing/admin/subtitles/enhance-prices'),
+  segmentEnhancePricesSave: (prices: Record<number, number>) =>
+    http.post<{ prices: Record<number, number> }>('/billing/admin/subtitles/enhance-prices', { prices }),
+  siteStorageSave: (settings: SiteQuotaSettings) =>
+    http.post<SiteQuotaSettings>('/billing/admin/features/storage', settings),
+  featuresSave: (features: {
+    novelCatalog?: boolean
+    canvasPromptLimits?: CanvasPromptLimits
+    miniContentSecurity?: boolean
+    miniContentEncodingAESKey?: string
+  }) => http.post<Record<string, any>>('/billing/admin/features', { features }),
   /** 把投放目录里的 xlsx / ndjson / csv 导进库，不用重启 */
   featuresImport: () => http.post<Record<string, any>>('/billing/admin/features/import', {}),
 
@@ -221,20 +279,39 @@ export const qf = {
   appVersionAction: (id: string, action: 'publish' | 'unpublish' | 'remove') =>
     http.post<Record<string, any>>('/admin/app-versions/action', { id, action }),
 
-  // ---------- 小程序首页轮播图 ----------
-  miniappBanners: () => http.get<{ banners: MiniAppBanner[] }>('/admin/miniapp-banners'),
-  saveMiniAppBanner: (input: Record<string, any>) =>
-    http.post<{ banner: MiniAppBanner }>('/admin/miniapp-banners', input),
+  // ---------- 首页轮播图 ----------
+  homeBanners: (platform: BannerPlatform) => http.get<{ banners: HomeBanner[] }>(`/admin/${platform}-banners`),
+  saveHomeBanner: (platform: BannerPlatform, input: HomeBanner) =>
+    http.post<{ banner: HomeBanner }>(`/admin/${platform}-banners`, input),
   /** multipart 字段名 file，单张不超过 8 MB */
-  uploadMiniAppBanner(file: File) {
+  uploadHomeBanner(platform: BannerPlatform, file: File) {
     const form = new FormData()
     form.append('file', file)
-    return http.post<{ url: string; path: string }>('/admin/miniapp-banners/upload', form, {
+    return http.post<{ url: string; path: string }>(`/admin/${platform}-banners/upload`, form, {
       timeout: 0
     })
   },
-  deleteMiniAppBanner: (id: string) =>
-    http.post<Record<string, any>>('/admin/miniapp-banners/action', { id, action: 'remove' }),
+  deleteHomeBanner: (platform: BannerPlatform, id: string) =>
+    http.post<{ ok: boolean }>(`/admin/${platform}-banners/action`, { id, action: 'remove' }),
+
+  canvasTemplates: (kind: CanvasTemplateKind) =>
+    http.get<{ templates: CanvasTemplate[] }>('/admin/canvas-templates', { params: { kind } }),
+  saveCanvasTemplate: (input: CanvasTemplate) =>
+    http.post<{ template: CanvasTemplate }>('/admin/canvas-templates', input),
+  deleteCanvasTemplate: (id: string, kind: CanvasTemplateKind) =>
+    http.delete<{ ok: boolean }>(`/admin/canvas-templates/${encodeURIComponent(id)}`, { params: { kind } }),
+  uploadCanvasTemplateImage(file: File) {
+    const data = new FormData()
+    data.append('file', file)
+    return http.post<{ path: string; url: string }>('/admin/canvas-templates/upload', data)
+  },
+  timelineMedia: (kind: TimelineMediaKind) =>
+    http.get<{ templates: TimelineMediaItem[] }>('/admin/canvas-templates', { params: { kind } }),
+  saveTimelineMedia: (input: TimelineMediaItem) =>
+    http.post<{ template: TimelineMediaItem }>('/admin/canvas-templates', input),
+  deleteTimelineMedia: (id: string, kind: TimelineMediaKind) =>
+    http.delete<{ ok: boolean }>(`/admin/canvas-templates/${encodeURIComponent(id)}`, { params: { kind } }),
+  uploadTimelineMedia: (kind: 'image' | 'audio', base64: string) => http.post<{ url: string }>('/upload', { kind, base64 }),
 
   // ---------- 流水报表 ----------
   /**
@@ -267,6 +344,7 @@ export interface ProviderModelChoice {
   maxOutputTokens?: number
   parameterSource?: 'upstream' | 'adapter'
   unsupported?: boolean
+  unverified?: boolean
 }
 
 export interface LegalDoc {

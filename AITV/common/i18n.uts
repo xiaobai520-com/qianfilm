@@ -11,12 +11,12 @@
  * 用法（页面里）：
  *   const L = computed(() : Dict => dictOf(appState.lang))     // 文案
  *   const D = computed(() : Lists => listsOf(appState.lang))   // 列表数据
- *   模板：{{ L.secHow }} / v-for="(s, i) in D.slides"
+ *   模板：{{ L.secHow }} / 按字段遍历首页数据
  *
  * 加语言 = 复制一份 xxDict()/xxLists()，再在 dictOf/listsOf 里加一个分支。
  * 注意：两个函数的字段必须完全一致（Dict 类型会强制）。
  */
-import type { Slide, Proj, Asset, Voice, TabItem, Shot, Act, Persona, EpScript } from './types.uts'
+import type { TabItem } from './types.uts'
 
 export const LANG_ZH : string = 'zh'
 export const LANG_EN : string = 'en'
@@ -78,7 +78,6 @@ export type Dict = {
 	bookKicker : string,
 	bookNoAuthor : string,
 	bookNoIntro : string,
-	bookUse : string,
 	/** 资产全屏预览 */
 	zmHint : string,
 	zmNoArt : string,
@@ -91,40 +90,6 @@ export type Dict = {
 	foldEp : string,
 	foldDone : string,
 	foldTodo : string,
-
-	// ---- 新建创作 ----
-	newDrama : string,
-	modeSeries : string,
-	modeEp : string,
-	scriptLabel : string,
-	scriptPh : string,
-	noIdea : string,
-	draftDemo : string,
-	/** 画风（网页端 STYLE_CATALOG）：分类 + 预览图网格 + 翻页 */
-	styleT : string,
-	styleH : string,
-	styleAll : string,
-	styleNone : string,
-	pgPrev : string,
-	pgNext : string,
-	pgOf : string,
-	ratioT : string,
-	epT : string,
-	durT : string,
-	epH : string,
-	durH : string,
-	/** 单集时长：自定义档 */
-	durCustom : string,
-	durCustomPh : string,
-	durUnit : string,
-	durApply : string,
-	durRange : string,
-	epAuto : string,
-	epUnit : string,
-	ctaSeriesHint : string,
-	ctaEpHint : string,
-	ctaSeries : string,
-	ctaEp : string,
 
 	// ---- 资产库 ----
 	assetsT : string,
@@ -414,40 +379,13 @@ export type Dict = {
 	plEp : string,
 	plEpMeta : string,
 
-	// ---- 人格面板 ----
-	/** 面板标题 */
-	psTitle : string,
-	/** 输入框占位符 */
-	psPh : string,
-	/** 录音计时前的提示（麦克风图标下面那行） */
-	psRecHint : string,
-	/** 录音态顶部那行字 */
-	psRecTitle : string
 }
 
 // ==================== 列表数据 ====================
 
 export type Lists = {
 	tabs : TabItem[],
-	slides : Slide[],
-	projs : Proj[],
-	chars : Asset[],
-	scenes : Asset[],
-	props : Asset[],
-	voices : Voice[],
-	genres : string[],
-	styleCats : string[],
-	ratios : string[],
-	durations : string[],
-	epCounts : string[],
-	assetTabs : string[],
-	projChips : string[],
-	posts : string[],
-	shots : Shot[],
-	acts : Act[],
-	personas : Persona[],
-	/** 故事大纲阶段的分集剧本 */
-	epScripts : EpScript[]
+	assetTabs : string[]
 }
 
 // ==================== 中文 ====================
@@ -484,7 +422,6 @@ function zhDict() : Dict {
 		bookKicker: '小说库 · 选题参考',
 		bookNoAuthor: '佚名',
 		bookNoIntro: '这本书还没有简介。',
-		bookUse: '用它创作',
 		zmHint: '点任意处关闭',
 		zmNoArt: '这个资产还没有图',
 
@@ -493,36 +430,6 @@ function zhDict() : Dict {
 		foldDone: '已生成',
 		foldTodo: '待生成',
 
-		newDrama: '新建短剧',
-		modeSeries: '整剧模式',
-		modeEp: '逐集模式',
-		scriptLabel: '剧本内容',
-		scriptPh: '在这里粘贴或输入你的故事梗概，也可以只写一句话。',
-		noIdea: '没灵感？点这里让 AI 帮我写开局',
-		draftDemo: '婚礼当天，她发现站在身边的男人，是三年前把她推下悬崖的人。\n她笑着敬酒，把那份离婚协议压在酒杯下面。',
-		styleT: '画面风格',
-		styleH: '与网页端同一套画风',
-		styleAll: '全部',
-		styleNone: '暂无图片',
-		pgPrev: '上一页',
-		pgNext: '下一页',
-		pgOf: ' / ',
-		ratioT: '画面比例',
-		epT: '总集数',
-		durT: '单集时长',
-		epH: 'AI 自动拆集',
-		durH: '每集单独生成',
-		durCustom: '自定义',
-		durCustomPh: '秒数',
-		durUnit: '秒',
-		durApply: '确定',
-		durRange: '单集时长可填 5–600 秒',
-		epAuto: '按故事长度自动分集',
-		epUnit: ' 集',
-		ctaSeriesHint: '整剧 {n} 集 · 积分按实际生成扣除',
-		ctaEpHint: '单集 · 积分按实际生成扣除',
-		ctaSeries: '生成整部剧',
-		ctaEp: '生成第 1 集分镜',
 
 		assetsT: '资产库',
 		libSearchPh: '搜索角色、场景、道具',
@@ -748,10 +655,6 @@ function zhDict() : Dict {
 		plEp: '第 1 集 · 她撕碎了婚书',
 		plEpMeta: 'AI 生成 · 9:16 竖屏 · 1080P · 已配字幕',
 
-		psTitle: '千影助手',
-		psPh: '写点什么…',
-		psRecHint: '按住说话',
-		psRecTitle: '正在录音'
 	} as Dict
 }
 
@@ -759,168 +662,12 @@ function zhLists() : Lists {
 	return {
 		tabs: [
 			{ idx: 0, label: '首页', icon: 'home' } as TabItem,
-			{ idx: 1, label: '创作', icon: 'spark' } as TabItem,
+			{ idx: 4, label: '创作', icon: 'spark' } as TabItem,
+			{ idx: 1, label: '新建', icon: 'plus' } as TabItem,
 			{ idx: 2, label: '资产', icon: 'layers' } as TabItem,
-			// #ifndef MP-WEIXIN
-			{ idx: 4, label: '短剧', icon: 'play' } as TabItem,
-			// #endif
 			{ idx: 3, label: '我的', icon: 'user' } as TabItem
 		],
-		slides: [
-			{
-				img: '/static/banner/banner.jpg',
-				t1: '一句话，',
-				t2: '生成一部短剧',
-				sub: '剧本 · 分镜 · 配音，AI 全流程出品'
-			} as Slide,
-			{
-				img: '/static/banner/banner_b.jpg',
-				t1: '整剧模式，',
-				t2: '一次拍完八集',
-				sub: 'AI 自动拆集 · 全片分镜连贯'
-			} as Slide,
-			{
-				img: '/static/banner/banner_c.jpg',
-				t1: '逐集精修，',
-				t2: '每一帧都能改',
-				sub: '单集调镜头 · 配音换音色'
-			} as Slide
-		],
-		projs: [
-			{ id: '', archived: false,
-				title: '替身新娘', meta: '都市逆袭 · 6/8 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_robot.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_robot.png',
-				eps: 8, ticks: [1, 1, 1, 1, 1, 1, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '深夜来电', meta: '悬疑都市 · 4/6 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_pet.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_pet.png',
-				eps: 6, ticks: [1, 1, 1, 1, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '狐仙入梦', meta: '古装奇幻 · 3/6 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_fox.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_fox.png',
-				eps: 6, ticks: [1, 1, 1, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '漫游者', meta: '科幻脑洞 · 2/8 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_astro.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_astro.png',
-				eps: 8, ticks: [1, 1, 0, 0, 0, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '江南旧梦', meta: '古装言情 · 8/12 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_robot_w.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_robotw.png',
-				eps: 12, ticks: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '暴雨将至', meta: '悬疑推理 · 5/8 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_pet_t.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_pett.png',
-				eps: 8, ticks: [1, 1, 1, 1, 1, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: '银河快餐店', meta: '科幻脑洞 · 2/6 集',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_fox_t.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_foxt.png',
-				eps: 6, ticks: [1, 1, 0, 0, 0, 0]
-			} as Proj
-		],
-		chars: [
-			{ id: '', kind: '', appearanceId: '', name: '林小满', meta: '女主 · 清冷御姐音', art: 'https://qianfilmcos.yuanjet.com/media/poster_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '顾沉舟', meta: '男主 · 低沉男中音', art: 'https://qianfilmcos.yuanjet.com/media/poster_b.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '苏晚', meta: '反派 · 尖细女声', art: 'https://qianfilmcos.yuanjet.com/media/poster_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '林母', meta: '配角 · 中年女声', art: 'https://qianfilmcos.yuanjet.com/media/poster_d.png' } as Asset
-		],
-		scenes: [
-			{ id: '', kind: '', appearanceId: '', name: '宴会厅', meta: '夜景 · 内景 · 水晶灯', art: 'https://qianfilmcos.yuanjet.com/media/tile_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '天台雨夜', meta: '雨夜 · 外景 · 霓虹', art: 'https://qianfilmcos.yuanjet.com/media/tile_b.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '总裁办公室', meta: '日景 · 内景 · 落地窗', art: 'https://qianfilmcos.yuanjet.com/media/tile_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '医院走廊', meta: '冷光 · 内景 · 长镜头', art: 'https://qianfilmcos.yuanjet.com/media/tile_d.png' } as Asset
-		],
-		props: [
-			{ id: '', kind: '', appearanceId: '', name: '离婚协议', meta: '关键道具 · 首镜出现', art: 'https://qianfilmcos.yuanjet.com/media/tile_d.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '匿名手机', meta: '关键道具 · 悬念信物', art: 'https://qianfilmcos.yuanjet.com/media/tile_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '订婚戒指', meta: '情绪道具 · 特写镜头', art: 'https://qianfilmcos.yuanjet.com/media/tile_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: '旧照片', meta: '回忆道具 · 泛黄质感', art: 'https://qianfilmcos.yuanjet.com/media/tile_b.png' } as Asset
-		],
-		voices: [
-			{ name: '清冷御姐', meta: '女 · 青年 · 语速 1.0 · 已绑定 林小满' } as Voice,
-			{ name: '低沉男中音', meta: '男 · 中年 · 语速 0.95 · 已绑定 顾沉舟' } as Voice,
-			{ name: '嗲嗲学妹', meta: '女 · 少女 · 语速 1.05 · 未绑定' } as Voice,
-			{ name: '沉稳旁白', meta: '男 · 中年 · 语速 0.9 · 旁白专用' } as Voice
-		],
-		genres: ['都市逆袭', '古装言情', '悬疑推理', '科幻脑洞'],
-		styleCats: ['真人', '2D', '3D'],
-		ratios: ['9:16 竖屏', '16:9 横屏', '1:1 方形'],
-		durations: ['1分钟内', '1-2分钟', '2-3分钟', '3-5分钟', '5-10分钟'],
-		epCounts: ['6 集', '8 集', '12 集'],
 		assetTabs: ['角色', '场景', '道具', '音色'],
-		projChips: ['全部', '进行中', '已完成'],
-		posts: ['替身新娘', '深夜来电', '草稿 · 未命名'],
-		shots: [
-			{
-				idx: '01', dur: '6.0s', status: '已完成', tone: 'done',
-				text: '她推开宴会厅的门，把那份离婚协议拍在桌上。',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_a.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '02', dur: '6.0s', status: '已完成', tone: 'done',
-				text: '顾沉舟：三年了，你终于肯抬头看我一眼。',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_b.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '03', dur: '6.0s', status: '生成中…', tone: 'run',
-				text: '雨夜，天台边缘。她攥紧手机，屏幕上是那条匿名短信。',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_c.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '04', dur: '6.0s', status: '待生成', tone: 'wait',
-				text: '她的手指悬在拨号键上，迟迟没有按下。',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_d.png', ph: '', dim: true
-			} as Shot
-		],
-		acts: [
-			{ label: '导出', icon: 'export' } as Act,
-			{ label: '分享', icon: 'share' } as Act
-		],
-		personas: [
-			{
-				name: '伙伴', tags: ['支持型', '积极', '体贴'],
-				desc: '关注你的状态，帮你保持节奏。给出温和的建议，记下每一个小进展，陪你把习惯养成得不带压力。'
-			} as Persona,
-			{
-				name: '导演', tags: ['专业', '果断', '挑剔'],
-				desc: '按成片标准审视每一场戏。直接指出哪里拖、哪里假，并给出可执行的改法。'
-			} as Persona,
-			{
-				name: '编剧', tags: ['敏感', '细腻', '会讲故事'],
-				desc: '擅长把一句话扩成一场戏。帮你找动机、补转折，让台词更像人说的话。'
-			} as Persona,
-			{
-				name: '制片', tags: ['务实', '高效', '控成本'],
-				desc: '盯预算和排期。告诉你这一镜值不值得拍、能不能用更少的积分拿到同样的效果。'
-			} as Persona,
-			{
-				name: '观众', tags: ['直观', '诚实', '不留情面'],
-				desc: '只用一个普通观众的眼睛看。第几秒开始想划走，就直说第几秒。'
-			} as Persona
-		],
-		epScripts: [
-			{
-				n: '第 1 集', t: '她把协议压在了酒杯下面',
-				s: '敬酒环节，她笑着与男人碰杯，离婚协议贴在杯底，随托盘一起进了后台。'
-			} as EpScript,
-			{
-				n: '第 2 集', t: '三年前那晚的监控',
-				s: '她调出旧手机里那段被删掉的录像，画面里推她的人穿着一模一样的袖扣。'
-			} as EpScript,
-			{
-				n: '第 3 集', t: '天台的雨没有停',
-				s: '匿名短信把她引到天台。她攥着手机，第一次没有按下拨号键。'
-			} as EpScript,
-			{
-				n: '第 4 集', t: '一份签好字的沉默',
-				s: '男人在董事会上摊开协议，签字的位置却是她的名字 —— 她早就签过了。'
-			} as EpScript
-		]
 	} as Lists
 }
 
@@ -958,7 +705,6 @@ function enDict() : Dict {
 		bookKicker: 'Novels · story ideas',
 		bookNoAuthor: 'Anonymous',
 		bookNoIntro: 'No synopsis yet.',
-		bookUse: 'Create from it',
 		zmHint: 'Tap anywhere to close',
 		zmNoArt: 'No image for this asset',
 
@@ -967,36 +713,6 @@ function enDict() : Dict {
 		foldDone: 'Ready',
 		foldTodo: 'Pending',
 
-		newDrama: 'New short drama',
-		modeSeries: 'Series',
-		modeEp: 'Episode',
-		scriptLabel: 'Script',
-		scriptPh: 'Paste or type your story here — one line is enough.',
-		noIdea: 'No idea? Let AI write the opening',
-		draftDemo: 'On her wedding day she realized the man beside her was the one who pushed her off the cliff three years ago.\nShe smiled, raised her glass, and slipped the divorce papers under it.',
-		styleT: 'Look',
-		styleH: 'Same catalogue as web',
-		styleAll: 'All',
-		styleNone: 'No preview',
-		pgPrev: 'Prev',
-		pgNext: 'Next',
-		pgOf: ' / ',
-		ratioT: 'Aspect ratio',
-		epT: 'Episodes',
-		durT: 'Episode length',
-		epH: 'Auto split by AI',
-		durH: 'Generated per episode',
-		durCustom: 'Custom',
-		durCustomPh: 'Seconds',
-		durUnit: 's',
-		durApply: 'Set',
-		durRange: 'Episode length must be 5–600 seconds',
-		epAuto: 'Auto split by story length',
-		epUnit: ' eps',
-		ctaSeriesHint: 'Series · {n} eps · credits charged as generated',
-		ctaEpHint: 'One episode · credits charged as generated',
-		ctaSeries: 'Generate the series',
-		ctaEp: 'Generate episode 1',
 
 		assetsT: 'Assets',
 		libSearchPh: 'Search cast, scenes, props',
@@ -1222,10 +938,6 @@ function enDict() : Dict {
 		plEp: 'Episode 1 · She tore the letter',
 		plEpMeta: 'AI generated · 9:16 · 1080P · Subtitled',
 
-		psTitle: 'QianFilm Assistant',
-		psPh: 'Write your message',
-		psRecHint: 'Hold to talk',
-		psRecTitle: 'Recording'
 	} as Dict
 }
 
@@ -1233,168 +945,12 @@ function enLists() : Lists {
 	return {
 		tabs: [
 			{ idx: 0, label: 'Home', icon: 'home' } as TabItem,
-			{ idx: 1, label: 'Create', icon: 'spark' } as TabItem,
+			{ idx: 4, label: 'Create', icon: 'spark' } as TabItem,
+			{ idx: 1, label: 'New', icon: 'plus' } as TabItem,
 			{ idx: 2, label: 'Assets', icon: 'layers' } as TabItem,
-			// #ifndef MP-WEIXIN
-			{ idx: 4, label: 'Dramas', icon: 'play' } as TabItem,
-			// #endif
 			{ idx: 3, label: 'Me', icon: 'user' } as TabItem
 		],
-		slides: [
-			{
-				img: '/static/banner/banner.jpg',
-				t1: 'One line in.',
-				t2: 'A whole drama out.',
-				sub: 'Script · storyboard · voice, all by AI'
-			} as Slide,
-			{
-				img: '/static/banner/banner_b.jpg',
-				t1: 'Series mode.',
-				t2: 'Eight episodes at once.',
-				sub: 'AI splits episodes · shots stay consistent'
-			} as Slide,
-			{
-				img: '/static/banner/banner_c.jpg',
-				t1: 'Episode by episode.',
-				t2: 'Every frame is editable.',
-				sub: 'Re-shoot shots · swap voice per episode'
-			} as Slide
-		],
-		projs: [
-			{ id: '', archived: false,
-				title: 'The Substitute Bride', meta: 'Urban rise · 6/8 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_robot.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_robot.png',
-				eps: 8, ticks: [1, 1, 1, 1, 1, 1, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'Midnight Call', meta: 'Mystery · 4/6 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_pet.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_pet.png',
-				eps: 6, ticks: [1, 1, 1, 1, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'Fox Spirit Dream', meta: 'Period fantasy · 3/6 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_fox.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_fox.png',
-				eps: 6, ticks: [1, 1, 1, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'The Wanderer', meta: 'Sci-fi · 2/8 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_astro.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_astro.png',
-				eps: 8, ticks: [1, 1, 0, 0, 0, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'Jiangnan Dream', meta: 'Period romance · 8/12 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_robot_w.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_robotw.png',
-				eps: 12, ticks: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'Storm Coming', meta: 'Suspense · 5/8 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_pet_t.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_pett.png',
-				eps: 8, ticks: [1, 1, 1, 1, 1, 0, 0, 0]
-			} as Proj,
-			{ id: '', archived: false,
-				title: 'Galaxy Diner', meta: 'Sci-fi · 2/6 ep',
-				art: 'https://qianfilmcos.yuanjet.com/media/card_fox_t.jpg', front: 'https://qianfilmcos.yuanjet.com/media/front_foxt.png',
-				eps: 6, ticks: [1, 1, 0, 0, 0, 0]
-			} as Proj
-		],
-		chars: [
-			{ id: '', kind: '', appearanceId: '', name: 'Lin Xiaoman', meta: 'Lead · cool & elegant', art: 'https://qianfilmcos.yuanjet.com/media/poster_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Gu Chenzhou', meta: 'Male lead · low baritone', art: 'https://qianfilmcos.yuanjet.com/media/poster_b.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Su Wan', meta: 'Villain · shrill voice', art: 'https://qianfilmcos.yuanjet.com/media/poster_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Lin’s mother', meta: 'Support · mature voice', art: 'https://qianfilmcos.yuanjet.com/media/poster_d.png' } as Asset
-		],
-		scenes: [
-			{ id: '', kind: '', appearanceId: '', name: 'Ballroom', meta: 'Night · interior · chandelier', art: 'https://qianfilmcos.yuanjet.com/media/tile_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Rainy rooftop', meta: 'Rain · exterior · neon', art: 'https://qianfilmcos.yuanjet.com/media/tile_b.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'CEO office', meta: 'Day · interior · windows', art: 'https://qianfilmcos.yuanjet.com/media/tile_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Hospital hall', meta: 'Cool light · long take', art: 'https://qianfilmcos.yuanjet.com/media/tile_d.png' } as Asset
-		],
-		props: [
-			{ id: '', kind: '', appearanceId: '', name: 'Divorce papers', meta: 'Key prop · first shot', art: 'https://qianfilmcos.yuanjet.com/media/tile_d.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Burner phone', meta: 'Key prop · mystery', art: 'https://qianfilmcos.yuanjet.com/media/tile_c.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Engagement ring', meta: 'Emotional · close-up', art: 'https://qianfilmcos.yuanjet.com/media/tile_a.png' } as Asset,
-			{ id: '', kind: '', appearanceId: '', name: 'Old photograph', meta: 'Memory · faded tone', art: 'https://qianfilmcos.yuanjet.com/media/tile_b.png' } as Asset
-		],
-		voices: [
-			{ name: 'Cool & elegant', meta: 'F · young · 1.0× · bound to Lin' } as Voice,
-			{ name: 'Deep baritone', meta: 'M · mid · 0.95× · bound to Gu' } as Voice,
-			{ name: 'Sweet junior', meta: 'F · teen · 1.05× · unbound' } as Voice,
-			{ name: 'Steady narrator', meta: 'M · mid · 0.9× · narration' } as Voice
-		],
-		genres: ['Urban rise', 'Period romance', 'Mystery', 'Sci-fi'],
-		styleCats: ['Realistic', '2D', '3D'],
-		ratios: ['9:16 Portrait', '16:9 Landscape', '1:1 Square'],
-		durations: ['Under 1 minute', '1-2 minutes', '2-3 minutes', '3-5 minutes', '5-10 minutes'],
-		epCounts: ['6 eps', '8 eps', '12 eps'],
 		assetTabs: ['Cast', 'Scenes', 'Props', 'Voices'],
-		projChips: ['All', 'Active', 'Done'],
-		posts: ['The Substitute Bride', 'Midnight Call', 'Draft · Untitled'],
-		shots: [
-			{
-				idx: '01', dur: '6.0s', status: 'Done', tone: 'done',
-				text: 'She pushed the ballroom doors open and threw the divorce papers on the table.',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_a.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '02', dur: '6.0s', status: 'Done', tone: 'done',
-				text: 'GU CHENZHOU: Three years. You finally look me in the eye.',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_b.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '03', dur: '6.0s', status: 'Rendering…', tone: 'run',
-				text: 'Rainy night on the rooftop. She grips her phone — that anonymous text on screen.',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_c.png', ph: '', dim: false
-			} as Shot,
-			{
-				idx: '04', dur: '6.0s', status: 'Queued', tone: 'wait',
-				text: 'Her thumb hovers over the call button. She never presses it.',
-				art: 'https://qianfilmcos.yuanjet.com/media/poster_d.png', ph: '', dim: true
-			} as Shot
-		],
-		acts: [
-			{ label: 'Export', icon: 'export' } as Act,
-			{ label: 'Share', icon: 'share' } as Act
-		],
-		personas: [
-			{
-				name: 'Friend', tags: ['Supportive', 'Positive', 'Caring'],
-				desc: 'Focuses on how you are feeling and helps you stay balanced. Offers gentle guidance, celebrates small wins, and supports healthy habits without pressure.'
-			} as Persona,
-			{
-				name: 'Director', tags: ['Professional', 'Decisive', 'Picky'],
-				desc: 'Judges every scene by release standard. Points out what drags and what feels fake, then hands you an actionable fix.'
-			} as Persona,
-			{
-				name: 'Writer', tags: ['Sensitive', 'Detailed', 'Great storyteller'],
-				desc: 'Turns one line into a full scene. Finds the motive, adds the turn, and makes dialogue sound like a real person talking.'
-			} as Persona,
-			{
-				name: 'Producer', tags: ['Practical', 'Efficient', 'Cost-aware'],
-				desc: 'Watches budget and schedule. Tells you whether a shot is worth making and how to get the same look for fewer credits.'
-			} as Persona,
-			{
-				name: 'Audience', tags: ['Intuitive', 'Honest', 'Unsparing'],
-				desc: 'Watches with plain viewer eyes. If they want to swipe away at second 8, they say second 8.'
-			} as Persona
-		],
-		epScripts: [
-			{
-				n: 'Ep 1', t: 'She left the papers under his glass',
-				s: 'During the toast she clinks his glass with a smile. The divorce papers stick to the base and leave on a tray.'
-			} as EpScript,
-			{
-				n: 'Ep 2', t: 'Footage from three years ago',
-				s: 'She recovers a deleted clip from her old phone — the man pushing her wears the same cufflinks.'
-			} as EpScript,
-			{
-				n: 'Ep 3', t: 'The rain on the rooftop never stopped',
-				s: 'An anonymous text leads her to the roof. She holds the phone and, for the first time, does not dial.'
-			} as EpScript,
-			{
-				n: 'Ep 4', t: 'A signature that stayed silent',
-				s: 'He spreads the papers across the boardroom table. Her name is already there — she signed it long ago.'
-			} as EpScript
-		]
 	} as Lists
 }
 

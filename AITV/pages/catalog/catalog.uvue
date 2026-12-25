@@ -116,7 +116,7 @@
 	const sbh : number = SBH
 	const capPad : number = CAP_PAD + 12
 	const tabGap : number = TAB_GAP
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 	const L = computed(() : Dict => dictOf(appState.lang))
 	const english = computed(() : boolean => appState.lang === LANG_EN)
 	const backIcon = computed(() : string => icoOf('back', appState.dark))

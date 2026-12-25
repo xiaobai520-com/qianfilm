@@ -1,5 +1,5 @@
 <template>
-	<view class="screen" :class="t.screen">
+	<view class="screen" :class="appState.dark ? 'settings-dark' : 'settings-light'">
 		<view class="sb" :style="{ height: sbh + 'px' }"></view>
 
 		<view class="nav" :style="{ paddingRight: capPad + 'px' }">
@@ -44,7 +44,7 @@
 	const capPad : number = CAP_PAD
 	const tabGap : number = TAB_GAP
 	const isEn = computed(() : boolean => appState.lang === 'en')
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 
 	const slug = ref('user-agreement')
 	const title = ref('')
@@ -102,6 +102,7 @@
 </script>
 
 <style>
+	@import '../../common/settings-colors.css';
 	.screen { flex: 1; }
 	.sb { width: 100%; }
 
@@ -158,8 +159,8 @@
 	.doc-text { font-size: 13px; line-height: 22px; }
 	.doc-gap { height: 10px; }
 
-	.screen { background-color: #D7DFEB; }
-	.screen.th-d-screen { background-color: #101923; }
+	.screen, .sb, .nav { background-color: var(--settings-page); }
+	.nbtn, .empty, .paper { background-color: var(--settings-card); border-color: var(--settings-border); }
 	.nav { height: 58px; padding-left: 20px; }
 	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
 	.nt { font-size: 17px; }

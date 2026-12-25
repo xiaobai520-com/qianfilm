@@ -14,7 +14,7 @@
       <h2 class="text-lg font-semibold">功能开关</h2>
       <div class="flex items-center gap-2">
         <span v-if="revision !== undefined" class="text-xs text-gray-400">版本 r{{ revision }}</span>
-        <ElButton :loading="loading" @click="load">刷新</ElButton>
+        <ElButton :loading="loading" :disabled="savingMiniContent" @click="load">刷新</ElButton>
       </div>
     </div>
 
@@ -40,9 +40,85 @@
         <ElSwitch v-model="form.novelCatalog" :loading="saving" @change="save" />
       </div>
 
+      <section v-if="miniContentStatus" class="mini-content-settings">
+        <div class="feature-row">
+          <div class="flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-medium">小程序内容安全审核</span>
+              <ElTag :type="miniContentEnabled ? (miniContentStatus.setupIssue ? 'warning' : 'success') : 'info'" size="small">
+                {{ miniContentEnabled ? (miniContentStatus.setupIssue ? '已开启 · 配置待补齐' : '已开启') : '已关闭' }}
+              </ElTag>
+            </div>
+            <p class="mt-1 text-xs text-gray-500">
+              审核小程序提交的资料、评论、公开作品文字、头像、封面及上传音频。
+            </p>
+          </div>
+          <ElSwitch
+            :model-value="miniContentEnabled"
+            :loading="savingMiniContent"
+            :disabled="loading || (!miniContentEnabled && !!miniContentStatus.setupIssue)"
+            aria-label="小程序内容安全审核"
+            @change="saveMiniContentSettings($event === true)"
+          />
+        </div>
+
+        <ElForm class="mt-2" label-position="top" :disabled="loading || savingMiniContent" @submit.prevent="saveMiniContentSettings()">
+          <ElFormItem label="微信推送 EncodingAESKey" class="!mb-2">
+            <div class="flex w-full flex-wrap gap-2">
+              <ElInput
+                v-model="miniContentKey"
+                type="password"
+                autocomplete="off"
+                maxlength="64"
+                class="!w-full sm:!w-80"
+                :placeholder="miniContentStatus.keyConfigured ? '已配置，输入新密钥可替换' : '填写微信公众平台的 43 位密钥'"
+              />
+              <ElButton native-type="submit" :loading="savingMiniContent" :disabled="!miniContentKey.trim()">保存密钥</ElButton>
+            </div>
+          </ElFormItem>
+          <p v-if="miniContentStatus.setupIssue" class="mb-1 text-xs text-orange-600">{{ miniContentStatus.setupIssue }}</p>
+          <p class="text-xs text-gray-500">微信消息推送沿用 <code>/qianapi/billing/xpay/notify</code>，选择 JSON 和安全模式。</p>
+        </ElForm>
+      </section>
+
       <p class="mt-3 text-xs text-gray-400">
         保存立即生效，无需重启服务；已打开的页面刷新后同步。
       </p>
+    </ElCard>
+
+    <ElCard shadow="never" class="mb-4">
+      <template #header><span class="font-medium">全局额度设置</span></template>
+      <ElForm v-if="quotaSettings" label-position="top" :disabled="loading || savingStorage" @submit.prevent="saveStorage">
+        <div class="quota-settings-grid">
+          <section>
+            <h3 class="mb-3 text-sm font-medium">项目与素材</h3>
+            <div class="quota-fields-grid">
+              <ElFormItem label="全站素材存储额度（MB）">
+                <ElInputNumber v-model="quotaSettings.totalStorageMB" :min="0" :max="2147483647" :precision="0" class="w-full" />
+              </ElFormItem>
+              <ElFormItem v-for="field in quotaFields.filter((item) => !item.daily)" :key="field.key" :label="field.label">
+                <ElInputNumber v-model="quotaSettings.quotas[field.key]" :min="0" :max="2147483647" :precision="0" class="w-full" />
+              </ElFormItem>
+            </div>
+          </section>
+          <section>
+            <div class="mb-2 flex items-center justify-between gap-2">
+              <h3 class="text-sm font-medium">每日 AI 额度</h3>
+              <ElSwitch v-model="quotaSettings.quotas.aiUsageLimitsEnabled" aria-label="启用全局默认每日 AI 限制" />
+            </div>
+            <div class="quota-fields-grid">
+              <ElFormItem v-for="field in quotaFields.filter((item) => item.daily)" :key="field.key" :label="field.label">
+                <ElInputNumber v-model="quotaSettings.quotas[field.key]" :min="0" :max="2147483647" :precision="0"
+                  :disabled="!quotaSettings.quotas.aiUsageLimitsEnabled" class="w-full" />
+              </ElFormItem>
+            </div>
+          </section>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <p class="text-xs text-gray-500">0 表示不限；套餐单独配置的额度优先。保存后对新操作生效。</p>
+          <ElButton native-type="submit" type="primary" :loading="savingStorage" :disabled="!validQuotas">保存全局额度</ElButton>
+        </div>
+      </ElForm>
     </ElCard>
 
     <!-- ── 数据集 ── -->
@@ -113,7 +189,7 @@
 
 <script setup lang="ts">
   import { ElMessage } from 'element-plus'
-  import qf from '@/api/qianfilm'
+  import qf, { type SiteQuotaSettings } from '@/api/qianfilm'
 
   defineOptions({ name: 'AdminFeatures' })
 
@@ -134,6 +210,23 @@
   const dataset = ref<DatasetStatus | null>(null)
 
   const form = reactive({ novelCatalog: true })
+  const miniContentEnabled = ref(false)
+  const miniContentStatus = ref<{ keyConfigured: boolean; setupIssue?: string }>()
+  const miniContentKey = ref('')
+  const savingMiniContent = ref(false)
+  const quotaSettings = ref<SiteQuotaSettings>()
+  const quotaFields = [
+    { key: 'userProjectLimit', label: '个人默认项目数上限', daily: false },
+    { key: 'userStorageMB', label: '个人默认素材存储额度（MB）', daily: false },
+    { key: 'userDailyAILimit', label: '个人默认每日 AI 次数', daily: true },
+    { key: 'totalDailyAILimit', label: '全站每日 AI 次数', daily: true },
+  ] as const
+  const validQuotas = computed(() => {
+    const settings = quotaSettings.value
+    return !!settings && [settings.totalStorageMB, ...quotaFields.map((field) => settings.quotas[field.key])]
+      .every((value) => Number.isInteger(value) && value >= 0 && value <= 2147483647)
+  })
+  const savingStorage = ref(false)
 
   const rows = computed(() => dataset.value?.rows ?? 0)
   const datasetFiles = computed<string[]>(() => dataset.value?.files ?? [])
@@ -146,15 +239,67 @@
     if (typeof data?.revision === 'number') revision.value = data.revision
   }
 
+  function applyMiniContentSettings(data: any) {
+    miniContentEnabled.value = data?.features?.miniContentSecurity === true
+    miniContentStatus.value = data?.miniContentSecurityStatus
+  }
+
   async function load() {
     loading.value = true
     try {
-      const { data } = await qf.features()
-      apply(data)
+      await Promise.all([
+        qf.features().then(({ data }) => {
+          apply(data)
+          applyMiniContentSettings(data)
+        }),
+        qf.siteStorage().then(({ data }) => {
+          quotaSettings.value = data.quotas ? data : undefined
+        }),
+      ])
     } catch (e: any) {
       ElMessage.error(e?.message || '加载失败')
     } finally {
       loading.value = false
+    }
+  }
+
+  async function saveMiniContentSettings(enabled?: boolean) {
+    if (loading.value || savingMiniContent.value) return
+    const key = miniContentKey.value.trim()
+    if (enabled === undefined && !key) return
+    savingMiniContent.value = true
+    try {
+      const settings = enabled === undefined
+        ? { miniContentEncodingAESKey: key }
+        : { miniContentSecurity: enabled }
+      const { data } = await qf.featuresSave(settings)
+      if (!data?.miniContentSecurityStatus) throw new Error('未收到审核设置的保存结果')
+      applyMiniContentSettings(data)
+      if (typeof data.revision === 'number') revision.value = Math.max(revision.value ?? 0, data.revision)
+      if (enabled === undefined) {
+        miniContentKey.value = ''
+        ElMessage.success('微信推送密钥已保存')
+      } else {
+        ElMessage.success(`小程序内容安全审核已${enabled ? '开启' : '关闭'}，立即生效`)
+      }
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '保存审核设置失败')
+    } finally {
+      savingMiniContent.value = false
+    }
+  }
+
+  async function saveStorage() {
+    if (!quotaSettings.value || !validQuotas.value || savingStorage.value || loading.value) return
+    savingStorage.value = true
+    try {
+      const { data } = await qf.siteStorageSave(quotaSettings.value)
+      quotaSettings.value = data
+      ElMessage.success('全局额度已保存')
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '保存存储额度失败')
+    } finally {
+      savingStorage.value = false
     }
   }
 
@@ -204,6 +349,11 @@
 </script>
 
 <style scoped>
+  .quota-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
+  .quota-settings-grid section { min-width: 0; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
+  .quota-fields-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 0 12px; }
+  .quota-fields-grid :deep(.el-form-item) { margin-bottom: 8px; }
+  .mini-content-settings { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
   .feature-row {
     display: flex;
     align-items: flex-start;

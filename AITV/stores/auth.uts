@@ -18,6 +18,7 @@ import * as authApi from '@/api/auth.uts'
 import * as jobApi from '@/api/job.uts'
 import * as jobStore from '@/stores/job.uts'
 import { resetForLogout as resetProjects } from '@/stores/project.uts'
+import { debugLog } from '@/common/debuglog.uts'
 import type { CurrentUser, SessionInfo } from '@/common/api.uts'
 
 const KEY_TOKEN = 'qian_token'
@@ -90,6 +91,10 @@ function applySession(session : SessionInfo) : boolean {
 		return false
 	}
 	if (token.length > 0) {
+		const previous = authState.user
+		if (user != null && (previous == null || previous!.id !== user!.id)) {
+			resetProjects()
+		}
 		setToken(token)
 		writeToken(token)
 	}
@@ -214,10 +219,10 @@ function isPublicVideoPage() : boolean {
 // #endif
 
 /** 路由守卫也覆盖打开后不立即请求接口的页面。 */
-export function usePageSession(enter : () => void) {
+export function usePageSession(enter : () => void, publicAccess : (() => boolean) | null = null) {
 	let shown = false
 	// #ifdef MP-WEIXIN
-	const accessible = computed(() : boolean => authState.ready && isLoggedIn())
+	const accessible = computed(() : boolean => (publicAccess != null && publicAccess!()) || (authState.ready && isLoggedIn()))
 	// #endif
 	// #ifndef MP-WEIXIN
 	const publicPage = ref(false)
@@ -327,14 +332,26 @@ function runSession(p : Promise<SessionInfo>) : Promise<boolean> {
 	authState.lastError = ''
 	return p.then((s) => {
 		const signedIn = applySession(s)
+		debugLog('info', '登录响应解析',
+			'user=' + (s.user != null ? s.user!.id : 'null') +
+			' token=' + (s.token.length > 0 ? 'yes(' + s.token.length + ')' : 'missing') +
+			' enabled=' + (s.enabled ? '1' : '0') +
+			' lastError=' + authState.lastError)
 		authState.loading = false
 		return signedIn
 	}).catch((err : ApiError) => {
 		authState.lastError = err.message
+		debugLog('err', '登录请求失败', err.message + ' status=' + err.status)
 		authState.loading = false
 		return false
 	})
 }
+
+// #ifdef MP-WEIXIN
+export function loginWithWechatPhone(loginCode : string, phoneCode : string) : Promise<boolean> {
+	return runSession(authApi.loginWithWechatPhone(loginCode, phoneCode))
+}
+// #endif
 
 export function guestLogin() : Promise<boolean> {
 	return runSession(authApi.guestLogin())

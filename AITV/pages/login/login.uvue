@@ -13,18 +13,25 @@
 				<view class="lg-head">
 					<view class="lg-head-row">
 						<text class="lg-title">{{ (linkMode || mode === 'register') ? headingTitle : (english ? 'Welcome back' : '欢迎回来') }}</text>
-						<text v-if="canRegister && !linkMode && mode !== 'register'" class="lg-register" @click="switchMode('register')">{{ english ? 'Sign up' : '注册' }}</text>
+						<text v-if="!wechatPrimary && canRegister && !linkMode && mode !== 'register'" class="lg-register" @click="switchMode('register')">{{ english ? 'Sign up' : '注册' }}</text>
 						<text v-else-if="mode === 'register'" class="lg-register" @click="switchMode('sms')">{{ english ? 'Back to sign in' : '返回登录' }}</text>
 					</view>
 					<text class="lg-sub">{{ (linkMode || mode === 'register') ? headingNote : (english ? 'Sign in to sync your works, assets and credits.' : '登录后同步你的作品、资产与创作点。') }}</text>
 				</view>
 
+				<template v-if="!wechatPrimary">
 				<view v-if="mode !== 'register'" class="lg-tabs">
-					<button class="lg-tab" :class="mode === 'sms' ? 'lg-tab-on' : ''" :disabled="busy || sending || verifying"
-						@click="switchMode('sms')"><text class="lg-tab-t" :class="mode === 'sms' ? 'lg-tab-t-on' : ''">{{ english ? 'Code login' : '验证码登录' }}</text></button>
-					<button class="lg-tab" :class="mode === 'password' ? 'lg-tab-on' : ''" :disabled="busy || sending || verifying"
-						@click="switchMode('password')"><text class="lg-tab-t" :class="mode === 'password' ? 'lg-tab-t-on' : ''">{{ english ? 'Password' : '密码登录' }}</text></button>
-				</view>
+					<view class="lg-tab" :class="[mode === 'sms' ? 'lg-tab-on' : '', busy || sending || verifying ? 'lg-tab-wait' : '']"
+						aria-role="button" :aria-label="english ? 'Code login' : '验证码登录'"
+						hover-class="hv-pill" :hover-stay-time="80" @click="switchTab('sms')">
+						<text class="lg-tab-t" :class="mode === 'sms' ? 'lg-tab-t-on' : ''">{{ english ? 'Code login' : '验证码登录' }}</text>
+					</view>
+					<view class="lg-tab" :class="[mode === 'password' ? 'lg-tab-on' : '', busy || sending || verifying ? 'lg-tab-wait' : '']"
+						aria-role="button" :aria-label="english ? 'Password' : '密码登录'"
+						hover-class="hv-pill" :hover-stay-time="80" @click="switchTab('password')">
+						<text class="lg-tab-t" :class="mode === 'password' ? 'lg-tab-t-on' : ''">{{ english ? 'Password' : '密码登录' }}</text>
+					</view>
+					</view>
 
 				<view class="lg-field">
 					<text class="lg-prefix">+86</text>
@@ -50,6 +57,7 @@
 					<input class="lg-input" v-model="displayName" :maxlength="40" :disabled="busy || sending"
 						:cursor-spacing="20" :placeholder="english ? 'Nickname (optional)' : '昵称（选填）'" placeholder-style="color:#6F6F6F" />
 				</view>
+				</template>
 
 				<view v-if="!linkMode" class="lg-consent" @click="agreed = !agreed">
 					<view class="lg-check" :class="agreed ? 'lg-check-on' : ''">
@@ -61,14 +69,23 @@
 					<text class="lg-legal" @click.stop="openLegal('privacy-agreement')">{{ english ? ' Privacy Agreement' : '《隐私协议》' }}</text>
 				</view>
 
-				<button class="lg-submit" :class="submitDisabled ? 'lg-submit-wait' : ''" :disabled="submitDisabled"
+				<button v-if="!wechatPrimary" class="lg-submit" :class="submitDisabled ? 'lg-submit-wait' : ''" :disabled="submitDisabled"
 					hover-class="login-press" @click="submit">
 					<text class="lg-submit-t">{{ submitLabel }}</text>
 				</button>
+				<!-- #ifdef MP-WEIXIN -->
+				<template v-if="wechatPrimary">
+					<button v-if="agreed" class="lg-submit" :disabled="busy" open-type="getPhoneNumber" @getphonenumber="onWechatPhone">
+						<text class="lg-submit-t">{{ busy ? submitLabel : (english ? 'Quick sign-in with phone number' : '手机号快捷登录') }}</text>
+					</button>
+					<button v-else class="lg-submit" @click="requireConsent">
+						<text class="lg-submit-t">{{ english ? 'Quick sign-in with phone number' : '手机号快捷登录' }}</text>
+					</button>
+				</template>
+				<text v-if="!linkMode && mode !== 'register'" class="lg-register lg-method-switch" @click="switchWechatMethod">{{ wechatPrimary ? (english ? 'Other sign-in methods' : '其他登录方式') : (english ? 'Sign in with WeChat phone number' : '返回微信一键登录') }}</text>
+				<!-- #endif -->
 
 				<text v-if="error.length > 0" class="lg-error">{{ error }}</text>
-
-				
 			</view>
 		</scroll-view>
 		<SmsVerification v-if="verifying" :phone="phone.trim()" :flow="mode === 'register' ? 'phone' : 'bonnie'" :english="english"
@@ -91,9 +108,64 @@
 	const tabGap : number = TAB_GAP
 	const windowHeight : number = WIN_H
 	const isDark = computed(() : boolean => appState.dark)
-	const theme = computed(() : ThemeTokens => themeOf(appState.dark))
+	const theme = computed(() : ThemeTokens => themeOf(appState.dark)!)
 	const mode = ref('sms')
 	const linkMode = ref(false)
+	const wechatPrimary = computed(() : boolean => {
+		// #ifdef MP-WEIXIN
+		return !linkMode.value && !otherSignIn.value
+		// #endif
+		// #ifndef MP-WEIXIN
+		return false
+		// #endif
+	})
+	// #ifdef MP-WEIXIN
+	const otherSignIn = ref(false)
+	function switchWechatMethod() : void {
+		if (busy.value || sending.value || verifying.value) { return }
+		error.value = ''
+		otherSignIn.value = !otherSignIn.value
+	}
+	function onWechatPhone(event : any) : void {
+		if (busy.value || !requireConsent()) { return }
+		const detail = event?.detail
+		const authorizationCode = detail?.code
+		if (typeof authorizationCode !== 'string' || authorizationCode.length === 0) {
+			const rawMessage = detail?.errMsg
+			const reason = typeof rawMessage === 'string' ? (rawMessage as string).toLowerCase() : ''
+			const errno = detail?.errno
+			const suffix = typeof errno === 'number' && errno > 0 ? '（' + errno + '）' : ''
+			if (reason.includes('deny') || reason.includes('cancel')) {
+				error.value = english.value ? 'Phone authorization was cancelled. Try again or use another sign-in method.' : '已取消微信手机号授权，可重新授权或选择其他登录方式。'
+			} else {
+				error.value = (english.value ? 'WeChat did not return a phone authorization code. Check phone number verification settings in WeChat and try on a real device.' : '微信未返回手机号授权凭证，请在真机重试；若仍失败，请检查小程序「手机号快速验证」权限及额度。') + suffix
+			}
+			console.warn('[wechat-phone] authorization code missing', reason.replace(/^getphonenumber:\s*/, '').slice(0, 100), typeof errno === 'number' ? errno : '')
+			return
+		}
+		error.value = ''
+		busy.value = true
+		uni.login({
+			provider: 'weixin',
+			success: (login) => {
+				if (unloaded) { return }
+				const loginCode = login.code ?? ''
+				if (loginCode.length === 0) { failWechatLogin(); return }
+				authStore.loginWithWechatPhone(loginCode, authorizationCode as string).then((ok) => {
+					if (unloaded) { return }
+					busy.value = false
+					if (ok) { goHome(); return }
+					error.value = authStore.authState.lastError
+				})
+			},
+			fail: () => { if (!unloaded) { failWechatLogin() } }
+		})
+	}
+	function failWechatLogin() : void {
+		busy.value = false
+		error.value = english.value ? 'WeChat login failed. Try again.' : '未能获取微信登录凭证，请重试'
+	}
+	// #endif
 	const bonnieReady = computed(() : boolean => authStore.authState.ready && authStore.authState.bonnieApiEnabled)
 	const heroHeight = computed(() : number => {
 		const formSpace = mode.value === 'register' ? 390 : 380
@@ -160,6 +232,11 @@
 		operationId = ''
 	})
 	watch(code, () => { operationId = '' })
+
+	function switchTab(next : string) : void {
+		if (busy.value || sending.value || verifying.value) { return }
+		switchMode(next)
+	}
 
 	function switchMode(next : string) : void {
 		if (busy.value || sending.value || verifying.value || mode.value === next) { return }
@@ -351,6 +428,7 @@
 </script>
 
 <style>
+	.lg-method-switch { align-self: center; margin-top: 16px; }
 	.login-screen { flex: 1; background-color: #EDF1F4; }
 	.login-scroll { flex: 1; height: 0; }
 	.login-content { flex-direction: column; background-color: transparent; }
@@ -533,7 +611,9 @@
 	}
 	.lg-tab { display: flex; flex: 1; height: 40px; margin: 0; padding: 0; border-radius: 9px; background-color: transparent; flex-direction: row; align-items: center; justify-content: center; text-align: center; }
 	.lg-tab-on { background-color: #F5F5F5; }
-	.lg-tab-t { color: #8A8A8A; font-size: 13px; line-height: 17px; text-align: center; }
+	.lg-tab-wait { opacity: 0.6; }
+	/* 用 view 代替原生 button：button 的文本内容在 App 端不参与 flex 垂直居中。 */
+	.lg-tab-t { color: #8A8A8A; font-size: 13px; line-height: 18px; text-align: center; }
 	.lg-tab-t-on { color: #0A0A0A; font-weight: 600; }
 
 	.lg-field {
@@ -577,6 +657,7 @@
 		display: flex;
 		margin-top: 18px;
 		height: 52px;
+		padding: 0;
 		border-width: 0;
 		border-radius: 26px;
 		background-image: linear-gradient(90deg, #E7C777 0%, #D9B25C 55%, #C9A24E 100%);
@@ -587,7 +668,7 @@
 		text-align: center;
 	}
 	.lg-submit-wait { opacity: 0.6; }
-	.lg-submit-t { color: #0A0A0A; font-size: 15px; line-height: 19px; font-weight: 600; text-align: center; }
+	.lg-submit-t { color: #0A0A0A; font-size: 15px; line-height: 52px; height: 52px; font-weight: 600; text-align: center; }
 
 	.lg-error { display: block; margin-top: 10px; color: #D89AA6; font-size: 12px; line-height: 18px; }
 	.lg-service { flex-direction: row; align-items: center; justify-content: space-between; }

@@ -109,6 +109,15 @@ export function loginWithBonnie(phone : string, code : string, password : string
 	return post('/auth/bonnie/login', bonnieCredentials(phone, code, password, operationId), true).then((res) => parseSession(res))
 }
 
+// #ifdef MP-WEIXIN
+export function loginWithWechatPhone(loginCode : string, phoneCode : string) : Promise<SessionInfo> {
+	const body = new UTSJSONObject()
+	body['loginCode'] = loginCode
+	body['phoneCode'] = phoneCode
+	return post('/auth/wechat/mini', body, true).then((res) => parseSession(res))
+}
+// #endif
+
 export function linkBonnie(phone : string, code : string, password : string, operationId : string) : Promise<CurrentUser | null> {
 	return post('/auth/bonnie/link/phone', bonnieCredentials(phone, code, password, operationId)).then((res) => parseUser(objOf(res, 'user')))
 }

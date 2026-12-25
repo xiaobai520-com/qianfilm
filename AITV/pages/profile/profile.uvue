@@ -4,7 +4,7 @@
 	       昵称 displayName / 简介 bio / 头像 avatar
 	     账号、手机号、ID 是只读展示（后端没有改 username 的入口）。
 	     密码修改单独一块 —— 后端要求新密码 10–128 位，前端先挡一次。 -->
-	<view v-if="authorized" class="screen" :class="t.screen">
+	<view v-if="authorized" class="screen" :class="isDark ? 'settings-dark' : 'settings-light'">
 		<view class="sb" :style="{ height: sbh + 'px' }"></view>
 
 		<view class="nav" :style="{ paddingRight: capPad + 'px' }">
@@ -124,7 +124,7 @@
 	import { absUrl } from '@/common/live.uts'
 
 	const isDark = computed(() : boolean => appState.dark)
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 	const isEn = computed(() : boolean => appState.lang === 'en')
 	const showLocalPassword = computed(() : boolean => authStore.authState.user?.isAdmin === true)
 
@@ -338,6 +338,7 @@
 </script>
 
 <style>
+	@import '../../common/settings-colors.css';
 	.screen { flex: 1; }
 	.sb { width: 100%; }
 
@@ -495,8 +496,7 @@
 
 	.sec-t { font-size: 13px; font-weight: bold; }
 
-	.screen { background-color: #D7DFEB; }
-	.screen.th-d-screen { background-color: #101923; }
+	.screen, .sb, .nav { background-color: var(--settings-page); }
 	.nav { height: 58px; padding-left: 20px; }
 	.nbtn { width: 44px; height: 44px; border-radius: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7, 0 2px 5px #25374618; }
 	.nt { font-size: 18px; }
@@ -512,8 +512,8 @@
 	.row-v-id { font-size: 11px; }
 	.cap { margin: 10px 2px 7px; font-size: 12px; }
 	.field { min-height: 50px; height: auto; border-radius: 13px; margin-bottom: 14px; box-shadow: inset 0 1px 0 #FFFFFFC7; }
-	.th-l-screen .field { background-color: #E5EDF3; border-color: #96AABB; }
-	.th-l-screen .avatar { border-color: #91A7B7; }
+	.field, .nbtn { background-color: var(--settings-control); border-color: var(--settings-border); }
+	.card, .profile-hero { background-color: var(--settings-card); border-color: var(--settings-border); }
 	.field-in { height: 48px; font-size: 15px; }
 	.field-tall { min-height: 116px; padding-top: 12px; }
 	.field-ta { height: 84px; font-size: 14px; }

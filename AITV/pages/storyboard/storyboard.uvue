@@ -89,7 +89,7 @@
 				<text class="jobbar-t">{{ jobPhase }}</text>
 				<view class="jobbar-r">
 					<text class="jobbar-pct">{{ jobPctText }}</text>
-					<text v-if="jobStore.jobState.active != null" class="jobbar-c" @click="onCancelJob">{{ L.stCancel }}</text>
+					<text v-if="showCancelJob" class="jobbar-c" @click="onCancelJob">{{ L.stCancel }}</text>
 				</view>
 			</view>
 			<view class="jobbar-track">
@@ -1065,12 +1065,19 @@
 			</view>
 		</view>
 
+		<!-- #ifdef MP-WEIXIN -->
+		<AssetImagePreview v-if="assetPreviewImages.length > 0 && assetEditId.length > 0" id="asset-image-preview"
+			:images="assetPreviewImages" :initial-index="assetPreviewIndex" :english="isEnLang" @close="closeAssetImagePreview" />
+		<!-- #endif -->
 		<JobQuoteDialog v-if="showQuoteDialog" />
 	</view>
 </template>
 
 <script setup lang="uts">
 	import JobQuoteDialog from '@/components/JobQuoteDialog.uvue'
+	// #ifdef MP-WEIXIN
+	import AssetImagePreview from '@/components/AssetImagePreview.uvue'
+	// #endif
 	import { themeOf } from '@/common/theme.uts'
 	import { appState, setSystemBar } from '@/common/store.uts'
 	import { SBH, CAP_PAD, TAB_GAP, WIN_W, WIN_H } from '@/common/layout.uts'
@@ -1096,7 +1103,7 @@
 	import type { GalleryShareWork } from '@/api/feed.uts'
 
 	const isDark = computed(() : boolean => appState.dark)
-	const t = computed(() : ThemeTokens => themeOf(appState.dark))
+	const t = computed(() : ThemeTokens => themeOf(appState.dark)!)
 
 	// 文案跟着 appState.lang 走。切语言不需要重建页面，computed 一取就变。
 	// 这里只留 Dict（文案），不再取 Lists（演示数据）—— 分镜页所有内容都来自真实项目。
@@ -1324,6 +1331,11 @@
 		const job = jobStore.jobState.active
 		return running.value && !showQuoteDialog.value && (job == null || !isTerminal(job!.status))
 	})
+	/** 已提交到上游服务商的任务不能取消（取消只会停轮询，停不掉上游）。 */
+	const showCancelJob = computed(() : boolean => {
+		const job = jobStore.jobState.active
+		return job != null && !isTerminal(job!.status) && job!.cancelable
+	})
 	const loadingProject = computed(() : boolean => proj.value == null && projectStore.projectState.openLoading)
 
 	const mainBusy = computed(() : boolean => running.value || saving.value || loadingProject.value)
@@ -1370,6 +1382,11 @@
 	}
 
 	function onCancelJob() : void {
+		const job = jobStore.jobState.active
+		if (job != null && !job!.cancelable) {
+			toast(isEnLang ? 'Submitted upstream; cannot cancel' : '任务已提交到上游服务商，无法取消')
+			return
+		}
 		jobStore.cancelActive().then(() => {
 			return
 		}).catch(() => {
@@ -1568,6 +1585,12 @@
 		const e = curEp.value
 		scriptDraft.value = e != null ? e!.script : ''
 	}
+
+	/** 空剧本卡片文案（此前模板直接引用未定义的 scriptState）。 */
+	const scriptState = computed(() : string => {
+		if (curEp.value == null) { return isEnLang ? 'No script yet' : '暂无剧本' }
+		return isEnLang ? 'No script yet. Tap to write this episode.' : '暂无剧本，点击填写本集内容。'
+	})
 
 	/** 把服务端项目大纲灌进编辑框。 */
 	function syncOutline() : void {
@@ -2170,7 +2193,15 @@
 	const videoModels = ref<string[]>([])
 	const videoDurationRows = ref<VideoDurationRow[]>([])
 	const videoDefaultModel = ref('')
+	const modelAliases = ref<UTSJSONObject>(new UTSJSONObject())
 	let videoModelConfigAsked = false
+
+	/** 模型显示名：后台有别名用别名，否则原名。提交仍用 model 原值。 */
+	function modelAliasLabel(kind : string, model : string) : string {
+		if (model.length === 0) { return model }
+		const alias = modelAliases.value.getString(kind + ':' + model)
+		return alias != null && alias!.length > 0 ? alias! : model
+	}
 
 	function refreshVideoModels() : void {
 		if (videoModelConfigAsked) { return }
@@ -2181,6 +2212,7 @@
 			videoModels.value = list
 			videoDefaultModel.value = cfg.videoModel
 			videoDurationRows.value = cfg.videoDurations
+			modelAliases.value = cfg.modelAliases
 			return
 		}).catch(() => {
 			videoModelConfigAsked = false
@@ -2201,7 +2233,7 @@
 
 	const currentVideoModelLabel = computed(() : string => {
 		const model = currentVideoModel.value
-		return model.length > 0 ? model : (isEnLang ? 'Default model' : '默认模型')
+		return model.length > 0 ? modelAliasLabel('video', model) : (isEnLang ? 'Default model' : '默认模型')
 	})
 
 	function chooseVideoModel() : void {
@@ -2220,6 +2252,7 @@
 			videoModels.value = options
 			videoDefaultModel.value = cfg.videoModel
 			videoDurationRows.value = cfg.videoDurations
+			modelAliases.value = cfg.modelAliases
 			if (options.length === 0) {
 				toast(isEnLang ? 'No video models available' : '还没有可用视频模型')
 				return
@@ -2237,7 +2270,7 @@
 	function pickVideoModel(p : Project, e : Episode, options : string[], offset : number) : void {
 		const labels : string[] = []
 		const end : number = Math.min(options.length, offset + 5)
-		for (let i = offset; i < end; i++) { labels.push(options[i]) }
+		for (let i = offset; i < end; i++) { labels.push(modelAliasLabel('video', options[i])) }
 		const more : boolean = end < options.length
 		if (more) { labels.push(isEnLang ? 'More models…' : '更多模型…') }
 		if (labels.length === 0) { return }
@@ -2275,6 +2308,7 @@
 			imageModels.value = list
 			imageDefaultModel.value = cfg.imageModel
 			imageReferenceReady.value = cfg.imageReferenceReady
+			modelAliases.value = cfg.modelAliases
 			return
 		}).catch(() => {
 			imageModelConfigAsked = false
@@ -2291,7 +2325,7 @@
 
 	const currentImageModelLabel = computed(() : string => {
 		const model = currentImageModel.value
-		return model.length > 0 ? model : (isEnLang ? 'Default model' : '默认模型')
+		return model.length > 0 ? modelAliasLabel('image', model) : (isEnLang ? 'Default model' : '默认模型')
 	})
 
 	function chooseImageModel() : void {
@@ -2305,6 +2339,7 @@
 			imageModels.value = options
 			imageDefaultModel.value = cfg.imageModel
 			imageReferenceReady.value = cfg.imageReferenceReady
+			modelAliases.value = cfg.modelAliases
 			if (options.length === 0) {
 				toast(isEnLang ? 'No image models available' : '还没有可用图片模型')
 				return
@@ -2321,7 +2356,7 @@
 	function pickImageModel(p : Project, options : string[], offset : number) : void {
 		const labels : string[] = []
 		const end : number = Math.min(options.length, offset + 5)
-		for (let i = offset; i < end; i++) { labels.push(options[i]) }
+		for (let i = offset; i < end; i++) { labels.push(modelAliasLabel('image', options[i])) }
 		const more : boolean = end < options.length
 		if (more) { labels.push(isEnLang ? 'More models…' : '更多模型…') }
 		if (labels.length === 0) { return }
@@ -2350,7 +2385,7 @@
 		projectApi.patchProject(p!.id, p!.revision, fields).then((next) => {
 			saving.value = false
 			projectStore.apply(next)
-			toast((isEnLang ? 'Image model: ' : '图片模型：') + model)
+			toast((isEnLang ? 'Image model: ' : '图片模型：') + modelAliasLabel('image', model))
 			return
 		}).catch((err : any) => {
 			saving.value = false
@@ -2369,7 +2404,7 @@
 		projectApi.patchEpisodeGeneration(p!.id, e!.id, p!.revision, model).then((next) => {
 			saving.value = false
 			projectStore.apply(next)
-			toast((isEnLang ? 'Video model: ' : '视频模型：') + model)
+			toast((isEnLang ? 'Video model: ' : '视频模型：') + modelAliasLabel('video', model))
 			return
 		}).catch((err : any) => {
 			saving.value = false
@@ -2404,6 +2439,10 @@
 		if (model === 'minimax-h3') { return [4, 15] }
 		if (model.indexOf('cdance2.5-') === 0) { return [4, 30] }
 		if (model.indexOf('doubao-seedance-2-5-') === 0) { return [4, 30] }
+		// 与后端 DefaultVideoCapability 对齐：HappyWan 官方 2–45 秒，
+		// Muse / MAGI 4–30 秒。config 未回来时也不能把 45 秒压成 15 秒。
+		if (model.indexOf('happywan') === 0) { return [2, 45] }
+		if (model.indexOf('muse-video') === 0 || model === 'magi-2') { return [4, 30] }
 		return [4, 15]
 	}
 
@@ -2413,6 +2452,12 @@
 
 	function videoModelMaxSeconds(model : string) : number {
 		return videoModelBounds(model)[1]
+	}
+
+	/** 镜头编辑的时长上限：随当前视频模型放宽，但保留旧版的 30 秒下限。 */
+	function shotDurationMax() : number {
+		const max = videoModelMaxSeconds(currentVideoModel.value)
+		return max > 30 ? max : 30
 	}
 
 	const segmentModelMin = computed(() : number => videoModelMinSeconds(currentVideoModel.value))
@@ -3405,6 +3450,10 @@
 	const draftUsage = ref('')
 	const assetReferenceMode = ref('reference-only')
 	const assetSheetShown = ref(false)
+	// #ifdef MP-WEIXIN
+	const assetPreviewImages = ref<string[]>([])
+	const assetPreviewIndex = ref(0)
+	// #endif
 
 	/** 新增资产的类别（新增模式下才有意义）。 */
 	const newAssetKind = ref('character')
@@ -3432,6 +3481,9 @@
 
 	function openAssetEdit(id : string) : void {
 		if (id.length === 0) { return }
+		// #ifdef MP-WEIXIN
+		closeAssetImagePreview()
+		// #endif
 		stopAssetVoice()
 		assetEditId.value = id
 		newAssetKind.value = ''
@@ -3444,6 +3496,9 @@
 
 	function closeAssetEdit() : void {
 		if (saving.value) { return }
+		// #ifdef MP-WEIXIN
+		closeAssetImagePreview()
+		// #endif
 		stopAssetVoice()
 		assetEditId.value = ''
 		newAssetKind.value = 'character'
@@ -3692,13 +3747,26 @@
 		for (const look of assetLooks.value) {
 			if (look.image.length > 0 && !urls.includes(look.image)) { urls.push(look.image) }
 		}
-		if (urls.length === 0) { urls.push(image) }
+		if (!urls.includes(image)) { urls.unshift(image) }
+		// #ifdef MP-WEIXIN
+		uni.hideKeyboard()
+		assetPreviewIndex.value = urls.indexOf(image)
+		assetPreviewImages.value = urls
+		// #endif
+		// #ifndef MP-WEIXIN
 		uni.previewImage({
 			urls: urls,
 			current: urls.indexOf(image),
 			fail: () => { toast(L.value.stAssetPreviewFailed) }
 		})
+		// #endif
 	}
+
+	// #ifdef MP-WEIXIN
+	function closeAssetImagePreview() : void {
+		assetPreviewImages.value = []
+	}
+	// #endif
 
 	/** 遮罩上的空点击（挡住冒泡，避免点面板本身被当成点遮罩关掉）。 */
 	function noop() : void {
@@ -4531,7 +4599,7 @@
 		if (mainBusy.value) { return }
 		const seconds = parseFloat(shotDurDraft.value)
 		const base = seconds === seconds ? seconds : 5
-		const next = Math.min(30, Math.max(0.1, base + delta))
+		const next = Math.min(shotDurationMax(), Math.max(0.1, base + delta))
 		shotDurDraft.value = '' + (Math.round(next * 1000) / 1000)
 	}
 
@@ -4583,8 +4651,8 @@
 			return
 		}
 		const duration = parseFloat(shotDurDraft.value)
-		if (duration !== duration || duration < 0.1 || duration > 30) {
-			toast(isEnLang ? 'Enter a duration between 0.1 and 30 seconds' : '请输入 0.1～30 秒的时长')
+		if (duration !== duration || duration < 0.1 || duration > shotDurationMax()) {
+			toast(isEnLang ? 'Enter a duration between 0.1 and ' + shotDurationMax() + ' seconds' : '请输入 0.1～' + shotDurationMax() + ' 秒的时长')
 			return
 		}
 		const camera = shotCameraDraft.value.trim()

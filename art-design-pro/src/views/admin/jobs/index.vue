@@ -4,16 +4,20 @@
     <div class="flex items-center justify-between mb-4">
       <div>
         <h2 class="text-lg font-semibold">生成任务</h2>
-        <p class="text-sm text-gray-500">全站最近 100 条生成任务，含失败原因（可分页查看）</p>
+        <p class="text-sm text-gray-500">查看全站已提交的生成任务和失败原因</p>
       </div>
-      <ElSpace>
+      <ElSpace wrap>
+        <ElSelect v-model="category" aria-label="生成类型" style="width: 140px">
+          <ElOption label="全部类型" value="" />
+          <ElOption label="音频生成" value="audio" />
+        </ElSelect>
         <ElInput v-model="keyword" placeholder="筛选用户 / 项目 / 任务编号" clearable style="width: 240px" />
         <ElButton :loading="loading" @click="load">刷新</ElButton>
       </ElSpace>
     </div>
 
     <ElCard shadow="never">
-      <ElTable :data="pageRows" v-loading="loading" size="small" border>
+      <ElTable :data="jobs" v-loading="loading" size="small" border>
         <ElTableColumn label="用户与项目" min-width="220">
           <template #default="{ row }">
             <div class="font-medium">{{ row.username || '—' }}</div>
@@ -21,7 +25,10 @@
           </template>
         </ElTableColumn>
         <ElTableColumn label="生成类型" width="140">
-          <template #default="{ row }">{{ kindLabel(row.kind) }}</template>
+          <template #default="{ row }">
+            {{ jobKindLabel(row.kind, row.audioTask) }}
+            <div v-if="row.audioTask && row.kind === 'batch'" class="text-xs text-gray-500">含音频生成</div>
+          </template>
         </ElTableColumn>
         <ElTableColumn label="状态" min-width="220">
           <template #default="{ row }">
@@ -31,7 +38,7 @@
           </template>
         </ElTableColumn>
         <ElTableColumn label="时间" width="170">
-          <template #default="{ row }">{{ time(row.updated_at || row.updatedAt) }}</template>
+          <template #default="{ row }">{{ time(row.updated_at) }}</template>
         </ElTableColumn>
         <ElTableColumn label="操作" width="84" fixed="right">
           <template #default="{ row }">
@@ -42,12 +49,12 @@
 
       <div class="flex items-center justify-between mt-3">
         <span class="text-xs text-gray-500">
-          共 {{ filtered.length }} 条 · 第 {{ page }} / {{ pages }} 页
+          共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页
         </span>
         <ElPagination
           v-model:current-page="page"
           :page-size="pageSize"
-          :total="filtered.length"
+          :total="total"
           layout="prev, pager, next"
           background
           small
@@ -136,8 +143,10 @@
   defineOptions({ name: 'AdminJobs' })
 
   const loading = ref(false)
-  const jobs = ref<any[]>([])
+  type JobRow = Awaited<ReturnType<typeof qf.jobsPage>>['data']['items'][number]
+  const jobs = ref<JobRow[]>([])
   const keyword = ref('')
+  const category = ref('')
   const detailOpen = ref(false)
   const detailLoading = ref(false)
   const detailId = ref('')
@@ -214,52 +223,56 @@
       if (request === detailRequest) detailLoading.value = false
     }
   }
-  // 后端 /admin/jobs 一次最多返回 100 条，这里做客户端分页（筛选后重新从第 1 页看）
+  function jobKindLabel(kind: string, audioTask?: boolean) {
+    if (kind === 'voice-design') return '角色音频生成'
+    if (audioTask && kind === 'canvas-node') return '画布任务（含音频）'
+    return kindLabel(kind)
+  }
   const page = ref(1)
   const pageSize = 20
+  const total = ref(0)
+  const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+  let activeRequest: AbortController | undefined
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
 
-  const filtered = computed(() => {
-    const k = keyword.value.trim().toLowerCase()
-    if (!k) return jobs.value
-    return jobs.value.filter((j) =>
-      [j.id, j.username, j.projectTitle, kindLabel(j.kind), j.kind]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(k))
-    )
+  watch([category, keyword], () => {
+    activeRequest?.abort()
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => {
+      searchTimer = undefined
+      if (page.value === 1) void load()
+      else page.value = 1
+    }, 250)
   })
-
-  const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
-
-  const pageRows = computed(() => {
-    const start = (page.value - 1) * pageSize
-    return filtered.value.slice(start, start + pageSize)
+  watch(page, () => { void load() })
+  onBeforeUnmount(() => {
+    activeRequest?.abort()
+    clearTimeout(searchTimer)
   })
-
-  // 改筛选条件 → 回到第 1 页；数据变少导致越界 → 夹到最后一页
-  watch(keyword, () => {
-    page.value = 1
-  })
-  watch(
-    () => filtered.value.length,
-    () => {
-      const last = Math.max(1, Math.ceil(filtered.value.length / pageSize))
-      if (page.value > last) page.value = last
-    }
-  )
 
   async function load() {
+    clearTimeout(searchTimer)
+    activeRequest?.abort()
+    const request = new AbortController()
+    activeRequest = request
     loading.value = true
     try {
-      const { data } = await qf.jobs()
-      jobs.value = Array.isArray(data) ? data : []
-    } catch (e: any) {
-      ElMessage.error(e?.message || '加载失败')
+      const search = keyword.value.trim()
+      const audioSearch = search === '音频' || search === '音频生成'
+      const { data } = await qf.jobsPage({ page: page.value, category: audioSearch ? 'audio' : category.value, keyword: audioSearch ? '' : search }, request.signal)
+      if (request.signal.aborted) return
+      jobs.value = data.items
+      total.value = data.total
+      if (page.value > pages.value) page.value = pages.value
+    } catch (e: unknown) {
+      if (!request.signal.aborted) ElMessage.error(e instanceof Error ? e.message : '加载失败')
     } finally {
-      loading.value = false
+      if (activeRequest === request) loading.value = false
     }
   }
 
   onMounted(load)
+  onActivated(() => { if (!loading.value) void load() })
 </script>
 
 <style scoped>

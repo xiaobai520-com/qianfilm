@@ -1,0 +1,26 @@
+/* Native Vapor supports inherited variables, but not descendant selectors. */
+.settings-dark {
+	--settings-page: #0A0A0A;
+	--settings-card: #141414;
+	--settings-control: #1A1A1A;
+	--settings-border: #2A2A2A;
+	--settings-line: #232323;
+	--settings-text: #F5F5F5;
+	--settings-muted: #A0A0A0;
+	--settings-accent: #F3C84B;
+	--settings-selected: #F5F5F5;
+	--settings-selected-text: #0A0A0A;
+}
+
+.settings-light {
+	--settings-page: #F4F6F9;
+	--settings-card: #FFFFFF;
+	--settings-control: #F1F4F8;
+	--settings-border: #DDE3EB;
+	--settings-line: #E8ECF2;
+	--settings-text: #172332;
+	--settings-muted: #526074;
+	--settings-accent: #855D12;
+	--settings-selected: #172332;
+	--settings-selected-text: #FFFFFF;
+}

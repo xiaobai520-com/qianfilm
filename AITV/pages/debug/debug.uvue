@@ -1,0 +1,366 @@
+<template>
+	<view class="dbg" :class="appState.dark ? 'settings-dark' : 'settings-light'">
+		<view :style="{ height: sbh + 'px' }"></view>
+		<view class="dbg-nav">
+			<view class="dbg-back" hover-class="dbg-press" :hover-stay-time="80" @click="back">
+				<text class="dbg-back-t">‹</text>
+			</view>
+			<text class="dbg-title">调试日志</text>
+			<view class="dbg-actions">
+				<text class="dbg-action" @click="copyAll">复制</text>
+				<text class="dbg-action" @click="clearAll">清空</text>
+			</view>
+		</view>
+
+		<view class="dbg-info">
+			<text class="dbg-info-t">v{{ appVersion }} · {{ platform }}</text>
+			<text class="dbg-info-s">{{ apiBase }}</text>
+			<text class="dbg-info-s">{{ deviceText }}</text>
+		</view>
+
+		<view class="dbg-tools">
+			<view class="dbg-btn" hover-class="dbg-press" :hover-stay-time="80" @click="testConnection">
+				<text class="dbg-btn-t">测试连接</text>
+			</view>
+			<view class="dbg-verbose" @click="toggleVerbose">
+				<view class="dbg-check" :class="verbose ? 'dbg-check-on' : ''">
+					<text v-if="verbose" class="dbg-check-t">✓</text>
+				</view>
+				<text class="dbg-verbose-t">记录全部请求</text>
+			</view>
+			<text class="dbg-link" @click="showLast">上次</text>
+		</view>
+
+		<scroll-view class="dbg-list" :style="{ height: listHeight + 'px' }" :scroll-y="true" :show-scrollbar="false">
+			<view v-for="(e, i) in entries" :key="i" class="dbg-item" :class="'dbg-item-' + e.kind">
+				<view class="dbg-row">
+					<text class="dbg-time">{{ e.time }}</text>
+					<text class="dbg-kind" :class="'dbg-kind-' + e.kind">{{ kindLabel(e.kind) }}</text>
+					<text class="dbg-item-title">{{ e.title }}</text>
+				</view>
+				<text v-if="e.detail.length > 0" class="dbg-detail">{{ e.detail }}</text>
+			</view>
+			<text v-if="entries.length === 0" class="dbg-empty">
+				还没有日志。点「测试连接」，或发起一次请求后这里会出现记录。
+			</text>
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { computed, ref } from 'vue'
+	import { appState, setSystemBar } from '@/common/store.uts'
+	import { SBH, WIN_H } from '@/common/layout.uts'
+	import { API_BASE, APP_VERSION } from '@/common/env.uts'
+	import { debugState, debugText, clearDebugLogs, setDebugVerbose, debugLog, loadLastDebugLogs } from '@/common/debuglog.uts'
+	import type { DebugEntry } from '@/common/debuglog.uts'
+	import { get, errorMessage } from '@/common/http.uts'
+
+	const sbh : number = SBH
+	const appVersion : string = APP_VERSION
+	const apiBase : string = API_BASE
+	const verbose = computed(() : boolean => debugState.verbose)
+	onShow(() => { setSystemBar(appState.dark) })
+	const listHeight : number = Math.max(220, WIN_H - SBH - 218)
+	// uni-app x 的 reactive 数组在某些平台不会因为整组替换而刷新列表；
+	// 每秒 tick 一次，用 computed 强制重新读取日志。
+	const tick = ref(0)
+	const entries = computed(() : DebugEntry[] => {
+		// 读取 tick，让每秒的定时器触发这里重新取一次。
+		if (tick.value < 0) { return [] as DebugEntry[] }
+		return debugState.entries
+	})
+	let timer : number = 0
+	onMounted(() => {
+		timer = setInterval(() => { tick.value++ }, 1000)
+	})
+	onUnmounted(() => {
+		if (timer !== 0) { clearInterval(timer) }
+	})
+	const sys = uni.getSystemInfoSync()
+	const platform : string = sys.platform != null ? sys.platform! : ''
+	const deviceText : string = (sys.brand != null ? sys.brand! : '') + ' ' +
+		(sys.model != null ? sys.model! : '') + ' · ' +
+		(sys.system != null ? sys.system! : '')
+	const lastText = ref(loadLastDebugLogs())
+
+	function back() : void {
+		uni.navigateBack({ delta: 1 })
+	}
+
+	function kindLabel(kind : string) : string {
+		if (kind === 'req') { return '请求' }
+		if (kind === 'res') { return '响应' }
+		if (kind === 'err') { return '错误' }
+		if (kind === 'net') { return '网络' }
+		if (kind === 'crash') { return '崩溃' }
+		if (kind === 'app') { return '应用' }
+		return '信息'
+	}
+
+	function toggleVerbose() : void {
+		setDebugVerbose(!debugState.verbose)
+	}
+
+	function clearAll() : void {
+		clearDebugLogs()
+		uni.showToast({ title: '已清空', icon: 'none' })
+	}
+
+	function copyAll() : void {
+		uni.setClipboardData({
+			data: debugText(),
+			success: () => {
+				uni.showToast({ title: '已复制', icon: 'none' })
+			}
+		})
+	}
+
+	function testConnection() : void {
+		debugLog('info', '手动测试连接（未登录会 401）', API_BASE)
+		get('/config', null, 20000).then((res) => {
+			let text : string = ''
+			try { text = JSON.stringify(res) } catch (e) { text = '' }
+			debugLog('info', '测试连接成功', text)
+		}).catch((e : any) => {
+			if (e.status === 401) {
+				// 401 说明网络、域名、CORS、后端路由都通了，只是还没登录。
+				debugLog('info', '接口可达（401 未登录）', API_BASE)
+				return
+			}
+			debugLog('err', '测试连接失败', errorMessage(e))
+		})
+	}
+
+	function showLast() : void {
+		const text = lastText.value
+		if (text.length === 0) {
+			uni.showToast({ title: '没有上次日志', icon: 'none' })
+			return
+		}
+		// 上次日志可能很长，直接复制比塞进 showModal 更可靠。
+		uni.setClipboardData({
+			data: text,
+			success: () => {
+				uni.showToast({ title: '上次日志已复制', icon: 'none' })
+			}
+		})
+	}
+</script>
+
+<style>
+	@import '../../common/settings-colors.css';
+	.dbg {
+		flex: 1;
+		background-color: #0B111A;
+	}
+
+	.dbg-nav {
+		height: 54px;
+		flex-direction: row;
+		align-items: center;
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+
+	.dbg-back {
+		width: 38px;
+		height: 38px;
+		border-radius: 12px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dbg-back-t {
+		font-size: 28px;
+		line-height: 30px;
+		color: #F1F5F7;
+	}
+
+	.dbg-title {
+		flex: 1;
+		margin-left: 4px;
+		font-size: 18px;
+		font-weight: 600;
+		color: #F1F5F7;
+	}
+
+	.dbg-actions {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.dbg-action {
+		margin-left: 16px;
+		font-size: 13px;
+		color: #A6C4FF;
+	}
+
+	.dbg-press {
+		opacity: 0.65;
+	}
+
+	.dbg-info {
+		margin: 2px 14px 8px;
+		padding: 12px;
+		border-radius: 12px;
+		background-color: #141D28;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #26333E;
+	}
+
+	.dbg-info-t {
+		font-size: 13px;
+		font-weight: 600;
+		color: #F1F5F7;
+	}
+
+	.dbg-info-s {
+		margin-top: 4px;
+		font-size: 11px;
+		line-height: 16px;
+		color: #93A4AE;
+		word-break: break-all;
+	}
+
+	.dbg-tools {
+		height: 42px;
+		flex-direction: row;
+		align-items: center;
+		padding-left: 14px;
+		padding-right: 14px;
+	}
+
+	.dbg-btn {
+		height: 30px;
+		padding-left: 12px;
+		padding-right: 12px;
+		border-radius: 15px;
+		background-color: #22394E;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dbg-btn-t {
+		font-size: 12px;
+		color: #D4E4EA;
+	}
+
+	.dbg-verbose {
+		flex: 1;
+		margin-left: 12px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.dbg-check {
+		width: 16px;
+		height: 16px;
+		border-radius: 4px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: #566B77;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dbg-check-on {
+		background-color: #2B5BEA;
+		border-color: #2B5BEA;
+	}
+
+	.dbg-check-t {
+		font-size: 11px;
+		color: #FFFFFF;
+	}
+
+	.dbg-verbose-t {
+		margin-left: 6px;
+		font-size: 11px;
+		color: #93A4AE;
+	}
+
+	.dbg-link {
+		margin-left: 10px;
+		font-size: 12px;
+		color: #A6C4FF;
+	}
+
+	.dbg-list {
+		padding-left: 14px;
+		padding-right: 14px;
+	}
+
+	.dbg-item {
+		margin-bottom: 8px;
+		padding: 9px 10px;
+		border-radius: 10px;
+		background-color: #111A26;
+		border-left: 3px solid #566B77;
+	}
+
+	.dbg-item-req { border-left-color: #7FB3FF; }
+	.dbg-item-res { border-left-color: #6FD3A8; }
+	.dbg-item-err { border-left-color: #FF8E8E; }
+	.dbg-item-net { border-left-color: #FFC46B; }
+	.dbg-item-crash { border-left-color: #FF6B6B; }
+	.dbg-item-app { border-left-color: #A6C4FF; }
+	.dbg-item-info { border-left-color: #9EADC3; }
+
+	.dbg-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.dbg-time {
+		width: 52px;
+		font-size: 10px;
+		color: #566B77;
+	}
+
+	.dbg-kind {
+		width: 34px;
+		font-size: 10px;
+		font-weight: 600;
+		color: #93A4AE;
+	}
+
+	.dbg-kind-req { color: #7FB3FF; }
+	.dbg-kind-res { color: #6FD3A8; }
+	.dbg-kind-err { color: #FF8E8E; }
+	.dbg-kind-net { color: #FFC46B; }
+	.dbg-kind-crash { color: #FF6B6B; }
+	.dbg-kind-app { color: #A6C4FF; }
+	.dbg-kind-info { color: #9EADC3; }
+
+	.dbg-item-title {
+		flex: 1;
+		font-size: 12px;
+		color: #EAF0F8;
+		word-break: break-all;
+	}
+
+	.dbg-detail {
+		margin-top: 5px;
+		font-size: 10px;
+		line-height: 15px;
+		color: #9EADC3;
+		white-space: normal;
+		word-break: break-all;
+	}
+
+	.dbg-empty {
+		padding: 28px 12px;
+		text-align: center;
+		font-size: 12px;
+		line-height: 20px;
+		color: #566B77;
+		white-space: normal;
+	}
+	.dbg, .dbg-nav { background-color: var(--settings-page); }
+	.dbg-back, .dbg-info, .dbg-item, .dbg-btn { background-color: var(--settings-card); border-color: var(--settings-border); }
+	.dbg-title, .dbg-back-t, .dbg-info-t, .dbg-item-title, .dbg-btn-t { color: var(--settings-text); }
+	.dbg-info-s, .dbg-detail, .dbg-empty, .dbg-time, .dbg-verbose-t { color: var(--settings-muted); }
+	.dbg-action, .dbg-link { color: var(--settings-accent); }
+</style>

@@ -82,10 +82,6 @@ export function quoteJob(projectId : string, kind : string, revision : number, i
 	return post('/billing/quote', body).then((res) => parseQuote(res))
 }
 
-export function quoteRetry(jobId : string) : Promise<QuoteResult> {
-	return get('/jobs/' + jobId + '/retry/quote').then((res) => parseQuote(res))
-}
-
 function parseQuote(res : UTSJSONObject) : QuoteResult {
 		const items : QuoteItem[] = []
 		const arr = arrOf(res, 'items')

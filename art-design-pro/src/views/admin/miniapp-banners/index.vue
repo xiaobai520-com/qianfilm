@@ -1,28 +1,28 @@
-<!-- 小程序首页轮播图：图片 + 角标 / 主标题 / 副标题，可排序、启停。 -->
+<!-- PC 和小程序各自管理首页轮播图。 -->
 <template>
   <div class="admin-page p-4">
     <div class="flex items-center justify-between mb-4">
       <div>
-        <h2 class="text-lg font-semibold">小程序轮播图</h2>
+        <h2 class="text-lg font-semibold">{{ pageTitle }}</h2>
         <p class="text-sm text-gray-500">
-          首页顶部轮播。只展示「启用」的条目，排序数字越小越靠前；每条包含一张图和角标、主标题、副标题。
+          只展示「启用」的条目，排序数字越小越靠前。{{ isPC ? 'PC 首页自动轮播，建议使用约 2.3:1 的横图。停用全部已配置的条目可隐藏轮播区。' : '用于小程序首页顶部。' }}
         </p>
       </div>
       <ElSpace>
         <ElButton :loading="loading" @click="load">刷新</ElButton>
-        <ElButton type="primary" @click="openCreate">新建轮播图</ElButton>
+        <ElButton type="primary" :disabled="busy || saving || uploading" @click="openCreate">新建轮播图</ElButton>
       </ElSpace>
     </div>
 
     <ElCard shadow="never">
-      <ElTable :data="banners" v-loading="loading" size="small" border empty-text="还没有小程序轮播图">
+      <ElTable :data="banners" v-loading="loading" size="small" border :empty-text="`还没有${pageTitle}`">
         <ElTableColumn label="预览" width="170">
           <template #default="{ row }">
             <ElImage
               v-if="row.image"
-              :src="imageSrc(row.image)"
+              :src="imageSrc(row.imageUrl || row.image)"
               fit="cover"
-              :preview-src-list="[imageSrc(row.image)]"
+              :preview-src-list="[imageSrc(row.imageUrl || row.image)]"
               preview-teleported
               style="width: 132px; height: 74px; border-radius: 8px"
             />
@@ -37,6 +37,7 @@
               <span class="font-medium">{{ row.title }}</span>
             </div>
             <div class="text-xs text-gray-500 mt-1">{{ row.subtitle || '—' }}</div>
+            <div v-if="isPC && row.link" class="text-xs text-gray-500 mt-1 break-all">跳转：{{ row.link }}</div>
           </template>
         </ElTableColumn>
 
@@ -58,8 +59,8 @@
 
         <ElTableColumn label="操作" width="150" fixed="right">
           <template #default="{ row }">
-            <ElButton size="small" :disabled="busy" @click="openEdit(row)">编辑</ElButton>
-            <ElButton size="small" type="danger" :disabled="busy" @click="remove(row)">删除</ElButton>
+            <ElButton size="small" :disabled="busy" @click="openEdit(row as HomeBanner)">编辑</ElButton>
+            <ElButton size="small" type="danger" :disabled="busy" @click="remove(row as HomeBanner)">删除</ElButton>
           </template>
         </ElTableColumn>
       </ElTable>
@@ -70,6 +71,8 @@
       :title="form.id ? '编辑轮播图' : '新建轮播图'"
       width="680px"
       :close-on-click-modal="false"
+      :close-on-press-escape="!uploading && !saving"
+      :show-close="!uploading && !saving"
     >
       <ElForm label-width="96px" label-position="right">
         <ElFormItem label="轮播图片" required>
@@ -106,7 +109,12 @@
 
         <ElFormItem label="角标文字">
           <ElInput v-model="form.badge" maxlength="32" show-word-limit placeholder="如：模型上新" />
-          <div class="text-xs text-gray-400 mt-1">显示在图片左上角的金色小胶囊里，可留空。</div>
+          <div class="text-xs text-gray-400 mt-1">显示在轮播图上，可留空。</div>
+        </ElFormItem>
+
+        <ElFormItem v-if="isPC" label="跳转地址">
+          <ElInput v-model="form.link" maxlength="1024" placeholder="站内路径，如 /templates；或 HTTPS 链接" />
+          <span class="text-xs text-gray-500">留空只展示图片，不跳转。</span>
         </ElFormItem>
 
         <ElFormItem label="主标题" required>
@@ -129,13 +137,13 @@
 
         <ElFormItem label="启用">
           <ElSwitch v-model="form.enabled" />
-          <span class="ml-2 text-xs text-gray-400">关闭后小程序首页不再显示这张</span>
+          <span class="ml-2 text-xs text-gray-400">关闭后对应首页不再显示这张</span>
         </ElFormItem>
       </ElForm>
 
       <template #footer>
-        <ElButton @click="dialog = false">取消</ElButton>
-        <ElButton type="primary" :loading="saving" @click="submit">保存</ElButton>
+        <ElButton :disabled="uploading || saving" @click="dialog = false">取消</ElButton>
+        <ElButton type="primary" :loading="saving" :disabled="uploading" @click="submit">保存</ElButton>
       </template>
     </ElDialog>
   </div>
@@ -143,41 +151,36 @@
 
 <script setup lang="ts">
   import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus'
-  import qf, { type MiniAppBanner } from '@/api/qianfilm'
+  import qf, { type BannerPlatform, type HomeBanner } from '@/api/qianfilm'
   import { time } from '@/utils/admin'
 
   defineOptions({ name: 'AdminMiniAppBanners' })
 
-  interface BannerForm {
-    id: string
-    image: string
-    badge: string
-    title: string
-    subtitle: string
-    sort: number
-    enabled: boolean
-  }
+  const props = withDefaults(defineProps<{ platform?: BannerPlatform }>(), { platform: 'miniapp' })
+  const isPC = computed(() => props.platform === 'pc')
+  const pageTitle = computed(() => isPC.value ? 'PC 端轮播图' : '小程序轮播图')
 
   const loading = ref(false)
   const saving = ref(false)
   const uploading = ref(false)
   const busy = ref(false)
   const dialog = ref(false)
-  const banners = ref<MiniAppBanner[]>([])
+  const banners = ref<HomeBanner[]>([])
 
-  function emptyForm(): BannerForm {
+  function emptyForm(): HomeBanner {
     return {
       id: '',
       image: '',
-      badge: '模型上新',
+      badge: isPC.value ? '' : '模型上新',
       title: '',
       subtitle: '',
+      link: '',
       sort: 0,
       enabled: true
     }
   }
 
-  const form = ref<BannerForm>(emptyForm())
+  const form = ref<HomeBanner>(emptyForm())
 
   function imageSrc(url: string): string {
     if (!url) return ''
@@ -188,7 +191,7 @@
   async function load() {
     loading.value = true
     try {
-      const { data } = await qf.miniappBanners()
+      const { data } = await qf.homeBanners(props.platform)
       banners.value = Array.isArray(data?.banners) ? data.banners : []
     } catch (e: any) {
       ElMessage.error(e?.message || '加载失败')
@@ -202,14 +205,14 @@
     dialog.value = true
   }
 
-  function openEdit(row: any) {
-    const r = row as MiniAppBanner
+  function openEdit(r: HomeBanner) {
     form.value = {
       id: r.id,
       image: r.image,
       badge: r.badge || '',
       title: r.title || '',
       subtitle: r.subtitle || '',
+      link: r.link || '',
       sort: r.sort || 0,
       enabled: !!r.enabled
     }
@@ -229,8 +232,8 @@
     }
     uploading.value = true
     try {
-      const { data } = await qf.uploadMiniAppBanner(raw)
-      form.value.image = data.url
+      const { data } = await qf.uploadHomeBanner(props.platform, raw)
+      form.value.image = isPC.value ? data.path || data.url : data.url
       ElMessage.success('图片已上传，记得保存轮播图')
     } catch (e: any) {
       ElMessage.error(e?.message || '上传失败')
@@ -240,6 +243,7 @@
   }
 
   async function submit() {
+    if (uploading.value || saving.value) return
     if (!form.value.image.trim()) {
       ElMessage.error('请上传或填写轮播图片')
       return
@@ -250,12 +254,13 @@
     }
     saving.value = true
     try {
-      await qf.saveMiniAppBanner({
+      await qf.saveHomeBanner(props.platform, {
         id: form.value.id,
         image: form.value.image.trim(),
         badge: form.value.badge.trim(),
         title: form.value.title.trim(),
         subtitle: form.value.subtitle.trim(),
+        link: form.value.link?.trim(),
         sort: form.value.sort,
         enabled: form.value.enabled
       })
@@ -269,8 +274,7 @@
     }
   }
 
-  async function remove(row: any) {
-    const r = row as MiniAppBanner
+  async function remove(r: HomeBanner) {
     try {
       await ElMessageBox.confirm(`确定删除「${r.title}」这张轮播图吗？`, '删除轮播图', {
         type: 'warning',
@@ -282,7 +286,7 @@
     }
     busy.value = true
     try {
-      await qf.deleteMiniAppBanner(r.id)
+      await qf.deleteHomeBanner(props.platform, r.id)
       ElMessage.success('已删除')
       await load()
     } catch (e: any) {
